@@ -31,6 +31,8 @@ object RwValidator {
     private val DEFINE_RE = Regex("^@(define|global)\\s+([^\\s:=]+)\\s*[:=]\\s*(.*)$")
     private val INT_RE = Regex("^[+-]?\\d+$")
     private val FLOAT_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$")
+    // Time values accept plain seconds or a trailing "s" (e.g. 0s, 1.5s, 0).
+    private val TIME_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[sS]?$")
     private val COLOR_RE = Regex("^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
     private val IDENT_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
     private val ASCII_WORD_RE = Regex("[A-Za-z_][A-Za-z0-9_-]*")
@@ -672,8 +674,8 @@ object RwValidator {
                 validateList(value, "integer 列表") { INT_RE.matches(it) }
             type == "float" -> if (FLOAT_RE.matches(value)) null else
                 "值类型错误：需要 float（数值），当前为「${value.take(24)}」"
-            type == "time" -> if (FLOAT_RE.matches(value)) null else
-                "值类型错误：需要 time（秒数），当前为「${value.take(24)}」"
+            type == "time" -> if (TIME_RE.matches(value)) null else
+                "值类型错误：需要 time（秒数，可带 s，如 0s / 1.5），当前为「${value.take(24)}」"
             type == "boolean" -> if (value.equals("true", true) || value.equals("false", true)) null else
                 "值类型错误：需要 boolean（true / false），当前为「${value.take(24)}」"
             type == "color" -> if (COLOR_RE.matches(value)) null else

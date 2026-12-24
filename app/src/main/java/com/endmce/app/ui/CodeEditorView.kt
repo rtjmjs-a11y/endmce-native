@@ -74,6 +74,8 @@ class CodeEditorView(context: Context) : View(context) {
         fun onEdgeSwipeLeft() {}
         /** Long press on a `ROOT:…` file reference: raw link text + relative path. */
         fun onRootLinkLongPress(rawLink: String, relative: String) {}
+        /** True while the expanded 「待填入」 panel covers the diagnostics overlay area. */
+        fun onAssistOverlayChanged(visible: Boolean) {}
     }
 
     var listener: Listener? = null
@@ -115,8 +117,12 @@ class CodeEditorView(context: Context) : View(context) {
     /** Horizontal padding around the line-number text in the gutter. */
     private val gutterPad = 5f * density
     private var gutterDigitWidth = 0f
-    private val handleRadius = 9.5f * density
-    private val handleStem = 18f * density
+    // Pen-nib selection handles (笔尖形光标): sharp tip at the text boundary,
+    // nib body below; the touch target follows the nib body and dragging maps
+    // the finger back to the tip position.
+    private val handleNibWidth = 14f * density
+    private val handleNibLength = 25f * density
+    private val handleGripDy = 15f * density
 
     // ---- paints ----
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -184,6 +190,21 @@ class CodeEditorView(context: Context) : View(context) {
     private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 }
     private val handleShadowSoftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33000000 }
     private val handleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt() }
+    private val handleSlitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Ink.toArgb()
+        strokeWidth = 1.35f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val handleHoleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Ink.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.15f * density
+    }
+    private val handleRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE6FFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.35f * density
+    }
 
     // ---- Rusted Warfare mod-code completion popup ----
     private var completionEnabled = false
@@ -226,6 +247,104 @@ class CodeEditorView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT
         textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.TextMid.toArgb()
+    }
+
+    // ---- cursor assist panel: current line preview + 「待填入」 ----
+    private data class AssistData(
+        val line: Int,
+        val lineStart: Int,
+        val raw: String,
+        val info: RwFieldInfo?,
+        val activeCol: Int,
+        val selStart: Int,
+        val selEnd: Int,
+    )
+
+    private var assistExpanded = false
+    private var assistOverlayNotified = false
+    /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body. */
+    private var assistTouchMode = 0
+    private var assistHitChip: RwFillOption? = null
+    private var assistDownX = 0f
+    private var assistDownY = 0f
+    private var assistData: AssistData? = null
+    private var assistLineDisplay: DisplayLine? = null
+    private val assistPanelRect = RectF()
+    private val assistPreviewRect = RectF()
+    private val assistToggleRect = RectF()
+    private val assistHintLines = ArrayList<String>()
+    private var assistHintTop = 0f
+    private val assistChipRects = ArrayList<Pair<RectF, RwFillOption>>()
+    private val assistBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.PanelHi.toArgb() }
+    private val assistBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.LineStrong.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
+    private val assistPreviewBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Ink.toArgb() }
+    private val assistSelBgPaint = Paint().apply { color = 0x334099FF }
+    private val assistValueBgPaint = Paint().apply { color = 0x224099FF }
+    private val assistShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
+    private val assistMonoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = 12f * resources.displayMetrics.scaledDensity
+        color = Palette.TextHi.toArgb()
+    }
+    private val assistMonoDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = 10f * resources.displayMetrics.scaledDensity
+        color = Palette.TextLow.toArgb()
+    }
+    private val assistLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 11f * resources.displayMetrics.scaledDensity
+        color = Palette.TextHi.toArgb()
+    }
+    private val assistSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        color = Palette.TextLow.toArgb()
+    }
+    private val assistHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        color = Palette.TextMid.toArgb()
+    }
+    private val assistPillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
+    private val assistPillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        color = Palette.Accent.toArgb()
+        isFakeBoldText = true
+    }
+    private val assistChevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.TextMid.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * resources.displayMetrics.density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val assistChipBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Panel.toArgb() }
+    private val assistChipSelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
+    private val assistChipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Line.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
+    private val assistChipSelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Accent.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
+    private val assistChipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 11.5f * resources.displayMetrics.scaledDensity
+        color = Palette.TextHi.toArgb()
+    }
+    private val assistChipSelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 11.5f * resources.displayMetrics.scaledDensity
+        color = Palette.Accent.toArgb()
     }
 
     // ---- scroll (named scrollPx* to avoid clashing with View.scrollX/scrollY) ----
@@ -274,6 +393,11 @@ class CodeEditorView(context: Context) : View(context) {
     private var flinging = false
     /** 0 = none, 1 = dragging the anchor handle, 2 = dragging the focus handle. */
     private var handleDrag = 0
+    /** Offset from the finger to the pen-nib tip at drag start (keeps the nib under the finger). */
+    private var handleGrabDx = 0f
+    private var handleGrabDy = 0f
+    /** The opposite endpoint's absolute document position, fixed during a handle drag. */
+    private var handleDragFixedPos = -1
     private var longPressRunnable: Runnable? = null
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
     private var lastTapTime = 0L
@@ -379,14 +503,17 @@ class CodeEditorView(context: Context) : View(context) {
         }
     }
 
-    /** Knob (circle center) of a selection handle for `(line, rawCol)` in view coordinates. */
-    private fun handleKnobAt(line: Int, rawCol: Int, textLeft: Float): Pair<Float, Float>? {
+    private data class HandleGeom(val tipX: Float, val tipY: Float, val gripX: Float, val gripY: Float)
+
+    /** Geometry of a pen-nib selection handle for `(line, rawCol)` in view coordinates. */
+    private fun handleGeomAt(line: Int, rawCol: Int, textLeft: Float): HandleGeom? {
         val dl = cacheLines.getOrNull(line - cacheFirst) ?: return null
         val col = rawCol.coerceIn(0, dl.rawLen)
         val disp = dl.rawToDisp[col]
         val x = textLeft + dl.cellAt[disp] * charWidth - scrollPxX
-        val y = line * lineHeight - scrollPxY + baseLineHeight + handleStem
-        return Pair(x, y)
+        val top = line * lineHeight - scrollPxY
+        val tipY = top + baseLineHeight - 0.5f * density
+        return HandleGeom(x, tipY, x, tipY + handleGripDy)
     }
 
     // =====================================================================
@@ -614,6 +741,7 @@ class CodeEditorView(context: Context) : View(context) {
         val saved = canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
         drawEditor(canvas)
+        drawAssistPanel(canvas)
         drawCompletion(canvas)
         canvas.restoreToCount(saved)
     }
@@ -864,19 +992,29 @@ class CodeEditorView(context: Context) : View(context) {
         }
     }
 
-    /** Teardrop selection-handle path: pointed tail at the text edge + round bulb below. */
-    private fun handlePath(x: Float, tipY: Float, knobY: Float, r: Float): Path {
+    /** Fountain-pen nib path: sharp tip at (x, tipY) widening into a rounded body below. */
+    private fun handlePath(x: Float, tipY: Float, r: Float, len: Float): Path {
         val p = Path()
+        val shoulderY = tipY + len * 0.70f
         p.moveTo(x, tipY)
         p.cubicTo(
-            x - r * 0.14f, tipY + (knobY - tipY) * 0.56f,
-            x - r, knobY - r * 0.86f,
-            x - r, knobY,
+            x - r * 0.18f, tipY + len * 0.22f,
+            x - r * 0.72f, tipY + len * 0.48f,
+            x - r * 0.92f, shoulderY,
         )
-        p.arcTo(RectF(x - r, knobY - r, x + r, knobY + r), 180f, -180f, false)
         p.cubicTo(
-            x + r, knobY - r * 0.86f,
-            x + r * 0.14f, tipY + (knobY - tipY) * 0.56f,
+            x - r * 1.0f, tipY + len * 0.94f,
+            x - r * 0.55f, tipY + len,
+            x, tipY + len,
+        )
+        p.cubicTo(
+            x + r * 0.55f, tipY + len,
+            x + r * 1.0f, tipY + len * 0.94f,
+            x + r * 0.92f, shoulderY,
+        )
+        p.cubicTo(
+            x + r * 0.72f, tipY + len * 0.48f,
+            x + r * 0.18f, tipY + len * 0.22f,
             x, tipY,
         )
         p.close()
@@ -885,11 +1023,13 @@ class CodeEditorView(context: Context) : View(context) {
 
     private fun drawSelectionHandles(canvas: Canvas, textLeft: Float) {
         val anchors = listOf(Pair(selAnchorLine, selAnchorCol), Pair(cursorLine, cursorRawCol))
-        for ((line, col) in anchors) {
-            val p = handleKnobAt(line, col, textLeft) ?: continue
-            val (x, knobY) = p
-            val tipY = knobY - handleStem
-            val path = handlePath(x, tipY, knobY, handleRadius)
+        val r = handleNibWidth / 2f
+        val len = handleNibLength
+        for ((idx, anchor) in anchors.withIndex()) {
+            val (line, col) = anchor
+            val g = handleGeomAt(line, col, textLeft) ?: continue
+            val active = (idx == 0 && handleDrag == 1) || (idx == 1 && handleDrag == 2)
+            val path = handlePath(g.tipX, g.tipY, r, len)
             // Layered flat drop shadow (two offsets, no blur filter → cheap and consistent).
             canvas.save()
             canvas.translate(0f, 3.5f * density)
@@ -897,9 +1037,21 @@ class CodeEditorView(context: Context) : View(context) {
             canvas.translate(0f, -1.5f * density)
             canvas.drawPath(path, handleShadowPaint)
             canvas.restore()
-            // Solid ZCode accent fill + crisp white centre pin dot.
+            // Solid ZCode accent fill; active handle gets a subtle brighter rim.
             canvas.drawPath(path, handlePaint)
-            canvas.drawCircle(x, knobY, handleRadius * 0.31f, handleDotPaint)
+            if (active) {
+                canvas.save()
+                canvas.translate(g.tipX, g.tipY + len * 0.55f)
+                canvas.scale(1.07f, 1.07f)
+                canvas.translate(-g.tipX, -(g.tipY + len * 0.55f))
+                canvas.drawPath(path, handleRimPaint)
+                canvas.restore()
+            }
+            // Slit from the tip down to the breather hole, then the hole itself.
+            val holeY = g.tipY + len * 0.52f
+            canvas.drawLine(g.tipX, g.tipY + 1.5f * density, g.tipX, holeY, handleSlitPaint)
+            canvas.drawCircle(g.tipX, holeY, r * 0.28f, handleDotPaint)
+            canvas.drawCircle(g.tipX, holeY, r * 0.28f, handleHoleRingPaint)
         }
     }
 
@@ -1050,6 +1202,7 @@ class CodeEditorView(context: Context) : View(context) {
         popupScroller.forceFinished(true)
         completionTouchActive = false
         completionDragging = false
+        assistExpanded = false
         invalidate()
     }
 
@@ -1193,6 +1346,360 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     // =====================================================================
+    // Cursor assist panel: current line preview + 「待填入」 suggestions
+    // =====================================================================
+
+    private fun assistActiveLine(): Int = when (handleDrag) {
+        1 -> selAnchorLine
+        else -> cursorLine
+    }
+
+    private fun buildAssistData(): AssistData? {
+        if (docId < 0 || cacheFirst < 0) return null
+        ensureWindow()
+        val line = assistActiveLine().coerceIn(0, max(0, lineCount - 1))
+        val rel = line - cacheFirst
+        val dl = cacheLines.getOrNull(rel) ?: return null
+        val lineStart = cacheStarts.getOrElse(rel) { -1 }
+        if (lineStart < 0) return null
+        val raw = try {
+            NativeBridge.nativeGetText(docId, lineStart, lineStart + dl.rawLen)
+        } catch (e: Exception) {
+            return null
+        }
+        if (raw.length != dl.rawLen) return null
+        val activeCol = (if (line == cursorLine) cursorRawCol else selAnchorCol).coerceIn(0, raw.length)
+        val info = RwFieldFill.analyzeLine(raw, activeCol)
+        var selS = -1
+        var selE = -1
+        val b = selectionBounds()
+        if (b != null) {
+            val le = lineStart + raw.length
+            val s = max(b.first, lineStart)
+            val e = min(b.second, le)
+            if (e > s) {
+                selS = s - lineStart
+                selE = e - lineStart
+            }
+        }
+        return AssistData(line, lineStart, raw, info, activeCol, selS, selE)
+    }
+
+    private fun assistVisible(data: AssistData?): Boolean {
+        if (docId < 0 || width <= 0 || height <= 0) return false
+        if (completionStart >= 0 && completionItems.isNotEmpty()) return false
+        if (pinching) return false
+        if (hasSelection() || handleDrag != 0) return true
+        if (!isFocused || data == null) return false
+        return data.info != null
+    }
+
+    private fun wrapAssistText(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+        val out = ArrayList<String>()
+        if (text.isEmpty() || maxWidth <= 0f) return out
+        var start = 0
+        while (start < text.length && out.size < maxLines) {
+            var count = paint.breakText(text, start, text.length, true, maxWidth, null)
+            if (count <= 0) count = 1
+            if (start + count < text.length) {
+                val window = text.substring(start, start + count)
+                val brk = maxOf(
+                    window.lastIndexOf('，'), window.lastIndexOf(' '),
+                    window.lastIndexOf('；'), window.lastIndexOf('/'),
+                )
+                if (brk >= count * 2 / 3) count = brk + 1
+            }
+            out.add(text.substring(start, (start + count).coerceAtMost(text.length)))
+            start += count
+        }
+        if (start < text.length && out.isNotEmpty()) {
+            val last = out[out.size - 1]
+            out[out.size - 1] = if (last.length > 1) last.dropLast(1) + "…" else "…"
+        }
+        return out
+    }
+
+    private fun ellipsizeAssist(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        val ell = "…"
+        val ellW = paint.measureText(ell)
+        if (maxWidth <= ellW) return ell
+        var n = paint.breakText(text, 0, text.length, true, maxWidth - ellW, null)
+        if (n <= 0) return ell
+        if (n < text.length && Character.isLowSurrogate(text[n])) n -= 1
+        return text.substring(0, n.coerceAtLeast(0)) + ell
+    }
+
+    private fun notifyAssistOverlay(visible: Boolean) {
+        if (assistOverlayNotified == visible) return
+        assistOverlayNotified = visible
+        listener?.onAssistOverlayChanged(visible)
+    }
+
+    /** Compute the assist panel geometry; returns null when it should be hidden. */
+    private fun layoutAssistPanel(): AssistData? {
+        assistChipRects.clear()
+        assistHintLines.clear()
+        assistPanelRect.setEmpty()
+        assistPreviewRect.setEmpty()
+        assistToggleRect.setEmpty()
+        val data = buildAssistData()
+        assistData = data
+        assistLineDisplay = null
+        if (data == null || !assistVisible(data)) {
+            notifyAssistOverlay(false)
+            return null
+        }
+        notifyAssistOverlay(assistExpanded)
+        val rel = data.line - cacheFirst
+        val dl = cacheLines.getOrNull(rel) ?: return null
+        assistLineDisplay = dl
+        val d = density
+        val pad = 9f * d
+        val previewH = 30f * d
+        val toggleH = 26f * d
+        val gap = 6f * d
+        val panelW = min(width - 12f * d, 336f * d).coerceAtLeast(150f * d)
+        val contentW = panelW - pad * 2f
+        val info = data.info
+        if (assistExpanded) {
+            val hint = info?.hint ?: "当前行没有可填写的代码字段"
+            assistHintLines.addAll(wrapAssistText(hint, assistHintPaint, contentW, 2))
+        }
+        val chipTexts = ArrayList<Pair<RwFillOption, String>>()
+        val chipWidths = ArrayList<Float>()
+        val chipPadX = 8f * d
+        val chipH = 24f * d
+        val chipGapX = 5f * d
+        val chipGapY = 5f * d
+        if (assistExpanded && info != null) {
+            for (o in info.options) {
+                val txt = if (o.label.isNotEmpty()) "${o.value} · ${o.label}" else o.value
+                chipTexts.add(Pair(o, txt))
+                chipWidths.add((assistChipTextPaint.measureText(txt) + chipPadX * 2f).coerceAtMost(contentW))
+            }
+        }
+        val chipPos = ArrayList<Triple<Float, Float, Float>>()
+        var rowX = 0f
+        var rowY = 0f
+        val chipsH: Float
+        if (chipTexts.isNotEmpty()) {
+            for (i in chipTexts.indices) {
+                val w = chipWidths[i]
+                if (rowX > 0f && rowX + w > contentW) {
+                    rowX = 0f
+                    rowY += chipH + chipGapY
+                }
+                chipPos.add(Triple(rowX, rowY, w))
+                rowX += w + chipGapX
+            }
+            chipsH = rowY + chipH
+        } else {
+            chipsH = 0f
+        }
+        val hintLineH = 14.5f * d
+        val hintH = if (assistExpanded) assistHintLines.size * hintLineH else 0f
+        val expandedExtra = if (assistExpanded) {
+            gap + hintH + (if (chipTexts.isNotEmpty()) gap + chipsH else 0f)
+        } else {
+            0f
+        }
+        val panelH = pad + previewH + gap + toggleH + expandedExtra + pad
+        val lineTop = data.line * lineHeight - scrollPxY
+        val lineBottom = lineTop + lineHeight
+        val margin = 4f * d
+        var top = lineTop - 5f * d - panelH
+        if (top < margin) top = lineBottom + 4f * d
+        if (top + panelH > height - margin) top = height - margin - panelH
+        top = top.coerceAtLeast(margin)
+        val textLeft = gutterWidth + padH
+        val col = data.activeCol.coerceIn(0, dl.rawLen)
+        val disp = dl.rawToDisp[col]
+        val anchorX = textLeft + dl.cellAt[disp] * charWidth - scrollPxX
+        val left = (anchorX - 14f * d).coerceIn(margin, max(margin, width - panelW - margin))
+        assistPanelRect.set(left, top, left + panelW, top + panelH)
+        assistPreviewRect.set(left + pad, top + pad, left + panelW - pad, top + pad + previewH)
+        assistToggleRect.set(
+            left + pad, top + pad + previewH + gap,
+            left + panelW - pad, top + pad + previewH + gap + toggleH,
+        )
+        var y = top + pad + previewH + gap + toggleH
+        if (assistExpanded) {
+            y += gap
+            assistHintTop = y
+            y += hintH
+            if (chipTexts.isNotEmpty()) {
+                y += gap
+                for (i in chipTexts.indices) {
+                    val (rx, ry, rw) = chipPos[i]
+                    val r = RectF(left + pad + rx, y + ry, left + pad + rx + rw, y + ry + chipH)
+                    assistChipRects.add(Pair(r, chipTexts[i].first))
+                }
+            }
+        }
+        return data
+    }
+
+    private fun drawAssistPanel(canvas: Canvas) {
+        val data = layoutAssistPanel() ?: return
+        val dl = assistLineDisplay ?: return
+        val d = density
+        val info = data.info
+        val rect = assistPanelRect
+        val r = 10f * d
+        popupShadowRect.set(rect)
+        canvas.drawSoftBottomShadow(popupShadowRect, r, d, assistShadowPaint, strong = true)
+        canvas.drawRoundRect(rect, r, r, assistBgPaint)
+        canvas.drawRoundRect(
+            rect.left + 0.5f * d, rect.top + 0.5f * d,
+            rect.right - 0.5f * d, rect.bottom - 0.5f * d, r, r, assistBorderPaint,
+        )
+
+        // ---- current code content preview ----
+        val pr = assistPreviewRect
+        canvas.drawRoundRect(pr, 6f * d, 6f * d, assistPreviewBgPaint)
+        val innerPad = 6f * d
+        val lineNoW = 24f * d
+        val fmDim = assistMonoDimPaint.fontMetrics
+        val dimBase = pr.centerY() - (fmDim.ascent + fmDim.descent) / 2f
+        assistMonoDimPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText((data.line + 1).toString(), pr.left + innerPad + lineNoW - 4f * d, dimBase, assistMonoDimPaint)
+        assistMonoDimPaint.textAlign = Paint.Align.LEFT
+        val codeLeft = pr.left + innerPad + lineNoW
+        val codeRight = pr.right - innerPad
+        val codeW = (codeRight - codeLeft).coerceAtLeast(1f)
+        val dispStr = dl.display
+        val fmMain = assistMonoPaint.fontMetrics
+        val baseMain = pr.centerY() - (fmMain.ascent + fmMain.descent) / 2f
+        val saved = canvas.save()
+        canvas.clipRect(codeLeft, pr.top + 2f * d, codeRight, pr.bottom - 2f * d)
+        fun xAt(dispIdx: Int): Float =
+            assistMonoPaint.measureText(dispStr, 0, dispIdx.coerceIn(0, dispStr.length))
+        if (data.selStart >= 0 && data.selEnd > data.selStart) {
+            val ds = dl.rawToDisp[data.selStart.coerceIn(0, dl.rawLen)]
+            val de = dl.rawToDisp[data.selEnd.coerceIn(0, dl.rawLen)]
+            if (de > ds) {
+                val x1 = xAt(ds)
+                val x2 = xAt(de)
+                canvas.drawRoundRect(
+                    codeLeft + x1 - 1f * d, pr.top + 4f * d,
+                    codeLeft + x2 + 1f * d, pr.bottom - 4f * d, 3f * d, 3f * d, assistSelBgPaint,
+                )
+            }
+        } else if (info != null && info.valueEnd > info.valueStart) {
+            val ds = dl.rawToDisp[info.valueStart.coerceIn(0, dl.rawLen)]
+            val de = dl.rawToDisp[info.valueEnd.coerceIn(0, dl.rawLen)]
+            if (de > ds) {
+                val x1 = xAt(ds)
+                val x2 = xAt(de)
+                canvas.drawRoundRect(
+                    codeLeft + x1 - 1f * d, pr.top + 4f * d,
+                    codeLeft + x2 + 1f * d, pr.bottom - 4f * d, 3f * d, 3f * d, assistValueBgPaint,
+                )
+            }
+        }
+        val activeDisp = dl.rawToDisp[data.activeCol.coerceIn(0, dl.rawLen)]
+        val cursorDx = xAt(activeDisp)
+        val shift = if (cursorDx > codeW - 10f * d) cursorDx - codeW + 10f * d else 0f
+        if (dispStr.isEmpty()) {
+            canvas.drawText("（空行）", codeLeft + 2f * d, baseMain, assistMonoDimPaint)
+        } else {
+            canvas.drawText(dispStr, codeLeft - shift, baseMain, assistMonoPaint)
+        }
+        val caretX = codeLeft + cursorDx - shift
+        if (caretX >= codeLeft && caretX <= codeRight) {
+            canvas.drawRect(caretX, pr.top + 5f * d, caretX + 1.6f * d, pr.bottom - 5f * d, cursorPaint)
+        }
+        canvas.restoreToCount(saved)
+
+        // ---- toggle row: 「待填入」 pill + field title + chevron ----
+        val tr = assistToggleRect
+        val pillText = "待填入"
+        val pillPadX = 7f * d
+        val pillW = assistPillTextPaint.measureText(pillText) + pillPadX * 2f
+        val pillH = 20f * d
+        val pillRect = RectF(tr.left, tr.centerY() - pillH / 2f, tr.left + pillW, tr.centerY() + pillH / 2f)
+        canvas.drawRoundRect(pillRect, 5f * d, 5f * d, assistPillBgPaint)
+        val fmPill = assistPillTextPaint.fontMetrics
+        val pillBase = pillRect.centerY() - (fmPill.ascent + fmPill.descent) / 2f
+        canvas.drawText(pillText, pillRect.left + pillPadX, pillBase, assistPillTextPaint)
+        val title = when {
+            info == null -> "当前行没有可填字段"
+            !info.known -> "未登记字段"
+            else -> "${info.keyTrans.ifEmpty { info.key }} · ${info.typeLabel}"
+        }
+        val titleLeft = pillRect.right + 8f * d
+        val chevronX = tr.right - 11f * d
+        val titleRight = chevronX - 10f * d
+        val availTitle = (titleRight - titleLeft).coerceAtLeast(1f)
+        val shownTitle = ellipsizeAssist(title, assistLabelPaint, availTitle)
+        val fmLabel = assistLabelPaint.fontMetrics
+        val labelBase = tr.centerY() - (fmLabel.ascent + fmLabel.descent) / 2f
+        canvas.drawText(shownTitle, titleLeft, labelBase, if (info != null) assistLabelPaint else assistSubPaint)
+        if (info != null) {
+            val cy = tr.centerY()
+            val cw = 4.5f * d
+            val ch = 3.2f * d
+            if (assistExpanded) {
+                canvas.drawLine(chevronX - cw, cy + ch, chevronX, cy - ch, assistChevronPaint)
+                canvas.drawLine(chevronX + cw, cy + ch, chevronX, cy - ch, assistChevronPaint)
+            } else {
+                canvas.drawLine(chevronX - cw, cy - ch, chevronX, cy + ch, assistChevronPaint)
+                canvas.drawLine(chevronX + cw, cy - ch, chevronX, cy + ch, assistChevronPaint)
+            }
+        }
+
+        // ---- expanded hint + option chips ----
+        if (assistExpanded) {
+            val lineH = 14.5f * d
+            var hy = assistHintTop
+            val fmH = assistHintPaint.fontMetrics
+            for (line in assistHintLines) {
+                val hb = hy + (lineH - (fmH.descent - fmH.ascent)) / 2f - fmH.ascent
+                canvas.drawText(line, rect.left + 9f * d, hb, assistHintPaint)
+                hy += lineH
+            }
+            val fmC = assistChipTextPaint.fontMetrics
+            for ((cr, opt) in assistChipRects) {
+                val selected = info != null && info.currentValue.trim().equals(opt.value, ignoreCase = true)
+                canvas.drawRoundRect(cr, 5f * d, 5f * d, if (selected) assistChipSelBgPaint else assistChipBgPaint)
+                canvas.drawRoundRect(
+                    cr.left + 0.5f * d, cr.top + 0.5f * d,
+                    cr.right - 0.5f * d, cr.bottom - 0.5f * d,
+                    5f * d, 5f * d,
+                    if (selected) assistChipSelBorderPaint else assistChipBorderPaint,
+                )
+                val txt = if (opt.label.isNotEmpty()) "${opt.value} · ${opt.label}" else opt.value
+                val cb = cr.centerY() - (fmC.ascent + fmC.descent) / 2f
+                val savedC = canvas.save()
+                canvas.clipRect(cr.left + 4f * d, cr.top, cr.right - 4f * d, cr.bottom)
+                canvas.drawText(
+                    txt, cr.left + 8f * d, cb,
+                    if (selected) assistChipSelTextPaint else assistChipTextPaint,
+                )
+                canvas.restoreToCount(savedC)
+            }
+        }
+    }
+
+    private fun applyAssistFill(option: RwFillOption) {
+        val data = buildAssistData() ?: return
+        val info = data.info ?: return
+        hideCompletion()
+        composing = ""
+        try {
+            val (newLine, cursorCol) = RwFieldFill.fillLine(data.raw, info, option.value)
+            NativeBridge.nativeReplace(docId, data.lineStart, data.lineStart + data.raw.length, newLine)
+            NativeBridge.nativeSetCursor(docId, data.lineStart + cursorCol.coerceIn(0, newLine.length))
+            assistExpanded = false
+            refreshFromNative(keepCursorVisible = true)
+            listener?.onMessage("已填入 ${option.value}")
+        } catch (e: Exception) {
+            report(e)
+        }
+    }
+
+    // =====================================================================
     // State sync
     // =====================================================================
 
@@ -1254,7 +1761,7 @@ class CodeEditorView(context: Context) : View(context) {
                     val alr = NativeBridge.nativePosToLineCol(docId, selAnchor)
                     selAnchorLine = alr[0]
                     selAnchorCol = alr[1]
-                    if (selAnchor == cursorPos) selAnchor = -1
+                    if (selAnchor == cursorPos && handleDrag == 0) selAnchor = -1
                 }
             }
             updateGutter()
@@ -1316,6 +1823,10 @@ class CodeEditorView(context: Context) : View(context) {
         selAnchor = -1
         pendingAnchor = null
         handleDrag = 0
+        handleDragFixedPos = -1
+        assistExpanded = false
+        assistTouchMode = 0
+        assistHitChip = null
         pinching = false
         suppressDragUntilUp = false
         rwIssuesByLine = emptyMap()
@@ -1539,6 +2050,7 @@ class CodeEditorView(context: Context) : View(context) {
     fun selectAll() {
         if (docId < 0) return
         hideCompletion()
+        assistExpanded = false
         composing = ""
         try {
             val end = NativeBridge.nativeDocCharCount(docId)
@@ -1563,6 +2075,7 @@ class CodeEditorView(context: Context) : View(context) {
     fun clearSelectionPublic() {
         if (selAnchor != -1) {
             clearSelection()
+            assistExpanded = false
             invalidate()
             emitMeta()
         }
@@ -1627,6 +2140,7 @@ class CodeEditorView(context: Context) : View(context) {
     fun moveCursor(dx: Int, dy: Int) {
         if (docId < 0) return
         hideCompletion()
+        assistExpanded = false
         composing = ""
         try {
             if (dy != 0) {
@@ -1662,6 +2176,7 @@ class CodeEditorView(context: Context) : View(context) {
     fun moveToLineEdge(end: Boolean) {
         if (docId < 0) return
         hideCompletion()
+        assistExpanded = false
         composing = ""
         try {
             val lr = NativeBridge.nativePosToLineCol(docId, cursorPos)
@@ -1677,6 +2192,7 @@ class CodeEditorView(context: Context) : View(context) {
     fun revealPosition(pos: Int) {
         if (docId < 0) return
         hideCompletion()
+        assistExpanded = false
         composing = ""
         try {
             NativeBridge.nativeSetCursor(docId, pos)
@@ -1778,21 +2294,72 @@ class CodeEditorView(context: Context) : View(context) {
                     hideCompletion()
                 }
 
-                // 1) Grab a selection handle when the touch starts on it.
+                // 1) Grab a pen-nib selection handle when the touch starts on it.
                 if (hasSelection()) {
                     val textLeft = gutterWidth + padH
-                    val r = 28f * density
-                    val pa = handleKnobAt(selAnchorLine, selAnchorCol, textLeft)
-                    val pf = handleKnobAt(cursorLine, cursorRawCol, textLeft)
-                    if (pa != null && hypot(event.x - pa.first, event.y - pa.second) <= r) {
-                        handleDrag = 1
-                    } else if (pf != null && hypot(event.x - pf.first, event.y - pf.second) <= r) {
-                        handleDrag = 2
+                    val ga = handleGeomAt(selAnchorLine, selAnchorCol, textLeft)
+                    val gf = handleGeomAt(cursorLine, cursorRawCol, textLeft)
+                    val pickR = 26f * density
+                    var bestKind = 0
+                    var bestDist = Float.MAX_VALUE
+                    var bestGeom: HandleGeom? = null
+                    fun consider(kind: Int, g: HandleGeom?) {
+                        if (g == null) return
+                        val bodyCy = g.tipY + handleNibLength * 0.56f
+                        val dBody = hypot(event.x - g.gripX, event.y - bodyCy)
+                        val dTip = hypot(event.x - g.tipX, event.y - g.tipY)
+                        val d = min(dBody, dTip + 4f * density)
+                        if (d > pickR) return
+                        // Nearest nib wins; ties prefer the focus handle so the
+                        // selection can always be extended from small selections.
+                        if (d < bestDist - 0.01f || (abs(d - bestDist) <= 0.01f && kind == 2)) {
+                            bestDist = d
+                            bestKind = kind
+                            bestGeom = g
+                        }
                     }
-                    if (handleDrag != 0) {
+                    consider(1, ga)
+                    consider(2, gf)
+                    if (bestKind != 0 && bestGeom != null) {
+                        handleDrag = bestKind
+                        handleGrabDx = event.x - bestGeom!!.tipX
+                        handleGrabDy = event.y - bestGeom!!.tipY
+                        handleDragFixedPos = if (bestKind == 1) cursorPos else selAnchor
+                        assistExpanded = false
                         cancelLongPressRunnable()
+                        invalidate()
                         return true
                     }
+                }
+
+                // 1.5) Cursor assist panel (current line preview + 「待填入」): consume taps inside it.
+                if (assistPanelRect.width() <= 0f && width > 0) layoutAssistPanel()
+                if (assistPanelRect.width() > 0f && assistPanelRect.contains(event.x, event.y)) {
+                    cancelLongPressRunnable()
+                    assistDownX = event.x
+                    assistDownY = event.y
+                    assistHitChip = null
+                    assistTouchMode = when {
+                        assistToggleRect.contains(event.x, event.y) -> {
+                            if (assistData?.info != null) 1 else 3
+                        }
+                        else -> {
+                            var found: RwFillOption? = null
+                            for ((rect, opt) in assistChipRects) {
+                                if (rect.contains(event.x, event.y)) {
+                                    found = opt
+                                    break
+                                }
+                            }
+                            if (found != null) {
+                                assistHitChip = found
+                                2
+                            } else {
+                                3
+                            }
+                        }
+                    }
+                    return true
                 }
 
                 // 2) Long press selects the word under the finger (MT-style).
@@ -1886,17 +2453,51 @@ class CodeEditorView(context: Context) : View(context) {
                     }
                     return true
                 }
+                if (assistTouchMode != 0) {
+                    val moved = abs(event.x - assistDownX) > touchSlop || abs(event.y - assistDownY) > touchSlop
+                    if (moved) {
+                        if (assistTouchMode == 2) assistHitChip = null
+                        assistTouchMode = 3
+                    }
+                    return true
+                }
                 if (suppressDragUntilUp) return true
                 if (handleDrag != 0) {
-                    val target = docPosFromScreen(event.x, event.y)
-                    if (target != null) {
+                    // Auto-scroll when dragging near any edge so long lines / pages stay reachable.
+                    val edge = 34f * density
+                    var scrolled = false
+                    if (event.x < gutterWidth + edge) {
+                        scrollPxX = (scrollPxX - 14f * density).coerceAtLeast(0f)
+                        scrolled = true
+                    } else if (event.x > width - edge) {
+                        scrollPxX = (scrollPxX + 14f * density).coerceAtMost(maxScrollX())
+                        scrolled = true
+                    }
+                    if (event.y < edge) {
+                        scrollPxY = (scrollPxY - 14f * density).coerceAtLeast(0f)
+                        scrolled = true
+                    } else if (event.y > height - edge) {
+                        scrollPxY = (scrollPxY + 14f * density).coerceAtMost(maxScrollY())
+                        scrolled = true
+                    }
+                    if (scrolled) {
+                        clampScroll()
+                        ensureWindow()
+                    }
+                    // Map the finger through the nib tip (not the finger point which
+                    // sits below the text line), and keep the opposite endpoint fixed
+                    // even while the endpoints cross or collapse.
+                    val tipX = event.x - handleGrabDx
+                    val tipY = event.y - handleGrabDy
+                    val target = docPosFromScreen(tipX, tipY)
+                    if (target != null && handleDragFixedPos >= 0) {
                         if (handleDrag == 1) {
-                            pendingAnchor = target
-                            refreshFromNative(keepCursorVisible = false, preserveSelection = true)
+                            selectRange(target, handleDragFixedPos)
                         } else {
-                            selectRange(selAnchor, target)
+                            selectRange(handleDragFixedPos, target)
                         }
                     }
+                    invalidate()
                     return true
                 }
                 // Left-edge swipe right → ask the UI to open the folder side drawer.
@@ -1976,6 +2577,22 @@ class CodeEditorView(context: Context) : View(context) {
                     }
                     return true
                 }
+                if (assistTouchMode != 0) {
+                    val mode = assistTouchMode
+                    val chip = assistHitChip
+                    assistTouchMode = 0
+                    assistHitChip = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (event.eventTime - downTime <= 350) {
+                        if (mode == 1) {
+                            assistExpanded = !assistExpanded
+                            invalidate()
+                        } else if (mode == 2 && chip != null) {
+                            applyAssistFill(chip)
+                        }
+                    }
+                    return true
+                }
                 if (suppressDragUntilUp) {
                     suppressDragUntilUp = false
                     pinching = false
@@ -1984,7 +2601,11 @@ class CodeEditorView(context: Context) : View(context) {
                 }
                 if (handleDrag != 0) {
                     handleDrag = 0
+                    handleDragFixedPos = -1
+                    if (selAnchor == cursorPos) selAnchor = -1
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    emitMeta()
+                    invalidate()
                     return true
                 }
                 velocityTracker.addMovement(event)
@@ -2032,6 +2653,9 @@ class CodeEditorView(context: Context) : View(context) {
                 completionDragging = false
                 popupScroller.forceFinished(true)
                 handleDrag = 0
+                handleDragFixedPos = -1
+                assistTouchMode = 0
+                assistHitChip = null
                 pinching = false
                 suppressDragUntilUp = false
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -2106,6 +2730,7 @@ class CodeEditorView(context: Context) : View(context) {
     /** Long-press / double-tap: select the word under (x, y). */
     private fun selectWordAt(x: Float, y: Float) {
         if (docId < 0) return
+        assistExpanded = false
         val lh = lineHeight
         val lineNo = ((scrollPxY + y) / lh).toInt().coerceIn(0, max(0, lineCount - 1))
         ensureWindow()
@@ -2144,6 +2769,7 @@ class CodeEditorView(context: Context) : View(context) {
     private fun handleTap(x: Float, y: Float) {
         val newPos = docPosFromScreen(x, y) ?: return
         hideCompletion()
+        assistExpanded = false
         try {
             selAnchor = -1
             pendingAnchor = null

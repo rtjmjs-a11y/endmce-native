@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -17,6 +19,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyListState
+import com.endmce.app.audio.AudioConvert
 import com.endmce.app.core.ArchiveFs
 import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
@@ -70,9 +73,17 @@ data class FsEntry(
     val modified: Long,
 )
 
-data class QuickFolder(val label: String, val path: String)
+data class QuickFolder(val label: String, val path: String, val needsPrivilege: Boolean = false)
 
 data class Bookmark(val path: String, val name: String, val isDir: Boolean)
+
+/** Result of converting the currently open audio file (AppState.convertCurrentAudio). */
+data class AudioConvertOutcome(
+    val ok: Boolean,
+    val outputPath: String = "",
+    val outputName: String = "",
+    val message: String = "",
+)
 
 data class FileDetails(
     val name: String,
@@ -195,6 +206,26 @@ class AppState(private val context: Context) {
     /** Kept here so the tree scroll position survives opening the editor and coming back. */
     val browserListState = LazyListState()
 
+    /** Quick-folder shortcuts; resolved off the main thread (Root/Shizuku probes never block UI). */
+    var quickFolders by mutableStateOf<List<QuickFolder>>(emptyList())
+        private set
+    var quickFolderBusy by mutableStateOf(false)
+        private set
+    private var quickFolderGen = 0
+    private var pendingQuickFolder: QuickFolder? = null
+
+    // ---- folder navigation history (bottom bar: 后退 / 前进 / 上一级) ----
+    private val dirHistory = mutableStateListOf<String>()
+    var dirHistoryIndex by mutableStateOf(-1)
+        private set
+
+    val canGoBack: Boolean
+        get() = dirHistoryIndex > 0
+    val canGoForward: Boolean
+        get() = dirHistoryIndex >= 0 && dirHistoryIndex < dirHistory.size - 1
+    val canGoUp: Boolean
+        get() = dirUpTarget() != null
+
     /** Directory that toolbar actions (new file / new folder / import) operate on. */
     var activeDir by mutableStateOf(workspaceDir)
         private set
@@ -215,6 +246,26 @@ class AppState(private val context: Context) {
     init {
         loadBookmarks()
         loadShortcuts()
+        // Probe Root/Shizuku and listen for Shizuku grants before anything runs on the UI thread.
+        PrivilegedFs.prewarm()
+        PrivilegedFs.ensurePermissionListener()
+        PrivilegedFs.onPermissionResult = { granted ->
+            scope.launch {
+                PrivilegedFs.invalidateModeCache()
+                refreshQuickFoldersAsync()
+                if (granted) {
+                    val pending = pendingQuickFolder
+                    pendingQuickFolder = null
+                    if (pending != null) {
+                        toast("Shizuku 已授权，正在定位目录…")
+                        onQuickFolderClick(pending)
+                    }
+                } else {
+                    pendingQuickFolder = null
+                    toast("未授予 Shizuku 权限")
+                }
+            }
+        }
         coreVersion = try {
             NativeBridge.nativeVersion()
         } catch (e: Exception) {
@@ -240,7 +291,9 @@ class AppState(private val context: Context) {
         // Restore the previous editing session (dirty documents are overlaid from
         // crash-safe drafts) before the first frame is drawn.
         restoreRecovery()
+        resetDirHistory(activeDir.absolutePath)
         rebuildTreeAsync()
+        refreshQuickFoldersAsync()
         // Watchdog: while any dirty document has changes not yet in its draft,
         // snapshot at least every 2 seconds (continuous typing never starves it).
         scope.launch {
@@ -550,7 +603,25 @@ class AppState(private val context: Context) {
 
     /** Called from Activity.onResume (e.g. returning from the all-files settings page). */
     fun onAppResume() {
+        PrivilegedFs.invalidateModeCache()
         refreshPermission()
+        refreshQuickFoldersAsync()
+        val pending = pendingQuickFolder
+        if (pending != null) {
+            scope.launch {
+                val ready = withContext(Dispatchers.IO) {
+                    try {
+                        PrivilegedFs.mode() != null
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                if (ready && pendingQuickFolder === pending) {
+                    pendingQuickFolder = null
+                    onQuickFolderClick(pending)
+                }
+            }
+        }
         // Restore persisted update download state (partial resume / ready install).
         UpdateHub.restore(context)
     }
@@ -566,11 +637,14 @@ class AppState(private val context: Context) {
                 if (primary != null) {
                     ensureExpandedChain(primary)
                     activeDir = primary
+                    recordDirVisit(primary.absolutePath)
                 }
             } else if (!activeDir.isInside(workspaceDir)) {
                 activeDir = workspaceDir
+                recordDirVisit(workspaceDir.absolutePath)
             }
             rebuildTreeAsync()
+            refreshQuickFoldersAsync()
         } else if (visibleNodes.isEmpty()) {
             rebuildTreeAsync()
         }
@@ -746,7 +820,7 @@ class AppState(private val context: Context) {
             null
         }
         if (listed != null && !(restricted && listed.isEmpty() && PrivilegedFs.mode() == null)) {
-            return listed.map { f ->
+            val mapped = listed.map { f ->
                 val isDir = try {
                     f.isDirectory
                 } catch (e: Exception) {
@@ -763,7 +837,9 @@ class AppState(private val context: Context) {
                     0L
                 }
                 FsEntry(f, f.absolutePath, f.name, isDir, size, time)
-            }
+            }.toMutableList()
+            addAndroidDirPlaceholders(path, mapped)
+            return mapped
         }
         if (restricted) {
             val remote = try {
@@ -773,7 +849,35 @@ class AppState(private val context: Context) {
             }
             if (remote != null) return remote.map { remoteToEntry(it) }
         }
+        // Some newer Android builds hide the whole /Android directory from direct
+        // listing; with Root/Shizuku we can still enter Android/data.
+        if (PrivilegedFs.mode() != null) {
+            val synth = ArrayList<FsEntry>()
+            if (addAndroidDirPlaceholders(path, synth)) return synth
+        }
         return null
+    }
+
+    /**
+     * On Android 11+ the top-level `Android` directory may hide `data`/`obb`
+     * from direct File listing. When a privileged bridge is available, present
+     * those children so the tree can descend into Android/data.
+     */
+    private fun addAndroidDirPlaceholders(path: String, out: MutableList<FsEntry>): Boolean {
+        val norm = path.trimEnd('/')
+        if (!norm.endsWith("/Android")) return false
+        if (PrivilegedFs.mode() == null) return false
+        val existing = out.map { it.name }.toHashSet()
+        var added = false
+        for (nm in listOf("data", "obb", "media")) {
+            if (nm in existing) continue
+            val p = "$norm/$nm"
+            if (nm == "media" && !File(p).isDirectory) continue
+            val dir = File(p)
+            out.add(FsEntry(dir, p, nm, true, 0L, 0L))
+            added = true
+        }
+        return added
     }
 
     /** Cached children for the tree / picker. */
@@ -904,14 +1008,48 @@ class AppState(private val context: Context) {
     }
 
     /** Recompute the visible tree on a background thread. */
-    fun rebuildTreeAsync() {
+    fun rebuildTreeAsync(scrollToPath: String? = null) {
         val gen = ++treeGen
         val exp = HashMap<String, Boolean>()
         for ((k, v) in expanded) if (v) exp[k] = true
         val granted = allFilesGranted
         scope.launch {
             val nodes = withContext(Dispatchers.IO) { computeVisibleNodes(exp, granted) }
-            if (gen == treeGen) visibleNodes = nodes
+            if (gen == treeGen) {
+                visibleNodes = nodes
+                if (!scrollToPath.isNullOrEmpty()) {
+                    var idx = nodes.indexOfFirst {
+                        it.kind != TreeNodeKind.Hint && it.path == scrollToPath
+                    }
+                    if (idx < 0) {
+                        val prefix = if (scrollToPath.endsWith("/")) scrollToPath else "$scrollToPath/"
+                        idx = nodes.indexOfFirst {
+                            it.kind != TreeNodeKind.Hint &&
+                                (it.path == scrollToPath || it.path.startsWith(prefix))
+                        }
+                    }
+                    if (idx >= 0) {
+                        val targetIdx = idx
+                        // LazyColumn may not have applied the new node list yet (slow
+                        // devices / first frame), so retry until the row is visible.
+                        scope.launch {
+                            repeat(10) {
+                                delay(35)
+                                try {
+                                    if (browserListState.layoutInfo.totalItemsCount > targetIdx) {
+                                        browserListState.scrollToItem(targetIdx)
+                                        delay(30)
+                                        if (browserListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }) {
+                                            return@launch
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -972,6 +1110,7 @@ class AppState(private val context: Context) {
                 val now = !(expanded[f.absolutePath] ?: false)
                 expanded[f.absolutePath] = now
                 activeDir = f
+                recordDirVisit(f.absolutePath)
                 rebuildTreeAsync()
                 false
             }
@@ -988,16 +1127,20 @@ class AppState(private val context: Context) {
         if (PrivilegedFs.mode() != null) {
             toast("高权限访问已就绪（${PrivilegedFs.modeLabel()}）")
             refreshTree()
+            refreshQuickFoldersAsync()
             return
         }
         if (PrivilegedFs.isShizukuBinderAlive()) {
             if (PrivilegedFs.shizukuPermissionGranted()) {
+                PrivilegedFs.invalidateModeCache()
                 toast("已获得 Shizuku 授权")
                 refreshTree()
+                refreshQuickFoldersAsync()
                 return
             }
+            PrivilegedFs.ensurePermissionListener()
             if (PrivilegedFs.requestShizukuPermission()) {
-                toast("请在 Shizuku 弹窗中允许 endmce，然后重新点击")
+                toast("请在 Shizuku 弹窗中允许 endmce")
                 return
             }
         }
@@ -1010,12 +1153,171 @@ class AppState(private val context: Context) {
     }
 
     fun selectDir(dir: File) {
-        if (isDirectoryPath(dir.absolutePath)) {
-            activeDir = dir
-            ensureExpandedChain(dir)
-            rebuildTreeAsync()
+        val p = dir.absolutePath
+        val ok = try {
+            dir.isDirectory
+        } catch (_: Throwable) {
+            false
+        } || ArchiveFs.isVirtual(p) || (PrivilegedFs.isRestricted(p) && PrivilegedFs.mode() != null)
+        if (ok) {
+            navigateToDir(dir)
         } else {
             toast("目录不存在或无法访问")
+        }
+    }
+
+    // ------------------------------------------------------ folder navigation (back / forward / up)
+
+    private fun resetDirHistory(path: String) {
+        dirHistory.clear()
+        dirHistory.add(path)
+        dirHistoryIndex = 0
+    }
+
+    private fun recordDirVisit(path: String) {
+        if (dirHistoryIndex in dirHistory.indices && dirHistory[dirHistoryIndex] == path) return
+        while (dirHistory.size > dirHistoryIndex + 1) {
+            dirHistory.removeAt(dirHistory.size - 1)
+        }
+        dirHistory.add(path)
+        dirHistoryIndex = dirHistory.size - 1
+    }
+
+    private fun navigateToDir(dir: File, recordHistory: Boolean = true) {
+        activeDir = dir
+        if (recordHistory) recordDirVisit(dir.absolutePath)
+        ensureExpandedChain(dir)
+        rebuildTreeAsync(scrollToPath = dir.absolutePath)
+    }
+
+    private fun applyHistoryDir(path: String) {
+        val dir = File(path)
+        activeDir = dir
+        ensureExpandedChain(dir)
+        rebuildTreeAsync(scrollToPath = path)
+    }
+
+    private fun storageRootPaths(): List<String> {
+        val out = ArrayList<String>()
+        Environment.getExternalStorageDirectory()?.absolutePath?.let { out.add(it.trimEnd('/')) }
+        try {
+            val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            sm?.storageVolumes?.forEach { v ->
+                if (v.isRemovable && v.state == Environment.MEDIA_MOUNTED) {
+                    @Suppress("DEPRECATION")
+                    val d = v.directory
+                    if (d != null) {
+                        val p = d.absolutePath.trimEnd('/')
+                        if (p !in out) out.add(p)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    /** Parent directory for the bottom bar 「上一级」; null at a browsable root. */
+    fun dirUpTarget(): File? {
+        val cur = activeDirTarget()
+        val p = cur.absolutePath
+        if (ArchiveFs.isVirtual(p)) {
+            val (archive, entry) = ArchiveFs.split(p)
+            val clean = entry.trimEnd('/')
+            if (clean.isEmpty()) return null
+            val slash = clean.lastIndexOf('/')
+            val parent = if (slash > 0) "$archive!/${clean.substring(0, slash)}" else "$archive!/"
+            return File(parent)
+        }
+        if (ArchiveFs.isArchiveFile(p)) {
+            val parent = cur.parentFile ?: return null
+            return if (parent.absolutePath == "/" || parent.absolutePath == "/storage") null else parent
+        }
+        val ws = workspaceDir.absolutePath.trimEnd('/')
+        if (p == ws || p == "/") return null
+        if (p.startsWith("$ws/")) {
+            val parent = cur.parentFile ?: return null
+            val pp = parent.absolutePath
+            return if (pp == ws || pp.startsWith("$ws/")) parent else null
+        }
+        val roots = storageRootPaths()
+        if (p in roots) return null
+        val parent = cur.parentFile ?: return null
+        val pp = parent.absolutePath
+        if (pp == "/" || pp == "/storage" || pp == "/storage/emulated") return null
+        if (roots.none { pp == it || pp.startsWith("$it/") }) return null
+        return parent
+    }
+
+    private fun dirAccessibleFast(path: String): Boolean {
+        if (ArchiveFs.isVirtual(path)) {
+            return try {
+                ArchiveFs.isDir(path)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (path == workspaceDir.absolutePath) return true
+        val direct = try {
+            File(path).isDirectory
+        } catch (_: Throwable) {
+            false
+        }
+        if (direct) return true
+        if (PrivilegedFs.isRestricted(path)) return PrivilegedFs.mode() != null
+        return false
+    }
+
+    fun goBackDir(): Boolean {
+        if (!canGoBack) return false
+        var idx = dirHistoryIndex - 1
+        while (idx >= 0) {
+            val path = dirHistory[idx]
+            if (dirAccessibleFast(path)) {
+                dirHistoryIndex = idx
+                applyHistoryDir(path)
+                return true
+            }
+            idx--
+        }
+        toast("没有可后退的目录")
+        return false
+    }
+
+    fun goForwardDir(): Boolean {
+        if (!canGoForward) return false
+        var idx = dirHistoryIndex + 1
+        while (idx < dirHistory.size) {
+            val path = dirHistory[idx]
+            if (dirAccessibleFast(path)) {
+                dirHistoryIndex = idx
+                applyHistoryDir(path)
+                return true
+            }
+            idx++
+        }
+        toast("没有可前进的目录")
+        return false
+    }
+
+    /** Go to the parent folder (bottom bar 「上一级」). */
+    fun goUpDir(): Boolean {
+        val target = dirUpTarget() ?: return false
+        val path = target.absolutePath
+        if (!dirAccessibleFast(path)) {
+            toast("上一级目录无法访问")
+            return false
+        }
+        navigateToDir(target)
+        return true
+    }
+
+    private fun rewriteDirHistory(oldPath: String, newPath: String) {
+        for (i in dirHistory.indices) {
+            val p = dirHistory[i]
+            if (pathUnderPrefix(p, oldPath)) {
+                dirHistory[i] = newPath + p.substring(oldPath.length)
+            }
         }
     }
 
@@ -1174,33 +1476,325 @@ class AppState(private val context: Context) {
         toast("已保存并返回 endmce")
     }
 
-    /** Quick folder shortcuts (RW mods + QQ/TIM download directories). */
-    fun quickFolders(): List<QuickFolder> {
+    /**
+     * Convert the currently opened audio file into OGG (Opus) or WAV (PCM16)
+     * and save it next to the source (normal, Android/data via PrivilegedFs or
+     * an archive entry via ArchiveFs). Returns the created path/name.
+     * [onProgress] is delivered on the main thread (0..100).
+     */
+    suspend fun convertCurrentAudio(
+        format: String,
+        kbps: Int,
+        mono: Boolean,
+        onProgress: (Int) -> Unit,
+    ): AudioConvertOutcome {
+        val localPath = mediaPath
+            ?: return AudioConvertOutcome(false, message = "没有打开的音效文件")
+        val srcFile = File(localPath)
+        if (!srcFile.isFile) return AudioConvertOutcome(false, message = "音效文件不存在")
+        val sourcePath = mediaSourcePath ?: localPath
+        val fmt = format.uppercase(Locale.ROOT)
+        val ext = if (fmt == "WAV") "wav" else "ogg"
+        val targetPath = siblingAudioTarget(sourcePath, ext)
+        val targetName = if (ArchiveFs.isVirtual(targetPath)) {
+            ArchiveFs.entryOf(targetPath).substringAfterLast('/')
+        } else {
+            File(targetPath).name
+        }
+        val cacheDir = File(context.cacheDir, "audioconv").apply { mkdirs() }
+        val tmpOut = File(cacheDir, "${System.nanoTime()}_out.$ext")
+        val main = Handler(Looper.getMainLooper())
+        var lastPosted = -1
+        val progressCb: (Int) -> Unit = { raw ->
+            val p = raw.coerceIn(0, 100)
+            if (p != lastPosted) {
+                lastPosted = p
+                main.post { onProgress(p) }
+            }
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                if (fmt == "WAV") {
+                    AudioConvert.toWav(srcFile, tmpOut, progressCb)
+                } else {
+                    AudioConvert.toOgg(srcFile, tmpOut, kbps, if (mono) 1 else 0, progressCb)
+                }
+                val bytes = tmpOut.readBytes()
+                if (!writeAnyBytes(targetPath, bytes, backup = false)) {
+                    throw IllegalStateException("无法写入目标文件")
+                }
+            }
+            onProgress(100)
+            refreshTree()
+            AudioConvertOutcome(true, targetPath, targetName, "已转换：$targetName")
+        } catch (t: Throwable) {
+            AudioConvertOutcome(false, message = "转换失败：${t.message ?: "未知错误"}")
+        } finally {
+            try {
+                tmpOut.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Pick a non-existing sibling path for the converted audio (same folder as source). */
+    private fun siblingAudioTarget(sourcePath: String, ext: String): String {
+        val parent: String
+        val name: String
+        if (ArchiveFs.isVirtual(sourcePath)) {
+            val (archive, entry) = ArchiveFs.split(sourcePath)
+            val slash = entry.lastIndexOf('/')
+            val dir = if (slash >= 0) entry.substring(0, slash) else ""
+            name = if (slash >= 0) entry.substring(slash + 1) else entry
+            parent = if (dir.isEmpty()) "$archive!/" else "$archive!/$dir"
+        } else {
+            val f = File(sourcePath)
+            parent = f.parent ?: ""
+            name = f.name
+        }
+        val dot = name.lastIndexOf('.')
+        val base = (if (dot > 0) name.substring(0, dot) else name).ifBlank { "audio" }
+        fun join(n: String) = when {
+            parent.isEmpty() -> n
+            parent.endsWith("/") -> parent + n
+            else -> "$parent/$n"
+        }
+        val first = join("$base.$ext")
+        if (!existsPath(first)) return first
+        var i = 1
+        while (true) {
+            val candidate = join("$base ($i).$ext")
+            if (!existsPath(candidate)) return candidate
+            i += 1
+        }
+    }
+
+    // ------------------------------------------------- quick folders (RW / QQ / TIM)
+
+    /** Resolved off the main thread; UI reads [quickFolders]. */
+    fun refreshQuickFoldersAsync() {
+        val gen = ++quickFolderGen
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                try {
+                    computeQuickFolders()
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            if (gen == quickFolderGen) quickFolders = list
+        }
+    }
+
+    private fun quickDirectPaths(label: String, primary: File): List<File> {
+        val tencent = File(primary, "Tencent")
+        return if (label == "TIM 下载") {
+            listOf(
+                File(tencent, "TIMfile_recv"),
+                File(tencent, "TIM/TIMfile_recv"),
+                File(primary, "Android/media/com.tencent.tim/Tencent/TIMfile_recv"),
+                File(primary, "Android/media/com.tencent.tim/files/TIMfile_recv"),
+                File(tencent, "TIM"),
+                File(primary, "Download/TIM"),
+            )
+        } else {
+            listOf(
+                File(tencent, "QQfile_recv"),
+                File(tencent, "MobileQQ/QQfile_recv"),
+                File(primary, "Android/media/com.tencent.mobileqq/Tencent/QQfile_recv"),
+                File(primary, "Android/media/com.tencent.mobileqq/files/QQfile_recv"),
+                File(tencent, "MobileQQ"),
+                File(primary, "Download/QQ"),
+            )
+        }
+    }
+
+    /** Android 11+ (and 16/17) store QQ/TIM downloads under Android/data (Root/Shizuku required). */
+    private fun quickPrivilegedPaths(label: String, primary: File): List<File> = if (label == "TIM 下载") {
+        listOf(
+            File(primary, "Android/data/com.tencent.tim/Tencent/TIMfile_recv"),
+            File(primary, "Android/data/com.tencent.tim/files/TIMfile_recv"),
+            File(primary, "Android/data/com.tencent.tim/files/Tencent/TIMfile_recv"),
+            File(primary, "Android/data/com.tencent.tim/TIMfile_recv"),
+        )
+    } else {
+        listOf(
+            File(primary, "Android/data/com.tencent.mobileqq/Tencent/QQfile_recv"),
+            File(primary, "Android/data/com.tencent.mobileqq/files/QQfile_recv"),
+            File(primary, "Android/data/com.tencent.mobileqq/files/Tencent/QQfile_recv"),
+            File(primary, "Android/data/com.tencent.mobileqq/QQfile_recv"),
+        )
+    }
+
+    private fun computeQuickFolders(): List<QuickFolder> {
         val out = ArrayList<QuickFolder>()
         rwModsDir()?.let { out.add(QuickFolder("RW mods", it.absolutePath)) }
         val primary = Environment.getExternalStorageDirectory() ?: return out
-        val tencent = File(primary, "Tencent")
+        // Safe here: this function always runs on Dispatchers.IO.
+        val mode = PrivilegedFs.mode()
 
-        fun firstDir(vararg candidates: File): File? = candidates.firstOrNull { existsPath(it.absolutePath) && isDirectoryPath(it.absolutePath) }
+        fun directDir(candidates: List<File>): File? = candidates.firstOrNull {
+            try {
+                it.exists() && it.isDirectory
+            } catch (_: Throwable) {
+                false
+            }
+        }
 
-        // TIM: public Tencent/TIMfile_recv is readable without special access;
-        // fall back to the app-data folder (needs Root/Shizuku).
-        val tim = firstDir(
-            File(tencent, "TIMfile_recv"),
-            File(primary, "Android/data/com.tencent.tim/Tencent/TIMfile_recv"),
-            File(primary, "Android/data/com.tencent.tim/files/TIMfile_recv"),
-        ) ?: File(tencent, "TIMfile_recv")
-        out.add(QuickFolder("TIM 下载", tim.absolutePath))
+        fun privilegedDir(candidates: List<File>): File? {
+            if (mode == null) return null
+            return candidates.firstOrNull {
+                try {
+                    PrivilegedFs.stat(it.absolutePath)?.isDir == true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
 
-        // QQ: public Tencent/QQfile_recv (or Tencent/MobileQQ which holds received
-        // files on many versions); fall back to Android/data/com.tencent.mobileqq.
-        val qq = firstDir(
-            File(tencent, "QQfile_recv"),
-            File(tencent, "MobileQQ"),
-            File(primary, "Android/data/com.tencent.mobileqq/Tencent/QQfile_recv"),
-        ) ?: File(primary, "Android/data/com.tencent.mobileqq/Tencent/QQfile_recv")
-        out.add(QuickFolder("QQ 目录", qq.absolutePath))
+        fun resolve(label: String): QuickFolder {
+            val direct = quickDirectPaths(label, primary)
+            directDir(direct)?.let { return QuickFolder(label, it.absolutePath, false) }
+            val priv = quickPrivilegedPaths(label, primary)
+            privilegedDir(priv)?.let { return QuickFolder(label, it.absolutePath, true) }
+            // Not reachable yet: keep the modern Android/data path so a click can
+            // request Shizuku/Root and retry automatically.
+            return QuickFolder(label, priv.first().absolutePath, true)
+        }
+
+        out.add(resolve("TIM 下载"))
+        out.add(resolve("QQ 目录"))
         return out
+    }
+
+    /**
+     * Jump to a quick folder: resolve the real directory off the main thread,
+     * expand its ancestors, then scroll the file tree to it. If the folder lives
+     * in Android/data and no Root/Shizuku grant is available yet, ask for
+     * Shizuku permission and retry automatically after the dialog returns.
+     */
+    fun onQuickFolderClick(q: QuickFolder) {
+        if (quickFolderBusy) return
+        scope.launch {
+            val primary = Environment.getExternalStorageDirectory()?.absolutePath
+            val inWorkspace = q.path == workspaceDir.absolutePath || q.path.startsWith("${workspaceDir.absolutePath}/")
+            if (!allFilesGranted && !inWorkspace && primary != null &&
+                (q.path == primary || q.path.startsWith("$primary/"))
+            ) {
+                toast("请先开启「所有文件访问」权限，再点击快捷目录")
+                openAllFilesSettings()
+                return@launch
+            }
+            quickFolderBusy = true
+            try {
+                var resolved = withContext(Dispatchers.IO) { resolveQuickFolderPath(q) }
+                if (resolved == null && q.needsPrivilege) {
+                    PrivilegedFs.invalidateModeCache()
+                    if (PrivilegedFs.mode() == null) {
+                        pendingQuickFolder = q
+                        if (PrivilegedFs.isShizukuBinderAlive()) {
+                            if (PrivilegedFs.shizukuPermissionGranted()) {
+                                resolved = withContext(Dispatchers.IO) { resolveQuickFolderPath(q) }
+                            } else {
+                                PrivilegedFs.ensurePermissionListener()
+                                if (PrivilegedFs.requestShizukuPermission()) {
+                                    toast("QQ/TIM 下载目录位于 Android/data，请在 Shizuku 弹窗中允许 endmce")
+                                    return@launch
+                                }
+                                PrivilegedFs.invalidateModeCache()
+                                resolved = withContext(Dispatchers.IO) { resolveQuickFolderPath(q) }
+                            }
+                        } else {
+                            pendingQuickFolder = null
+                            toast("QQ/TIM 下载目录位于 Android/data，系统限制访问；请激活 Shizuku（或 Root）后再试")
+                            return@launch
+                        }
+                    } else {
+                        resolved = withContext(Dispatchers.IO) { resolveQuickFolderPath(q) }
+                    }
+                }
+                if (resolved != null) {
+                    pendingQuickFolder = null
+                    navigateToDir(File(resolved))
+                } else if (q.needsPrivilege) {
+                    pendingQuickFolder = null
+                    toast("目录不存在或无法访问：${q.path}")
+                } else if (!allFilesGranted) {
+                    toast("请先开启「所有文件访问」权限")
+                    openAllFilesSettings()
+                } else {
+                    toast("目录不存在或无法访问：${q.path}")
+                }
+            } finally {
+                quickFolderBusy = false
+            }
+        }
+    }
+
+    private fun resolveQuickFolderPath(q: QuickFolder): String? {
+        val primary = Environment.getExternalStorageDirectory()
+        // Direct access first (public Tencent/, Download/QQ, Android/media, workspace).
+        val direct = try {
+            File(q.path).exists() && File(q.path).isDirectory
+        } catch (_: Throwable) {
+            false
+        }
+        if (direct) return q.path
+        if (q.needsPrivilege || PrivilegedFs.isRestricted(q.path)) {
+            if (PrivilegedFs.mode() == null) return null
+            val p = primary
+            val candidates = ArrayList<String>()
+            candidates.add(q.path)
+            if (p != null && (q.label == "TIM 下载" || q.label == "QQ 目录")) {
+                for (f in quickPrivilegedPaths(q.label, p)) {
+                    if (f.absolutePath !in candidates) candidates.add(f.absolutePath)
+                }
+            }
+            for (path in candidates) {
+                try {
+                    if (PrivilegedFs.stat(path)?.isDir == true) return path
+                } catch (_: Throwable) {
+                }
+            }
+            // The directory may have moved: list the package data dir and look
+            // one level deeper for Tencent/<Download dir>.
+            if (p != null) {
+                val pkg = if (q.label == "TIM 下载") "com.tencent.tim" else "com.tencent.mobileqq"
+                val wanted = if (q.label == "TIM 下载") setOf("timfile_recv", "tim") else setOf("qqfile_recv", "qq")
+                val roots = listOf(
+                    "Android/data/$pkg",
+                    "Android/data/$pkg/files",
+                    "Android/data/$pkg/files/Tencent",
+                    "Android/data/$pkg/Tencent",
+                )
+                for (rel in roots) {
+                    val rp = "$p/${rel.replace(" ", "")}"
+                    val entries = try {
+                        PrivilegedFs.list(rp)
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    for (e in entries) {
+                        if (!e.isDir) continue
+                        val nm = e.name.lowercase(Locale.ROOT)
+                        if (nm in wanted) {
+                            // Prefer the direct child (e.g. .../Tencent/QQfile_recv).
+                            return e.path
+                        }
+                        if (nm == "tencent") {
+                            val kids = try {
+                                PrivilegedFs.list(e.path)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            val hit = kids?.firstOrNull { it.isDir && it.name.lowercase(Locale.ROOT) in wanted }
+                            if (hit != null) return hit.path
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     fun collapseAll() {
@@ -1223,7 +1817,14 @@ class AppState(private val context: Context) {
 
     fun activeDirTarget(): File {
         val d = activeDir
-        return if (isDirectoryPath(d.absolutePath)) d else fallbackDir()
+        // Never probe Android/data on the UI thread here: activeDir is only
+        // assigned from validated directories (quick folders, tree clicks, init).
+        val ok = try {
+            d.isDirectory
+        } catch (_: Throwable) {
+            false
+        } || ArchiveFs.isVirtual(d.absolutePath) || PrivilegedFs.isRestricted(d.absolutePath)
+        return if (ok) d else fallbackDir()
     }
 
     fun activeDirLabel(): String = activeDirTarget().absolutePath
@@ -1286,6 +1887,7 @@ class AppState(private val context: Context) {
                 return null
             }
             activeDir = dir
+            recordDirVisit(dir.absolutePath)
             refreshTree()
             return file
         }
@@ -1312,11 +1914,27 @@ class AppState(private val context: Context) {
             }
             ensureExpandedChain(dir)
             activeDir = dir
+            recordDirVisit(dir.absolutePath)
             refreshTree()
             file
         } catch (e: Exception) {
             toast("创建文件失败：${e.message}")
             null
+        }
+    }
+
+    /**
+     * Called right after createFile succeeds: text-like files open in the
+     * editor, while media / archive containers (or any other format the editor
+     * should not force-open) simply stay in the refreshed file tree.
+     */
+    fun openCreatedFile(file: File) {
+        val name = file.name
+        if (ArchiveFs.isArchiveFileName(name) || mediaKindOf(name) != null) {
+            refreshTree()
+            toast("已创建 $name")
+        } else {
+            openFile(file)
         }
     }
 
@@ -1343,6 +1961,7 @@ class AppState(private val context: Context) {
                 return null
             }
             activeDir = dir
+            recordDirVisit(dir.absolutePath)
             refreshTree()
             return folder
         }
@@ -1363,6 +1982,7 @@ class AppState(private val context: Context) {
             } else {
                 ensureExpandedChain(dir)
                 activeDir = dir
+                recordDirVisit(dir.absolutePath)
                 refreshTree()
                 folder
             }
@@ -1383,6 +2003,7 @@ class AppState(private val context: Context) {
             expanded.remove(k)
             if (v == true) expanded[newPath + k.substring(oldPath.length)] = true
         }
+        rewriteDirHistory(oldPath, newPath)
         if (pathUnderPrefix(activeDir.absolutePath, oldPath)) {
             activeDir = File(newPath + activeDir.absolutePath.substring(oldPath.length))
         }
@@ -1526,6 +2147,7 @@ class AppState(private val context: Context) {
         for (k in expKeys) expanded.remove(k)
         if (pathUnderPrefix(activeDir.absolutePath, oldPath)) {
             activeDir = file.parentFile?.takeIf { isDirectoryPath(it.absolutePath) && !ArchiveFs.isVirtual(it.absolutePath) } ?: fallbackDir()
+            recordDirVisit(activeDir.absolutePath)
         }
         refreshTree()
         toast("已删除 ${file.name}")
@@ -2086,6 +2708,7 @@ class AppState(private val context: Context) {
             }
             ensureExpandedChain(dir)
             activeDir = dir
+            recordDirVisit(dir.absolutePath)
             refreshTree()
             toast("已导入 ${target.name} → ${dir.name}")
         } catch (e: Exception) {

@@ -1,0 +1,717 @@
+package com.endmce.app.audio
+
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Arrays
+
+/**
+ * 通用音效转换器: 按文件头 / 轨道探测真实格式(扩展名不符或容器不规范也能自纠正),
+ * 解码为 PCM 后导出:
+ *  - WAV: 无损 PCM 16bit(保留源采样率 / 声道)
+ *  - OGG: Opus 编码(48kHz, 可选码率 / 单声道, 支持最强压缩档位)
+ *
+ * 由后台线程同步调用(MediaExtractor / MediaCodec / MediaMuxer 均使用本地文件路径)。
+ */
+object AudioConvert {
+
+    data class Probe(
+        val container: String,
+        val codec: String,
+        val mime: String,
+        val sampleRate: Int,
+        val channels: Int,
+        val durationMs: Long,
+        val bitrateKbps: Int,
+        val magic: String,
+        val mismatch: Boolean,
+    )
+
+    // ---------- 探测 ----------
+
+    private fun containerOf(mime: String?): String = when {
+        mime == null -> "未知"
+        mime.contains("mpeg", true) -> "MP3"
+        mime.contains("ogg", true) || mime.contains("opus", true) || mime.contains("vorbis", true) -> "OGG"
+        mime.contains("flac", true) -> "FLAC"
+        mime.contains("wav", true) || mime.contains("x-wav", true) -> "WAV"
+        mime.contains("mp4", true) || mime.contains("m4a", true) -> "M4A"
+        mime.contains("aac", true) -> "AAC"
+        mime.contains("amr", true) -> "AMR"
+        mime.contains("midi", true) -> "MIDI"
+        mime == "audio/raw" -> "PCM"
+        else -> mime.substringAfter('/').uppercase()
+    }
+
+    private fun codecOf(mime: String?): String = when {
+        mime == null -> "未知"
+        mime.contains("opus", true) -> "Opus"
+        mime.contains("vorbis", true) -> "Vorbis"
+        mime.contains("flac", true) -> "FLAC"
+        mime.contains("mp4a", true) -> "AAC"
+        mime.contains("aac", true) -> "AAC"
+        mime.contains("mpeg", true) -> "MP3"
+        mime.contains("amr", true) -> "AMR"
+        mime.contains("pcm", true) || mime == "audio/raw" -> "PCM"
+        mime.contains("midi", true) -> "MIDI"
+        else -> mime.substringAfter('/').uppercase()
+    }
+
+    /** 读取文件头猜实际容器; 返回 "" 表示认不出 */
+    fun sniffMagic(head: ByteArray): String {
+        fun ascii(off: Int, len: Int): String {
+            if (head.size < off + len) return ""
+            return String(head, off, len, Charsets.US_ASCII)
+        }
+        if (ascii(0, 4) == "OggS") return "OGG"
+        if (ascii(0, 4) == "fLaC") return "FLAC"
+        if ((ascii(0, 4) == "RIFF" || ascii(0, 4) == "RIFX" || ascii(0, 4) == "RF64") &&
+            ascii(8, 4) == "WAVE") return "WAV"
+        if (ascii(0, 3) == "ID3") return "MP3"
+        if (ascii(0, 4) == "FORM" && (ascii(8, 4) == "AIFF" || ascii(8, 4) == "AIFC")) return "AIFF"
+        if (ascii(0, 4) == "caff") return "CAF"
+        if (ascii(0, 5) == "#!AMR") return "AMR"
+        if (ascii(0, 4) == "MThd") return "MIDI"
+        if (ascii(4, 4) == "ftyp") return "M4A"
+        val b0 = if (head.isNotEmpty()) head[0].toInt() and 0xFF else -1
+        val b1 = if (head.size > 1) head[1].toInt() and 0xFF else -1
+        if (b0 == 0xFF && b1 >= 0 && (b1 and 0xF0) == 0xF0 && (b1 and 0x06) == 0) return "AAC"
+        if (b0 == 0xFF && b1 >= 0 && (b1 and 0xE0) == 0xE0) return "MPEG"
+        return ""
+    }
+
+    private fun extOf(name: String): String =
+        name.substringAfterLast('.', "").lowercase()
+
+    private fun expectedContainers(ext: String): Set<String> = when (ext) {
+        "ogg", "oga", "opus", "ogx" -> setOf("OGG")
+        "wav", "wave" -> setOf("WAV")
+        "flac" -> setOf("FLAC")
+        "mp3", "mp2", "mpeg" -> setOf("MP3")
+        "m4a", "m4b", "mp4", "aac" -> setOf("M4A", "AAC")
+        "amr" -> setOf("AMR")
+        "mid", "midi" -> setOf("MIDI")
+        "aif", "aiff", "aifc" -> setOf("AIFF")
+        "caf" -> setOf("CAF")
+        "pcm", "raw" -> setOf("PCM")
+        else -> emptySet()
+    }
+
+    private fun readHead(file: File, n: Int = 64): ByteArray {
+        return try {
+            FileInputStream(file).use { ins ->
+                val buf = ByteArray(n)
+                var off = 0
+                while (off < n) {
+                    val r = ins.read(buf, off, n - off)
+                    if (r <= 0) break
+                    off += r
+                }
+                if (off == n) buf else buf.copyOf(off)
+            }
+        } catch (_: Throwable) {
+            ByteArray(0)
+        }
+    }
+
+    private fun openExtractor(file: File): Pair<MediaExtractor, Int> {
+        if (!file.isFile) throw IllegalStateException("无法打开音频（文件不存在）")
+        val ex = MediaExtractor()
+        val opened = try {
+            ex.setDataSource(file.absolutePath)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!opened) {
+            try {
+                ex.release()
+            } catch (_: Throwable) {
+            }
+            throw IllegalStateException("无法打开音频（文件可能已损坏）")
+        }
+        var track = -1
+        for (i in 0 until ex.trackCount) {
+            val m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+            if (m.startsWith("audio/")) {
+                track = i
+                break
+            }
+        }
+        if (track < 0) {
+            try {
+                ex.release()
+            } catch (_: Throwable) {
+            }
+            throw IllegalStateException("文件里没有音频轨道")
+        }
+        ex.selectTrack(track)
+        return ex to track
+    }
+
+    fun probe(file: File, displayName: String): Probe {
+        val head = readHead(file)
+        val magic = sniffMagic(head)
+        val (ex, track) = openExtractor(file)
+        try {
+            val fmt = ex.getTrackFormat(track)
+            val mime = fmt.getString(MediaFormat.KEY_MIME)
+            val container = containerOf(mime)
+            val codec = codecOf(mime)
+            val sr = fmt.getIntOr(MediaFormat.KEY_SAMPLE_RATE, 0)
+            val ch = fmt.getIntOr(MediaFormat.KEY_CHANNEL_COUNT, 0)
+            val durUs = fmt.getLongOr(MediaFormat.KEY_DURATION, 0L)
+            var br = fmt.getIntOr(MediaFormat.KEY_BIT_RATE, 0) / 1000
+            val size = try {
+                file.length()
+            } catch (_: Throwable) {
+                0L
+            }
+            if (br <= 0 && durUs > 0 && size > 0) {
+                br = (size * 8.0 / (durUs / 1_000_000.0) / 1000.0).toInt()
+            }
+            val ext = extOf(displayName)
+            val exp = expectedContainers(ext)
+            // 文件头比轨道 mime 更能说明真实容器(WAV 的轨道 mime 常是 audio/raw)
+            val magicContainer = when (magic) {
+                "OGG", "FLAC", "WAV", "MP3", "M4A", "AAC", "AIFF", "AMR", "MIDI", "CAF" -> magic
+                "MPEG" -> "MP3"
+                else -> ""
+            }
+            val actual = if (magicContainer.isNotEmpty()) magicContainer else container
+            // 扩展名与真实容器都认得, 且对不上 → 标记需要纠正
+            val mismatch = exp.isNotEmpty() && actual != "未知" && actual !in exp
+            // raw/PCM 的 KEY_BIT_RATE 不可靠: 按文件大小/时长重算
+            if (mime == "audio/raw" || br < 8) {
+                if (size > 0 && durUs > 0) {
+                    br = (size * 8.0 / (durUs / 1_000_000.0) / 1000.0).toInt()
+                }
+                if (br < 8 && sr > 0 && ch > 0) br = sr * ch * 16 / 1000
+            }
+            return Probe(
+                container = actual, codec = codec, mime = mime ?: "",
+                sampleRate = sr, channels = ch, durationMs = durUs / 1000,
+                bitrateKbps = br, magic = magic, mismatch = mismatch,
+            )
+        } finally {
+            try {
+                ex.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun MediaFormat.getIntOr(key: String, def: Int): Int =
+        if (containsKey(key)) try {
+            getInteger(key)
+        } catch (_: Throwable) {
+            def
+        } else def
+
+    private fun MediaFormat.getLongOr(key: String, def: Long): Long =
+        if (containsKey(key)) try {
+            getLong(key)
+        } catch (_: Throwable) {
+            def
+        } else def
+
+    // ---------- 解码公共部分 ----------
+
+    private class PcmChunk(
+        val bytes: ByteArray,
+        val valid: Int,
+        val encoding: Int,
+        val channels: Int,
+        val sampleRate: Int,
+        val ptsUs: Long,
+    )
+
+    /**
+     * 解码音频轨为 PCM, 每个输出缓冲回调一次; onPcm 返回 false 可中止。
+     */
+    private fun decode(
+        file: File,
+        onProgress: (Int) -> Unit,
+        onPcm: (PcmChunk) -> Boolean,
+    ) {
+        val (ex, track) = openExtractor(file)
+        val srcFmt = ex.getTrackFormat(track)
+        val mime = srcFmt.getString(MediaFormat.KEY_MIME)
+            ?: run {
+                ex.release()
+                throw IllegalStateException("无法识别音频编码")
+            }
+        val durationUs = srcFmt.getLongOr(MediaFormat.KEY_DURATION, 0L)
+        val decoder = try {
+            MediaCodec.createDecoderByType(mime)
+        } catch (e: Throwable) {
+            ex.release()
+            throw IllegalStateException("设备不支持解码 $mime")
+        }
+        var outCh = srcFmt.getIntOr(MediaFormat.KEY_CHANNEL_COUNT, 2).coerceAtLeast(1)
+        var outRate = srcFmt.getIntOr(MediaFormat.KEY_SAMPLE_RATE, 44100).coerceAtLeast(1)
+        var pcmEnc = AudioFormat.ENCODING_PCM_16BIT
+        val info = MediaCodec.BufferInfo()
+        val buf = ByteArray(1 shl 20)
+        try {
+            decoder.configure(srcFmt, null, null, 0)
+            decoder.start()
+            var inputEos = false
+            var outputEos = false
+            while (!outputEos) {
+                if (!inputEos) {
+                    val ii = decoder.dequeueInputBuffer(10_000)
+                    if (ii >= 0) {
+                        val ib = decoder.getInputBuffer(ii)
+                        if (ib == null) {
+                            decoder.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            ib.clear()
+                            val sz = ex.readSampleData(ib, 0)
+                            if (sz < 0) {
+                                decoder.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputEos = true
+                            } else {
+                                val pts = ex.sampleTime
+                                decoder.queueInputBuffer(ii, 0, sz, if (pts > 0) pts else 0, 0)
+                                ex.advance()
+                            }
+                        }
+                    }
+                }
+                when (val oi = decoder.dequeueOutputBuffer(info, 10_000)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val of = decoder.outputFormat
+                        outCh = of.getIntOr(MediaFormat.KEY_CHANNEL_COUNT, outCh).coerceAtLeast(1)
+                        outRate = of.getIntOr(MediaFormat.KEY_SAMPLE_RATE, outRate).coerceAtLeast(1)
+                        pcmEnc = of.getIntOr(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    }
+                    else -> if (oi >= 0) {
+                        val ob = decoder.getOutputBuffer(oi)
+                        var keep = true
+                        if (ob != null && info.size > 0) {
+                            ob.position(info.offset)
+                            ob.limit(info.offset + info.size)
+                            val n = info.size
+                            if (n <= buf.size) {
+                                ob.get(buf, 0, n)
+                                keep = onPcm(PcmChunk(buf, n, pcmEnc, outCh, outRate, info.presentationTimeUs))
+                            } else {
+                                val tmp = ByteArray(n)
+                                ob.get(tmp, 0, n)
+                                keep = onPcm(PcmChunk(tmp, n, pcmEnc, outCh, outRate, info.presentationTimeUs))
+                            }
+                        }
+                        decoder.releaseOutputBuffer(oi, false)
+                        if (!keep) {
+                            outputEos = true
+                        }
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputEos = true
+                        if (durationUs > 0 && info.presentationTimeUs > 0) {
+                            onProgress((info.presentationTimeUs * 100L / durationUs).toInt().coerceIn(0, 100))
+                        }
+                    }
+                }
+            }
+            onProgress(100)
+        } finally {
+            try {
+                decoder.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                decoder.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                ex.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** 解码输出 → PCM16 little-endian 字节(8bit / float 会转换) */
+    private fun pcm16Bytes(c: PcmChunk): ByteArray {
+        val n = c.valid
+        return when (c.encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val bb = ByteBuffer.wrap(c.bytes, 0, n).order(ByteOrder.LITTLE_ENDIAN)
+                val count = n / 4
+                val ob = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until count) {
+                    val f = bb.float.coerceIn(-1f, 1f)
+                    ob.putShort((f * 32767f).toInt().toShort())
+                }
+                ob.array()
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val ob = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until n) {
+                    val v = (((c.bytes[i].toInt() and 0xFF) - 128) shl 8).toShort()
+                    ob.putShort(v)
+                }
+                ob.array()
+            }
+            else -> {
+                // 16bit PCM: 原样(保证偶数长度)
+                val len = n and 1.inv()
+                if (len == n) c.bytes.copyOf(n) else c.bytes.copyOf(len)
+            }
+        }
+    }
+
+    // ---------- WAV ----------
+
+    fun toWav(src: File, outFile: File, onProgress: (Int) -> Unit) {
+        outFile.parentFile?.mkdirs()
+        var dataBytes = 0L
+        var outRate = 44100
+        var outCh = 2
+        RandomAccessFile(outFile, "rw").use { raf ->
+            raf.setLength(0)
+            raf.write(ByteArray(44))
+            decode(src, onProgress) { c ->
+                outRate = c.sampleRate
+                outCh = c.channels
+                val bytes = pcm16Bytes(c)
+                raf.write(bytes)
+                dataBytes += bytes.size
+                true
+            }
+            raf.seek(0)
+            raf.write(wavHeader(dataBytes, outRate, outCh))
+        }
+        onProgress(100)
+    }
+
+    private fun wavHeader(dataBytes: Long, sampleRate: Int, channels: Int): ByteArray {
+        val ch = channels.coerceIn(1, 8)
+        val sr = sampleRate.coerceAtLeast(1)
+        val bits = 16
+        val byteRate = sr * ch * bits / 8
+        val blockAlign = ch * bits / 8
+        val total = (36 + dataBytes).coerceAtMost(0xFFFFFFFFL).toInt()
+        val dataLen = dataBytes.coerceAtMost(0xFFFFFFFFL).toInt()
+        val bb = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put("RIFF".toByteArray(Charsets.US_ASCII))
+        bb.putInt(total)
+        bb.put("WAVE".toByteArray(Charsets.US_ASCII))
+        bb.put("fmt ".toByteArray(Charsets.US_ASCII))
+        bb.putInt(16)
+        bb.putShort(1)                      // PCM
+        bb.putShort(ch.toShort())
+        bb.putInt(sr)
+        bb.putInt(byteRate)
+        bb.putShort(blockAlign.toShort())
+        bb.putShort(bits.toShort())
+        bb.put("data".toByteArray(Charsets.US_ASCII))
+        bb.putInt(dataLen)
+        return bb.array()
+    }
+
+    // ---------- OGG / Opus ----------
+
+    fun toOgg(
+        src: File,
+        outFile: File,
+        kbps: Int,
+        forceChannels: Int = 0,
+        onProgress: (Int) -> Unit,
+    ) {
+        val absOut = outFile.absoluteFile
+        absOut.parentFile?.mkdirs()
+        val part = File(absOut.parentFile, absOut.name + ".part_${System.nanoTime()}")
+        var muxer: MediaMuxer? = null
+        var encoder: MediaCodec? = null
+        try {
+            val mux = MediaMuxer(part.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+            muxer = mux
+            var trackIndex = -1
+            var muxStarted = false
+            val info = MediaCodec.BufferInfo()
+
+            // 编码固定 48k; 声道 1/2(可强制单声道做最强压缩), 解码回调里重采样后送入
+            var dstCh = 2
+            var enc: MediaCodec? = null
+            var inputEos = false
+
+            fun drainEncoder(end: Boolean) {
+                val e = enc ?: return
+                var spins = 0
+                while (spins++ < 2000) {
+                    val oi = e.dequeueOutputBuffer(info, if (end) 10_000 else 0)
+                    if (oi == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (!end) return
+                    } else if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxStarted) {
+                            trackIndex = mux.addTrack(e.outputFormat)
+                            if (trackIndex < 0) throw IllegalStateException("OGG 封装不支持 Opus 轨道")
+                            mux.start()
+                            muxStarted = true
+                        }
+                    } else if (oi >= 0) {
+                        val ob = e.getOutputBuffer(oi)
+                        if (ob != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            ob.position(info.offset)
+                            ob.limit(info.offset + info.size)
+                            if (muxStarted && trackIndex >= 0) mux.writeSampleData(trackIndex, ob, info)
+                        }
+                        val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        e.releaseOutputBuffer(oi, false)
+                        if (eos) {
+                            inputEos = true
+                            return
+                        }
+                    }
+                }
+            }
+
+            var ptsUs = 0L
+            var pending = ShortArray(0)
+            var pendingN = 0
+
+            fun submit(frames: Int) {
+                val e = enc ?: return
+                var off = 0
+                while (off < frames) {
+                    val n = minOf(960, frames - off)
+                    var ii = -1
+                    var guard = 0
+                    while (ii < 0 && guard++ < 400) {
+                        ii = e.dequeueInputBuffer(5_000)
+                        if (ii < 0) drainEncoder(false)
+                    }
+                    if (ii < 0) throw IllegalStateException("Opus 编码器输入超时")
+                    val ib = e.getInputBuffer(ii)
+                        ?: throw IllegalStateException("Opus 编码器输入缓冲为空")
+                    ib.clear()
+                    ib.order(ByteOrder.LITTLE_ENDIAN)
+                    val sb = ib.asShortBuffer()
+                    sb.put(pending, off * dstCh, n * dstCh)
+                    e.queueInputBuffer(ii, 0, n * dstCh * 2, ptsUs, 0)
+                    ptsUs += n * 1_000_000L / 48000
+                    off += n
+                    drainEncoder(false)
+                }
+            }
+
+            fun pushShorts(shorts: ShortArray, n: Int) {
+                // 追加到待编码队列, 满 960 帧就送编码器
+                val need = pendingN + n
+                if (need > pending.size) {
+                    var cap = maxOf(pending.size * 2, need)
+                    if (cap < 2048) cap = 2048
+                    pending = pending.copyOf(cap)
+                }
+                System.arraycopy(shorts, 0, pending, pendingN, n)
+                pendingN += n
+                val frames = pendingN / dstCh
+                val usable = frames / 960 * 960
+                if (usable > 0) {
+                    submit(usable)
+                    val rest = pendingN - usable * dstCh
+                    if (rest > 0) System.arraycopy(pending, usable * dstCh, pending, 0, rest)
+                    pendingN = rest
+                }
+            }
+
+            // 解码 → PCM16 → 重采样(48k) → 编码
+            val resampler = LinearResampler { shorts, n -> pushShorts(shorts, n) }
+            var inited = false
+            decode(src, onProgress) { c ->
+                val shorts = pcm16Shorts(c)
+                if (shorts != null && shorts.isNotEmpty()) {
+                    val frames = shorts.size / c.channels
+                    dstCh = if (forceChannels in 1..2) forceChannels else if (c.channels == 1) 1 else 2
+                    if (!inited) {
+                        val f = MediaFormat.createAudioFormat(
+                            MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, dstCh
+                        )
+                        f.setInteger(MediaFormat.KEY_BIT_RATE, kbps.coerceIn(16, 510) * 1000)
+                        f.setInteger(MediaFormat.KEY_CHANNEL_COUNT, dstCh)
+                        f.setInteger(MediaFormat.KEY_SAMPLE_RATE, 48000)
+                        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 65536)
+                        val e = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                        e.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        e.start()
+                        enc = e
+                        encoder = e
+                        resampler.configure(c.sampleRate, c.channels, dstCh)
+                        inited = true
+                    }
+                    resampler.push(shorts, frames)
+                }
+                true
+            }
+            val e = enc ?: throw IllegalStateException("没有可解码的音频数据")
+            resampler.flush()
+            if (pendingN > 0) {
+                // 最后不足 20ms 的部分补静音成整帧再送编码器(部分编码器只收整帧)
+                if (pendingN % dstCh != 0) pendingN -= pendingN % dstCh
+                if (pendingN > 0) {
+                    val need = 960 * dstCh
+                    if (pending.size < need) pending = pending.copyOf(need)
+                    Arrays.fill(pending, pendingN, need, 0)
+                    submit(960)
+                    pendingN = 0
+                }
+            }
+            // EOS
+            var guard = 0
+            while (!inputEos && guard++ < 400) {
+                val ii = e.dequeueInputBuffer(5_000)
+                if (ii >= 0) {
+                    e.queueInputBuffer(ii, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+                drainEncoder(true)
+            }
+            if (!muxStarted) throw IllegalStateException("Opus 编码无输出")
+
+            mux.stop()
+            mux.release()
+            muxer = null
+
+            if (outFile.exists()) outFile.delete()
+            if (!part.renameTo(outFile)) {
+                part.copyTo(outFile, overwrite = true)
+                part.delete()
+            }
+            onProgress(100)
+        } finally {
+            try {
+                encoder?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                encoder?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                muxer?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                if (part.exists()) part.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** PCM chunk → interleaved short array(按源声道), 失败返回 null */
+    private fun pcm16Shorts(c: PcmChunk): ShortArray? {
+        val n = c.valid
+        return when (c.encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val bb = ByteBuffer.wrap(c.bytes, 0, n).order(ByteOrder.LITTLE_ENDIAN)
+                val out = ShortArray(n / 4)
+                for (i in out.indices) {
+                    out[i] = (bb.float.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val out = ShortArray(n)
+                for (i in 0 until n) {
+                    out[i] = (((c.bytes[i].toInt() and 0xFF) - 128) shl 8).toShort()
+                }
+                out
+            }
+            else -> {
+                val len = n and 1.inv()
+                val bb = ByteBuffer.wrap(c.bytes, 0, len).order(ByteOrder.LITTLE_ENDIAN)
+                val out = ShortArray(len / 2)
+                bb.asShortBuffer().get(out)
+                out
+            }
+        }
+    }
+
+    /**
+     * 线性重采样到 48kHz, 输出交错 ShortArray; 声道 >2 时取前 2 路, 单声道保持单声道。
+     * 只做转换器用途, 不追求母带级; 音高/时长正确。
+     */
+    private class LinearResampler(private val sink: (ShortArray, Int) -> Unit) {
+        private var srcRate = 48000
+        private var srcCh = 2
+        private var dstCh = 2
+        private var dstRate = 48000
+        private val step get() = srcRate.toDouble() / dstRate.toDouble()
+        private var phase = 0.0
+        private var inited = false
+        private var prev = DoubleArray(2)
+        private var out = ShortArray(8192)
+        private var outN = 0
+
+        fun configure(rate: Int, sch: Int, dch: Int, drate: Int = 48000) {
+            srcRate = rate.coerceIn(8000, 192000)
+            srcCh = sch.coerceIn(1, 8)
+            dstCh = dch.coerceIn(1, 2)
+            dstRate = drate.coerceIn(8000, 48000)
+            prev = DoubleArray(srcCh)
+            phase = 0.0
+            inited = false
+        }
+
+        private fun emit(curFrame: Int, input: ShortArray, t: Double) {
+            for (ch in 0 until dstCh) {
+                val srcIdx = ch.coerceAtMost(srcCh - 1)
+                val cur = input[curFrame * srcCh + srcIdx].toDouble()
+                val v = (prev[ch] + (cur - prev[ch]) * t).toInt().coerceIn(-32768, 32767).toShort()
+                if (outN >= out.size) {
+                    sink(out, outN)
+                    outN = 0
+                }
+                out[outN++] = v
+            }
+        }
+
+        fun push(input: ShortArray, frames: Int) {
+            if (frames <= 0) return
+            var i = 0
+            if (!inited) {
+                for (ch in 0 until srcCh) prev[ch] = input[ch].toDouble()
+                // 首帧直接输出一次
+                for (ch in 0 until dstCh) {
+                    if (outN >= out.size) {
+                        sink(out, outN)
+                        outN = 0
+                    }
+                    out[outN++] = prev[ch.coerceAtMost(srcCh - 1)].toInt().toShort()
+                }
+                phase = step
+                inited = true
+                i = 1
+            }
+            while (i < frames) {
+                while (phase < 1.0) {
+                    emit(i, input, phase)
+                    phase += step
+                }
+                phase -= 1.0
+                for (ch in 0 until srcCh) prev[ch] = input[i * srcCh + ch].toDouble()
+                i++
+            }
+        }
+
+        fun flush() {
+            if (outN > 0) {
+                sink(out, outN)
+                outN = 0
+            }
+        }
+    }
+}

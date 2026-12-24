@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Base64
 import rikka.shizuku.Shizuku
 import java.io.ByteArrayOutputStream
@@ -41,7 +42,56 @@ object PrivilegedFs {
 
     @Volatile private var rootChecked = false
     @Volatile private var rootAvailable = false
+    @Volatile private var rootLastProbeAt = 0L
     @Volatile private var cachedMode = MODE_NONE
+    @Volatile private var modeCachedAt = 0L
+    @Volatile private var prewarmStarted = false
+    @Volatile private var listenerAdded = false
+
+    /** Called (on the main thread) after the Shizuku permission dialog returns. */
+    @Volatile var onPermissionResult: ((Boolean) -> Unit)? = null
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        invalidateModeCache()
+        try {
+            onPermissionResult?.invoke(grantResult == PackageManager.PERMISSION_GRANTED)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun ensurePermissionListener() {
+        if (listenerAdded) return
+        synchronized(this) {
+            if (listenerAdded) return
+            try {
+                Shizuku.addRequestPermissionResultListener(permissionListener)
+                listenerAdded = true
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun invalidateModeCache() {
+        modeCachedAt = 0L
+    }
+
+    /** Probe Root/Shizuku once on a background thread so UI calls never spawn `su`. */
+    fun prewarm() {
+        if (prewarmStarted) return
+        synchronized(this) {
+            if (prewarmStarted) return
+            prewarmStarted = true
+        }
+        try {
+            Thread({
+                try {
+                    mode()
+                } catch (_: Throwable) {
+                }
+            }, "endmce-priv-warm").apply { isDaemon = true }.start()
+        } catch (_: Throwable) {
+        }
+    }
 
     private data class ShellResult(val code: Int, val out: ByteArray, val err: ByteArray)
 
@@ -92,14 +142,39 @@ object PrivilegedFs {
         }
     }
 
-    /** Current privileged backend (null when neither Root nor Shizuku is usable). */
+    /**
+     * Current privileged backend (null when neither Root nor Shizuku is usable).
+     * The result is cached briefly. On the main thread `su` is never spawned;
+     * call [prewarm] at startup (and run calls from a background thread) so the
+     * cached Root state is ready without ever stalling the UI.
+     */
     fun mode(): Int? {
-        cachedMode = when {
+        val now = SystemClock.elapsedRealtime()
+        if (modeCachedAt != 0L && now - modeCachedAt < 2500L) {
+            return if (cachedMode == MODE_NONE) null else cachedMode
+        }
+        val main = Looper.myLooper() == Looper.getMainLooper()
+        if (main) {
+            if (shizukuPermissionGranted()) {
+                cachedMode = MODE_SHIZUKU
+                modeCachedAt = now
+                return MODE_SHIZUKU
+            }
+            if (rootAvailable) {
+                cachedMode = MODE_ROOT
+                modeCachedAt = now
+                return MODE_ROOT
+            }
+            return null
+        }
+        val m = when {
             shizukuPermissionGranted() -> MODE_SHIZUKU
-            rootAvailable || checkRoot() -> MODE_ROOT
+            checkRoot() -> MODE_ROOT
             else -> MODE_NONE
         }
-        return if (cachedMode == MODE_NONE) null else cachedMode
+        cachedMode = m
+        modeCachedAt = now
+        return if (m == MODE_NONE) null else m
     }
 
     fun modeLabel(): String = when (cachedMode) {
@@ -112,22 +187,43 @@ object PrivilegedFs {
         if (rootChecked) return rootAvailable
         synchronized(this) {
             if (rootChecked) return rootAvailable
-            rootAvailable = try {
+            val now = SystemClock.elapsedRealtime()
+            // A root prompt may still be on screen; don't spam `su` every call.
+            if (rootLastProbeAt != 0L && now - rootLastProbeAt < 15_000L) return false
+            rootLastProbeAt = now
+            try {
                 val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
-                val out = p.inputStream.bufferedReader().use { it.readText() }
-                val done = p.waitFor(1500, TimeUnit.MILLISECONDS)
+                // Wait BEFORE reading: readText() would block forever while a
+                // root-manager prompt is waiting for the user's answer.
+                val done = p.waitFor(3500, TimeUnit.MILLISECONDS)
                 if (!done) {
                     try {
-                        p.destroy()
-                    } catch (t: Throwable) {
+                        p.destroyForcibly()
+                    } catch (_: Throwable) {
                     }
+                    try {
+                        p.inputStream.close()
+                    } catch (_: Throwable) {
+                    }
+                    // Root manager dialog may still be waiting: don't remember
+                    // this as a permanent "no root" result.
+                    rootAvailable = false
+                    return false
                 }
-                done && p.exitValue() == 0 && out.contains("uid=0")
-            } catch (t: Throwable) {
-                false
+                val out = try {
+                    p.inputStream.bufferedReader().use { it.readText() }
+                } catch (_: Throwable) {
+                    ""
+                }
+                rootAvailable = p.exitValue() == 0 && out.contains("uid=0")
+                rootChecked = true
+                return rootAvailable
+            } catch (_: Throwable) {
+                // No su binary at all: remember "no root" permanently.
+                rootAvailable = false
+                rootChecked = true
+                return false
             }
-            rootChecked = true
-            return rootAvailable
         }
     }
 
@@ -141,7 +237,16 @@ object PrivilegedFs {
             if (mode == MODE_ROOT) {
                 val proc = ProcessBuilder("su", "-c", cmd).start()
                 execStreams(proc.inputStream, proc.errorStream, proc.outputStream, stdin) {
-                    proc.waitFor()
+                    val done = proc.waitFor(8000, TimeUnit.MILLISECONDS)
+                    if (!done) {
+                        try {
+                            proc.destroyForcibly()
+                        } catch (_: Throwable) {
+                        }
+                        -1
+                    } else {
+                        proc.exitValue()
+                    }
                 }
             } else {
                 if (!shizukuPermissionGranted()) return null
@@ -151,7 +256,26 @@ object PrivilegedFs {
                 val outStream = ParcelFileDescriptor.AutoCloseInputStream(rp.inputStream)
                 val errStream = ParcelFileDescriptor.AutoCloseInputStream(rp.errorStream)
                 val inStream = ParcelFileDescriptor.AutoCloseOutputStream(rp.outputStream)
-                execStreams(outStream, errStream, inStream, stdin) { rp.waitFor() }
+                execStreams(outStream, errStream, inStream, stdin) {
+                    val done = try {
+                        rp.waitForTimeout(8000, "MILLISECONDS")
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!done) {
+                        try {
+                            rp.destroy()
+                        } catch (_: Throwable) {
+                        }
+                        -1
+                    } else {
+                        try {
+                            rp.exitValue()
+                        } catch (_: Throwable) {
+                            -1
+                        }
+                    }
+                }
             }
         } catch (t: Throwable) {
             null

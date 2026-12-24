@@ -168,6 +168,8 @@ fun EditorScreen(state: AppState) {
         editorRef.value?.setDiagnostics(issues)
     }
 
+    var assistOverlay by remember { mutableStateOf(false) }
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null && exportDocId >= 0) state.exportDocToUri(uri, exportDocId)
     }
@@ -224,6 +226,10 @@ fun EditorScreen(state: AppState) {
 
             override fun onRootLinkLongPress(rawLink: String, relative: String) {
                 rootLinkMenu = Pair(rawLink, relative)
+            }
+
+            override fun onAssistOverlayChanged(visible: Boolean) {
+                assistOverlay = visible
             }
         }
     }
@@ -713,18 +719,20 @@ fun EditorScreen(state: AppState) {
                     v.setDiagnostics(diagnostics)
                 },
             )
-            RwDiagnosticsPanel(
-                issues = diagnostics,
-                onIssueClick = { issue ->
-                    try {
-                        val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
-                        editorRef.value?.revealPosition(pos)
-                    } catch (e: Exception) {
-                        // Ignore stale diagnostics against a closing document.
-                    }
-                },
-                modifier = Modifier.align(Alignment.BottomEnd),
-            )
+            if (!assistOverlay) {
+                RwDiagnosticsPanel(
+                    issues = diagnostics,
+                    onIssueClick = { issue ->
+                        try {
+                            val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
+                            editorRef.value?.revealPosition(pos)
+                        } catch (e: Exception) {
+                            // Ignore stale diagnostics against a closing document.
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
         }
 
         // ------------------------------------------------------ status bar

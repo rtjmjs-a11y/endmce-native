@@ -1,5 +1,6 @@
 package com.endmce.app.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -14,9 +15,19 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.TextureView
+import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,18 +40,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.endmce.app.AppState
+import com.endmce.app.audio.AudioConvert
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -64,6 +82,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Media types opened inside the app (image viewer / audio player / video player). */
 fun mediaKindOf(name: String): String? {
@@ -76,22 +95,9 @@ fun mediaKindOf(name: String): String? {
     }
 }
 
-private fun formatMediaSize(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
-    bytes < 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
-    else -> String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
-}
-
-private fun formatDuration(ms: Int): String {
-    if (ms <= 0) return "00:00"
-    val total = ms / 1000
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
-    else String.format(Locale.ROOT, "%02d:%02d", m, s)
-}
+// ===========================================================================
+// Frame
+// ===========================================================================
 
 @Composable
 fun MediaScreen(state: AppState) {
@@ -100,43 +106,213 @@ fun MediaScreen(state: AppState) {
         LaunchedEffect(Unit) { state.screen = "browser" }
         return
     }
-    val file = File(path)
-    val kindLabel = when (state.mediaKind) {
+    val kind = state.mediaKind
+    val sourcePath = state.mediaSourcePath ?: path
+    val displayName = sourcePath.substringAfterLast('/')
+    val dir = if (sourcePath.contains('/')) sourcePath.substringBeforeLast('/') else ""
+    val sourceFile = File(sourcePath)
+    val infoFile = if (sourceFile.exists() && !sourcePath.contains("!/")) sourceFile else File(path)
+    val size = remember(path, sourcePath, state.mediaReload) {
+        try {
+            if (infoFile.exists()) infoFile.length() else 0L
+        } catch (e: Exception) {
+            0L
+        }
+    }
+    val modified = remember(path, sourcePath, state.mediaReload) {
+        try {
+            infoFile.lastModified()
+        } catch (e: Exception) {
+            0L
+        }
+    }
+    val ext = displayName.substringAfterLast('.', "").uppercase(Locale.ROOT)
+    val kindLabel = when (kind) {
         "image" -> "图像"
         "audio" -> "音频"
         "video" -> "视频"
         else -> "媒体"
     }
-    val sourcePath = state.mediaSourcePath ?: path
-    val sourceFile = File(sourcePath)
-    val infoFile = if (sourceFile.exists() && !sourcePath.contains("!/")) sourceFile else file
-    val size = try {
-        if (infoFile.exists()) infoFile.length() else 0L
-    } catch (e: Exception) {
-        0L
-    }
-    val modified = try {
-        infoFile.lastModified()
-    } catch (e: Exception) {
-        0L
-    }
-    val ext = sourceFile.name.substringAfterLast('.', "").uppercase(Locale.ROOT)
+    val typeInfo = remember(displayName) { fileTypeInfo(displayName) }
+
     var dims by remember(path) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var durationMs by remember(path) { mutableStateOf(0) }
+    var durationMs by remember(path) { mutableStateOf(0L) }
+    var probe by remember(path) { mutableStateOf<AudioConvert.Probe?>(null) }
+    var probing by remember(path) { mutableStateOf(kind == "audio") }
+    var probeFailed by remember(path) { mutableStateOf(false) }
+    var infoExpanded by rememberSaveable(path) { mutableStateOf(false) }
+    var showConvert by rememberSaveable { mutableStateOf(false) }
+
+    // Real container / codec of the opened sound effect (silent fallback on failure).
+    LaunchedEffect(path, displayName, kind) {
+        if (kind != "audio") {
+            probe = null
+            probing = false
+            probeFailed = false
+            return@LaunchedEffect
+        }
+        probing = true
+        probeFailed = false
+        probe = null
+        val result: Any = withContext(Dispatchers.IO) {
+            try {
+                AudioConvert.probe(File(path), displayName)
+            } catch (t: Throwable) {
+                t
+            }
+        }
+        if (result is AudioConvert.Probe) {
+            probe = result
+            probeFailed = false
+        } else {
+            probe = null
+            probeFailed = true
+        }
+        probing = false
+    }
+
+    val dimsText = dims?.let { "${it.first} × ${it.second} px" } ?: "读取中…"
+    val durationText = formatDuration(durationMs)
+    val sizeText = formatMediaSize(size)
+    val fields = buildList {
+        when (kind) {
+            "image" -> {
+                add(MediaInfoField("尺寸", dimsText))
+                add(MediaInfoField("大小", sizeText))
+                add(MediaInfoField("格式", ext.ifEmpty { "—" }))
+                add(MediaInfoField("修改", formatMediaTime(modified)))
+            }
+            "video" -> {
+                add(MediaInfoField("分辨率", dimsText))
+                add(MediaInfoField("时长", durationText))
+                add(MediaInfoField("大小", sizeText))
+                add(MediaInfoField("格式", ext.ifEmpty { "—" }))
+                add(MediaInfoField("修改", formatMediaTime(modified)))
+            }
+            "audio" -> {
+                add(MediaInfoField("时长", durationText))
+                add(MediaInfoField("大小", sizeText))
+                add(MediaInfoField("格式", ext.ifEmpty { "—" }))
+                add(MediaInfoField("修改", formatMediaTime(modified)))
+                probe?.let { p ->
+                    add(MediaInfoField("实际格式", "${p.container} · ${p.codec}"))
+                    add(MediaInfoField("采样率", if (p.sampleRate > 0) "${p.sampleRate} Hz" else "—"))
+                    add(MediaInfoField("声道", channelLabel(p.channels)))
+                    add(MediaInfoField("码率", if (p.bitrateKbps > 0) "${p.bitrateKbps} kbps" else "—"))
+                }
+            }
+        }
+    }
+    val summary = when (kind) {
+        "image" -> "$dimsText · $sizeText · ${ext.ifEmpty { "—" }}"
+        "video" -> "$dimsText · $durationText · $sizeText"
+        "audio" -> "$durationText · $sizeText · ${ext.ifEmpty { "—" }}"
+        else -> sizeText
+    }
+    val probeNote = when {
+        kind != "audio" -> null
+        probing -> null
+        probeFailed -> "无法探测真实格式，仍可正常播放与转换"
+        probe?.mismatch == true ->
+            "扩展名 .${ext.lowercase(Locale.ROOT)} 与实际格式不符（实际 ${probe?.container} · ${probe?.codec}）"
+        else -> null
+    }
+
     Column(Modifier.fillMaxSize().background(Palette.Ink)) {
-        // Top bar (same rhythm as the editor).
+        MediaTopBar(
+            name = displayName,
+            subtitle = "$kindLabel · $sizeText${if (dir.isEmpty()) "" else " · $dir"}",
+            icon = typeInfo.icon,
+            accent = typeInfo.color,
+            infoExpanded = infoExpanded,
+            onBack = { state.screen = "browser" },
+            onToggleInfo = { infoExpanded = !infoExpanded },
+            action = {
+                if (kind == "image") {
+                    FlatPillButton(
+                        text = "endpix 编辑",
+                        onClick = { state.launchEndpixEdit() },
+                        icon = IconKind.Edit,
+                        fontSize = 11,
+                    )
+                } else if (kind == "audio") {
+                    FlatPillButton(
+                        text = "音效转换",
+                        onClick = { showConvert = true },
+                        fontSize = 11,
+                        leading = { tint -> ConvertIcon(tint, Modifier.size(14.dp)) },
+                    )
+                }
+            },
+        )
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when (kind) {
+                "image" -> ImageStage(path, state.mediaReload) { w, h ->
+                    if (w > 0 && h > 0) dims = w to h
+                }
+                "audio" -> AudioStage(
+                    path = path,
+                    displayName = displayName,
+                    probe = probe,
+                    probing = probing,
+                    probeFailed = probeFailed,
+                    onDuration = { d -> if (d > 0L) durationMs = d },
+                    onConvert = { showConvert = true },
+                )
+                "video" -> VideoStage(path) { w, h, d ->
+                    if (w > 0 && h > 0) dims = w to h
+                    if (d > 0L) durationMs = d
+                }
+                else -> MediaUnsupported()
+            }
+        }
+        MediaInfoCard(
+            title = "${kindLabel}信息",
+            icon = typeInfo.icon,
+            accent = typeInfo.color,
+            summary = summary,
+            fields = fields,
+            path = sourcePath,
+            expanded = infoExpanded,
+            onToggle = { infoExpanded = !infoExpanded },
+            note = probeNote,
+            noteColor = if (probeFailed) Palette.TextMid else Palette.Warning,
+        )
+    }
+
+    if (showConvert && kind == "audio") {
+        AudioConvertDialog(
+            state = state,
+            displayName = displayName,
+            localPath = path,
+            sourcePath = sourcePath,
+            onDismiss = { showConvert = false },
+        )
+    }
+}
+
+@Composable
+private fun MediaTopBar(
+    name: String,
+    subtitle: String,
+    icon: IconKind,
+    accent: Color,
+    infoExpanded: Boolean,
+    onBack: () -> Unit,
+    onToggleInfo: () -> Unit,
+    action: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(50.dp).background(Palette.Panel).padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FlatIconButton(IconKind.Back, "返回文件列表", size = 40.dp, iconSize = 20.dp) {
-                state.screen = "browser"
-            }
-            FileTypeBadge(file.name, size = 30.dp, iconSize = 17.dp)
+            FlatIconButton(IconKind.Back, "返回文件列表", size = 40.dp, iconSize = 20.dp, onClick = onBack)
+            IconBadge(icon, accent, size = 30.dp, iconSize = 17.dp)
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f).padding(horizontal = 2.dp)) {
                 Text(
-                    text = file.name,
+                    text = name,
                     color = Palette.TextHi,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -145,134 +321,89 @@ fun MediaScreen(state: AppState) {
                 )
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    text = "$kindLabel · ${formatMediaSize(size)} · ${file.parent ?: ""}",
+                    text = subtitle,
                     color = Palette.TextLow,
                     fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (state.mediaKind == "image") {
-                Box(
-                    modifier = Modifier
-                        .clip(ShapeMedium)
-                        .background(Palette.PanelHi)
-                        .border(1.dp, Palette.Line, ShapeMedium)
-                        .pressable { state.launchEndpixEdit() }
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FlatIcon(IconKind.Edit, Palette.Accent, Modifier.size(13.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "endpix 编辑",
-                            color = Palette.TextHi,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            when (state.mediaKind) {
-                "image" -> ImageMedia(path, state.mediaReload) { w, h ->
-                    if (w > 0 && h > 0) dims = Pair(w, h)
-                }
-                "audio" -> AudioMedia(path) { d ->
-                    if (d > 0) durationMs = d
-                }
-                "video" -> VideoMedia(path) { w, h, d ->
-                    if (w > 0 && h > 0) dims = Pair(w, h)
-                    if (d > 0) durationMs = d
-                }
-                else -> MediaError("不支持的媒体类型")
-            }
-        }
-        MediaInfoBar(
-            kind = state.mediaKind,
-            dims = dims,
-            durationMs = durationMs,
-            size = size,
-            modified = modified,
-            ext = ext,
-            displayPath = sourcePath,
-        )
-    }
-}
-
-@Composable
-private fun MediaInfoBar(
-    kind: String,
-    dims: Pair<Int, Int>?,
-    durationMs: Int,
-    size: Long,
-    modified: Long,
-    ext: String,
-    displayPath: String,
-) {
-    Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (kind == "image" || kind == "video") {
-                    MediaInfoPair("尺寸", dims?.let { "${it.first} × ${it.second} px" } ?: "读取中…")
-                }
-                if (kind == "audio" || kind == "video") {
-                    MediaInfoPair("时长", formatDuration(durationMs))
-                }
-                MediaInfoPair("大小", formatMediaSize(size))
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (ext.isNotEmpty()) MediaInfoPair("格式", ext)
-                MediaInfoPair("修改", formatMediaTime(modified))
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = displayPath,
-                color = Palette.TextLow,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Spacer(Modifier.width(4.dp))
+            action()
+            FlatIconButton(
+                icon = IconKind.Info,
+                description = if (infoExpanded) "收起信息" else "展开信息",
+                tint = if (infoExpanded) Palette.Accent else Palette.TextMid,
+                size = 38.dp,
+                iconSize = 18.dp,
+                onClick = onToggleInfo,
             )
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
     }
 }
 
 @Composable
-private fun MediaInfoPair(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Palette.TextLow, fontSize = 10.sp)
-        Spacer(Modifier.width(4.dp))
+private fun MediaUnsupported() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            IconBadge(IconKind.FileUnknown, Palette.TextLow, size = 52.dp, iconSize = 28.dp)
+            Spacer(Modifier.height(12.dp))
+            Text("不支持的媒体类型", color = Palette.TextMid, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun LoadingOverlay(text: String) {
+    Column(
+        modifier = Modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        FlatSpinner(26.dp)
+        Spacer(Modifier.height(12.dp))
+        Text(text, color = Palette.TextMid, fontSize = 12.5.sp)
+    }
+}
+
+@Composable
+private fun ErrorCard(icon: IconKind, title: String, message: String) {
+    Column(
+        modifier = Modifier
+            .padding(24.dp)
+            .clip(ShapeLarge)
+            .background(Palette.Panel)
+            .border(1.dp, Palette.Line, ShapeLarge)
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        IconBadge(icon, Palette.Danger, size = 52.dp, iconSize = 28.dp)
+        Spacer(Modifier.height(12.dp))
+        Text(title, color = Palette.TextHi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = value,
-            color = Palette.TextHi,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
+            text = message,
+            color = Palette.TextMid,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            textAlign = TextAlign.Center,
         )
     }
 }
 
-private fun formatMediaTime(ms: Long): String {
-    if (ms <= 0L) return "—"
-    return try {
-        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(java.util.Date(ms))
-    } catch (e: Exception) {
-        "—"
+@Composable
+private fun HintCapsule(text: String) {
+    Row(
+        modifier = Modifier
+            .clip(ShapeLarge)
+            .background(Palette.Panel.copy(alpha = 0.88f))
+            .border(1.dp, Palette.Line, ShapeLarge)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FlatIcon(IconKind.Info, Palette.TextMid, Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = Palette.TextMid, fontSize = 11.5.sp)
     }
 }
 
@@ -283,16 +414,23 @@ private fun formatMediaTime(ms: Long): String {
 private data class DecodedImage(val drawable: Drawable, val width: Int, val height: Int)
 
 @Composable
-private fun ImageMedia(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit) {
+private fun ImageStage(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit) {
     val context = LocalContext.current
     var drawable by remember(path, reloadKey) { mutableStateOf<Drawable?>(null) }
     var loading by remember(path, reloadKey) { mutableStateOf(true) }
     var error by remember(path, reloadKey) { mutableStateOf<String?>(null) }
+    var hint by remember(path, reloadKey) { mutableStateOf(true) }
+    // Kept out of the stage body on purpose: only the small overlay reads it, so a
+    // pinch never recomposes the whole viewer.
+    val zoomState = remember { mutableIntStateOf(100) }
+    val viewRef = remember { mutableStateOf<ZoomImageView?>(null) }
+    val zoomSink = rememberUpdatedState(zoomState)
 
     LaunchedEffect(path, reloadKey) {
         loading = true
         error = null
         drawable = null
+        zoomState.intValue = 100
         val result: Any? = withContext(Dispatchers.IO) {
             try {
                 decodeImage(context, path)
@@ -312,10 +450,21 @@ private fun ImageMedia(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
         loading = false
     }
 
+    LaunchedEffect(path, reloadKey) {
+        hint = true
+        delay(2800)
+        hint = false
+    }
+
     Box(Modifier.fillMaxSize().background(Palette.Ink), contentAlignment = Alignment.Center) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx -> ZoomImageView(ctx) },
+            factory = { ctx ->
+                ZoomImageView(ctx).also { v ->
+                    v.onZoomChanged = { pct -> zoomSink.value.intValue = pct }
+                    viewRef.value = v
+                }
+            },
             update = { v ->
                 if (loading) {
                     v.clearMedia()
@@ -328,25 +477,65 @@ private fun ImageMedia(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
                 }
             },
         )
-        if (loading) {
-            Text("正在加载图像…", color = Palette.TextMid, fontSize = 13.sp)
+        ZoomOverlay(
+            zoomState = zoomState,
+            onReset = { viewRef.value?.animateFit() },
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+        AnimatedVisibility(
+            visible = hint && !loading && error == null,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+            enter = fadeIn(tween(280)),
+            exit = fadeOut(tween(420)),
+        ) {
+            HintCapsule("双指缩放 · 单指拖动 · 双击放大")
         }
-        if (error != null) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                IconBadge(IconKind.FileImage, Palette.Danger, size = 56.dp, iconSize = 30.dp)
-                Spacer(Modifier.height(12.dp))
-                Text("无法打开图像", color = Palette.TextHi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    error ?: "",
-                    color = Palette.TextMid,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                )
-            }
+        if (loading) LoadingOverlay("正在解码图像…")
+        val err = error
+        if (err != null) ErrorCard(IconKind.FileImage, "无法打开图像", err)
+    }
+}
+
+@Composable
+private fun ZoomOverlay(
+    zoomState: MutableIntState,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val zoom = zoomState.intValue
+    Row(
+        modifier = modifier.padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        AnimatedVisibility(
+            visible = zoom != 100,
+            enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.8f),
+            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.8f),
+        ) {
+            FlatPillButton(
+                text = "适应窗口",
+                onClick = onReset,
+                icon = IconKind.Refresh,
+                fontSize = 11,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(ShapeMedium)
+                .background(Palette.Panel.copy(alpha = 0.88f))
+                .border(1.dp, Palette.Line, ShapeMedium)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "$zoom%",
+                color = Palette.TextHi,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -388,47 +577,58 @@ private fun decodeImage(context: Context, path: String): DecodedImage? {
     return DecodedImage(BitmapDrawable(context.resources, bmp), bounds.outWidth, bounds.outHeight)
 }
 
-/** ImageView driven by a matrix: pinch zoom, drag pan, double-tap zoom/fit. */
+/**
+ * ImageView driven by a matrix: pinch zoom, drag pan, double-tap zoom / fit,
+ * with animated zoom transitions and a zoom-percentage callback.
+ */
 private class ZoomImageView(context: Context) : ImageView(context) {
     private val matrix = Matrix()
-    private var baseScale = 1f
-    private var curScale = 1f
-    private var maxScale = 4f
+    private var baseScale = 0f
+    private var curScale = 0f
+    private var maxScale = 1f
     private var transX = 0f
     private var transY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var animator: ValueAnimator? = null
 
-    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            if (drawable == null || curScale <= 0f) return false
-            val factor = detector.scaleFactor
-            val newScale = (curScale * factor).coerceIn(baseScale * 0.5f, maxScale)
-            val fx = detector.focusX
-            val fy = detector.focusY
-            transX = fx - (fx - transX) * (newScale / curScale)
-            transY = fy - (fy - transY) * (newScale / curScale)
-            curScale = newScale
-            clampAndApply()
-            return true
-        }
-    })
+    /** Zoom in percent relative to "fit to view" (100 = fitted). */
+    var onZoomChanged: ((Int) -> Unit)? = null
 
-    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (drawable == null || curScale <= 0f) return false
-            if (curScale > baseScale * 1.35f) {
-                fitToView()
-            } else {
-                val newScale = (baseScale * 2.5f).coerceAtMost(maxScale)
-                transX = e.x - (e.x - transX) * (newScale / curScale)
-                transY = e.y - (e.y - transY) * (newScale / curScale)
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (drawable == null || curScale <= 0f) return false
+                cancelAnim()
+                val newScale = (curScale * detector.scaleFactor).coerceIn(baseScale, maxScale)
+                val fx = detector.focusX
+                val fy = detector.focusY
+                transX = fx - (fx - transX) * (newScale / curScale)
+                transY = fy - (fy - transY) * (newScale / curScale)
                 curScale = newScale
-                clampAndApply()
+                applyMatrix()
+                return true
             }
-            return true
-        }
-    })
+        },
+    )
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (drawable == null || curScale <= 0f || baseScale <= 0f) return false
+                if (curScale > baseScale * 1.35f) {
+                    animateFit()
+                } else {
+                    val target = (baseScale * 2.5f).coerceAtMost(maxScale)
+                    val ratio = target / curScale
+                    animateTo(target, e.x - (e.x - transX) * ratio, e.y - (e.y - transY) * ratio)
+                }
+                return true
+            }
+        },
+    )
 
     init {
         scaleType = ScaleType.MATRIX
@@ -437,6 +637,7 @@ private class ZoomImageView(context: Context) : ImageView(context) {
     }
 
     fun setMediaDrawable(d: Drawable?) {
+        cancelAnim()
         setImageDrawable(d)
         if (d == null) return
         if (Build.VERSION.SDK_INT >= 28 && d is android.graphics.drawable.AnimatedImageDrawable) {
@@ -450,12 +651,26 @@ private class ZoomImageView(context: Context) : ImageView(context) {
     }
 
     fun clearMedia() {
+        cancelAnim()
         setImageDrawable(null)
+        baseScale = 0f
+        curScale = 0f
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelAnim()
+        super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (drawable != null && w > 0 && h > 0 && baseScale <= 0f) fitToView()
+        if (drawable == null || w <= 0 || h <= 0) return
+        if (baseScale <= 0f || curScale <= baseScale * 1.01f) fitToView() else applyMatrix()
+    }
+
+    private fun cancelAnim() {
+        animator?.cancel()
+        animator = null
     }
 
     private fun fitToView() {
@@ -463,17 +678,56 @@ private class ZoomImageView(context: Context) : ImageView(context) {
         val dw = d.intrinsicWidth
         val dh = d.intrinsicHeight
         if (dw <= 0 || dh <= 0 || width <= 0 || height <= 0) return
+        cancelAnim()
         baseScale = min(width.toFloat() / dw, height.toFloat() / dh)
         if (baseScale <= 0f) return
-        maxScale = max(baseScale * 8f, min(baseScale * 8f, 8f)).coerceAtLeast(baseScale)
+        maxScale = max(baseScale * 8f, 1f).coerceAtLeast(baseScale)
         curScale = baseScale
         transX = (width - dw * curScale) / 2f
         transY = (height - dh * curScale) / 2f
-        clampAndApply()
+        applyMatrix()
     }
 
-    private fun clampAndApply() {
+    /** Animated reset to "fit to view". */
+    fun animateFit() {
         val d = drawable ?: return
+        if (baseScale <= 0f || width <= 0 || height <= 0) return
+        animateTo(
+            baseScale,
+            (width - d.intrinsicWidth * baseScale) / 2f,
+            (height - d.intrinsicHeight * baseScale) / 2f,
+        )
+    }
+
+    private fun animateTo(targetScale: Float, targetX: Float, targetY: Float) {
+        val d = drawable ?: return
+        if (baseScale <= 0f || width <= 0 || height <= 0) return
+        val endScale = targetScale.coerceIn(baseScale, maxScale)
+        val dw = d.intrinsicWidth * endScale
+        val dh = d.intrinsicHeight * endScale
+        val endX = if (dw <= width) (width - dw) / 2f else targetX.coerceIn(width - dw, 0f)
+        val endY = if (dh <= height) (height - dh) / 2f else targetY.coerceIn(height - dh, 0f)
+        val startScale = curScale
+        val startX = transX
+        val startY = transY
+        cancelAnim()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 240
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                curScale = startScale + (endScale - startScale) * t
+                transX = startX + (endX - startX) * t
+                transY = startY + (endY - startY) * t
+                applyMatrix()
+            }
+            start()
+        }
+    }
+
+    private fun applyMatrix() {
+        val d = drawable ?: return
+        if (curScale <= 0f) return
         val dw = d.intrinsicWidth * curScale
         val dh = d.intrinsicHeight * curScale
         transX = if (dw <= width) (width - dw) / 2f else transX.coerceIn(width - dw, 0f)
@@ -482,6 +736,8 @@ private class ZoomImageView(context: Context) : ImageView(context) {
         matrix.postScale(curScale, curScale)
         matrix.postTranslate(transX, transY)
         imageMatrix = matrix
+        val pct = if (baseScale > 0f) ((curScale / baseScale) * 100f).roundToInt() else 100
+        onZoomChanged?.invoke(pct)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -490,6 +746,7 @@ private class ZoomImageView(context: Context) : ImageView(context) {
         gestureDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelAnim()
                 lastX = event.x
                 lastY = event.y
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -505,7 +762,7 @@ private class ZoomImageView(context: Context) : ImageView(context) {
                     if (abs(dx) > 0.5f || abs(dy) > 0.5f) {
                         transX += dx
                         transY += dy
-                        clampAndApply()
+                        applyMatrix()
                     }
                 }
                 lastX = event.x
@@ -531,15 +788,25 @@ private class ZoomImageView(context: Context) : ImageView(context) {
 // ===========================================================================
 
 @Composable
-private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
-    val file = File(path)
+private fun AudioStage(
+    path: String,
+    displayName: String,
+    probe: AudioConvert.Probe?,
+    probing: Boolean,
+    probeFailed: Boolean,
+    onDuration: (Long) -> Unit,
+    onConvert: () -> Unit,
+) {
     val activityView = LocalView.current
     var prepared by remember(path) { mutableStateOf(false) }
     var playing by remember(path) { mutableStateOf(false) }
-    var duration by remember(path) { mutableStateOf(0) }
-    var position by remember(path) { mutableStateOf(0) }
+    var duration by remember(path) { mutableStateOf(0L) }
+    var position by remember(path) { mutableStateOf(0L) }
     var dragging by remember(path) { mutableStateOf(false) }
     var error by remember(path) { mutableStateOf<String?>(null) }
+    // Rotation is kept in a state object that only the disc reads, so a spinning
+    // record never recomposes the whole player.
+    val angleState = remember(path) { mutableFloatStateOf(0f) }
     val playerRef = remember(path) { mutableStateOf<MediaPlayer?>(null) }
 
     DisposableEffect(path, playing) {
@@ -553,8 +820,8 @@ private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
         try {
             player.setDataSource(path)
             player.setOnPreparedListener { mp ->
-                duration = mp.duration.coerceAtLeast(0)
-                if (duration > 0) onDuration(duration)
+                duration = mp.duration.coerceAtLeast(0).toLong()
+                if (duration > 0L) onDuration(duration)
                 prepared = true
             }
             player.setOnCompletionListener {
@@ -585,7 +852,7 @@ private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
             val mp = playerRef.value
             if (mp != null) {
                 try {
-                    if (!dragging) position = mp.currentPosition
+                    if (!dragging) position = mp.currentPosition.toLong()
                 } catch (e: Exception) {
                     // Ignore transient player state errors.
                 }
@@ -599,17 +866,35 @@ private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
         }
     }
 
+    // Record spins only while playing and freezes in place on pause.
+    LaunchedEffect(playing, path) {
+        if (!playing) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { t ->
+                if (last != 0L) {
+                    angleState.floatValue =
+                        (angleState.floatValue + ((t - last) / 1_000_000f) * 0.04f) % 360f
+                }
+                last = t
+            }
+        }
+    }
+
+    val canPlay = prepared && error == null
+
     fun togglePlay() {
         val mp = playerRef.value ?: return
-        if (!prepared || error != null) return
+        if (!canPlay) return
         try {
             if (mp.isPlaying) {
+                position = mp.currentPosition.toLong()
                 mp.pause()
                 playing = false
             } else {
-                if (duration > 0 && position >= duration - 150) {
+                if (duration > 0L && position >= duration - 150L) {
                     mp.seekTo(0)
-                    position = 0
+                    position = 0L
                 }
                 mp.start()
                 playing = true
@@ -620,88 +905,252 @@ private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(132.dp)
-                .clip(ShapeLarge)
-                .background(Palette.Panel)
-                .border(1.dp, Palette.Line, ShapeLarge),
-            contentAlignment = Alignment.Center,
-        ) {
-            FlatIcon(IconKind.Music, Palette.Success, Modifier.size(58.dp))
+    fun seekTo(target: Long) {
+        val mp = playerRef.value ?: return
+        if (!canPlay || duration <= 0L) return
+        val v = target.coerceIn(0L, duration)
+        try {
+            mp.seekTo(v.toInt())
+            position = v
+        } catch (e: Exception) {
+            // Ignore seek errors.
         }
-        Spacer(Modifier.height(22.dp))
+    }
+
+    fun replay() {
+        seekTo(0L)
+        val mp = playerRef.value ?: return
+        try {
+            mp.start()
+            playing = true
+        } catch (e: Exception) {
+            error = e.message ?: "播放失败"
+            playing = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SpinningDisc(angleState = angleState, accent = Palette.Success)
+        Spacer(Modifier.height(16.dp))
+        WaveBars(
+            playing = playing,
+            accent = Palette.Success,
+            modifier = Modifier.fillMaxWidth(0.74f).height(30.dp),
+        )
+        Spacer(Modifier.height(16.dp))
         Text(
-            text = file.name,
+            text = displayName,
             color = Palette.TextHi,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(6.dp))
-        val info = when {
+        Spacer(Modifier.height(10.dp))
+        AudioFormatRow(displayName = displayName, probe = probe, probing = probing, probeFailed = probeFailed)
+        Spacer(Modifier.height(16.dp))
+
+        FlatSeekBar(
+            positionMs = position.toFloat(),
+            durationMs = duration.coerceAtLeast(1L).toFloat(),
+            enabled = canPlay && duration > 0L,
+            modifier = Modifier.fillMaxWidth(),
+            onSeek = { v ->
+                dragging = true
+                position = v.toLong()
+            },
+            onSeekFinished = { v ->
+                dragging = false
+                seekTo(v.toLong())
+            },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatDuration(position),
+                color = Palette.TextLow,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = formatDuration(duration),
+                color = Palette.TextLow,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.width(6.dp))
+            FlatRoundButton(
+                onClick = { replay() },
+                enabled = canPlay,
+                diameter = 30.dp,
+                description = "重播",
+            ) { tint ->
+                FlatIcon(IconKind.Refresh, tint, Modifier.size(14.dp))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            FlatRoundButton(
+                onClick = { seekTo(position - 5000L) },
+                enabled = canPlay && duration > 0L,
+                diameter = 46.dp,
+                description = "后退 5 秒",
+            ) { tint ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlatIcon(IconKind.ArrowLeft, tint, Modifier.size(14.dp))
+                    Text("5s", color = tint, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+            FlatRoundButton(
+                onClick = { togglePlay() },
+                enabled = canPlay,
+                diameter = 68.dp,
+                filled = true,
+                description = if (playing) "暂停" else "播放",
+            ) { tint ->
+                FlatIcon(
+                    kind = if (playing) IconKind.Pause else IconKind.Play,
+                    tint = tint,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            FlatRoundButton(
+                onClick = { seekTo(position + 5000L) },
+                enabled = canPlay && duration > 0L,
+                diameter = 46.dp,
+                description = "前进 5 秒",
+            ) { tint ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("5s", color = tint, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    FlatIcon(IconKind.ArrowRight, tint, Modifier.size(14.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+
+        val status = when {
             error != null -> error ?: "播放失败"
             !prepared -> "正在准备音频…"
-            else -> "音频 · ${formatDuration(duration)}"
+            else -> ""
         }
+        if (status.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (error == null) {
+                    FlatSpinner(14.dp, Palette.TextMid, 1.8.dp)
+                    Spacer(Modifier.width(7.dp))
+                }
+                Text(
+                    text = status,
+                    color = if (error != null) Palette.Danger else Palette.TextMid,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        FlatPillButton(
+            text = "音效转换",
+            onClick = onConvert,
+            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+            fontSize = 13,
+            leading = { tint -> ConvertIcon(tint, Modifier.size(16.dp)) },
+        )
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = info,
-            color = if (error != null) Palette.Danger else Palette.TextMid,
-            fontSize = 12.sp,
+            text = "转为 OGG (Opus) 或 WAV，保存到当前文件同目录",
+            color = Palette.TextLow,
+            fontSize = 10.5.sp,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(30.dp))
+        Spacer(Modifier.height(8.dp))
+    }
+}
 
-        val maxMs = duration.coerceAtLeast(1)
-        Slider(
-            value = position.toFloat().coerceIn(0f, maxMs.toFloat()),
-            onValueChange = { v ->
-                dragging = true
-                position = v.toInt().coerceIn(0, maxMs)
-            },
-            onValueChangeFinished = {
-                dragging = false
-                try {
-                    playerRef.value?.seekTo(position)
-                } catch (e: Exception) {
-                    // Ignore seek errors.
+/** Vinyl record bound to a rotation state (only this node recomposes per frame). */
+@Composable
+private fun SpinningDisc(angleState: MutableFloatState, accent: Color) {
+    VinylDisc(diameter = 164.dp, angle = angleState.floatValue, accent = accent)
+}
+
+/** Real container / codec line under the audio title. */
+@Composable
+private fun AudioFormatRow(
+    displayName: String,
+    probe: AudioConvert.Probe?,
+    probing: Boolean,
+    probeFailed: Boolean,
+) {
+    val ext = displayName.substringAfterLast('.', "")
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        when {
+            probing -> Row(verticalAlignment = Alignment.CenterVertically) {
+                FlatSpinner(13.dp, Palette.TextMid, 1.8.dp)
+                Spacer(Modifier.width(7.dp))
+                Text("正在探测真实格式…", color = Palette.TextMid, fontSize = 11.5.sp)
+            }
+            probe != null -> {
+                Text(
+                    text = "实际格式 ${probe.container} · ${probe.codec}",
+                    color = Palette.Accent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = listOf(
+                        if (probe.sampleRate > 0) "${probe.sampleRate}Hz" else null,
+                        channelLabel(probe.channels),
+                        formatDuration(probe.durationMs),
+                        if (probe.bitrateKbps > 0) "${probe.bitrateKbps}kbps" else null,
+                    ).filterNotNull().joinToString(" · "),
+                    color = Palette.TextLow,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+                if (probe.mismatch) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(ShapeSmall)
+                            .background(Palette.Warning.copy(alpha = 0.14f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FlatIcon(IconKind.Info, Palette.Warning, Modifier.size(13.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "扩展名 .$ext 与实际格式不符",
+                            color = Palette.Warning,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
-            },
-            valueRange = 0f..maxMs.toFloat(),
-            enabled = prepared && error == null && duration > 0,
-            colors = SliderDefaults.colors(
-                thumbColor = Palette.Accent,
-                activeTrackColor = Palette.Accent,
-                inactiveTrackColor = Palette.PanelActive,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent,
-            ),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(position), color = Palette.TextLow, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            Text(formatDuration(duration), color = Palette.TextLow, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        }
-        Spacer(Modifier.height(26.dp))
-        Box(
-            modifier = Modifier
-                .size(68.dp)
-                .clip(CircleShape)
-                .background(if (prepared && error == null) Palette.Accent else Palette.PanelActive)
-                .pressable(enabled = prepared && error == null) { togglePlay() },
-            contentAlignment = Alignment.Center,
-        ) {
-            FlatIcon(
-                kind = if (playing) IconKind.Pause else IconKind.Play,
-                tint = if (prepared && error == null) Palette.Ink else Palette.TextLow,
-                modifier = Modifier.size(28.dp),
+            }
+            probeFailed -> Text(
+                text = "无法探测真实格式（仍可播放与转换）",
+                color = Palette.TextLow,
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.Center,
             )
+            else -> Unit
         }
     }
 }
@@ -710,21 +1159,45 @@ private fun AudioMedia(path: String, onDuration: (Int) -> Unit) {
 // Video player
 // ===========================================================================
 
+/** Centre play button of the video stage (kept out of the stage body on purpose). */
 @Composable
-private fun VideoMedia(path: String, onInfo: (Int, Int, Int) -> Unit) {
-    val file = File(path)
+private fun PlayOverlay(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.72f),
+        exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.86f),
+    ) {
+        FlatRoundButton(
+            onClick = onClick,
+            diameter = 76.dp,
+            filled = true,
+            description = "播放",
+        ) { tint ->
+            FlatIcon(IconKind.Play, tint, Modifier.size(32.dp))
+        }
+    }
+}
+
+@Composable
+private fun VideoStage(path: String, onInfo: (Int, Int, Long) -> Unit) {
     val activityView = LocalView.current
     var prepared by remember(path) { mutableStateOf(false) }
     var playing by remember(path) { mutableStateOf(false) }
-    var duration by remember(path) { mutableStateOf(0) }
-    var position by remember(path) { mutableStateOf(0) }
+    var duration by remember(path) { mutableStateOf(0L) }
+    var position by remember(path) { mutableStateOf(0L) }
     var dragging by remember(path) { mutableStateOf(false) }
     var error by remember(path) { mutableStateOf<String?>(null) }
-    var videoW by remember(path) { mutableStateOf(0) }
-    var videoH by remember(path) { mutableStateOf(0) }
+    var videoW by remember(path) { mutableIntStateOf(0) }
+    var videoH by remember(path) { mutableIntStateOf(0) }
     val playerRef = remember(path) { mutableStateOf<MediaPlayer?>(null) }
     val surfaceRef = remember(path) { mutableStateOf<Surface?>(null) }
     val surface = surfaceRef.value
+    val tapInteraction = remember { MutableInteractionSource() }
 
     DisposableEffect(path, playing) {
         activityView.keepScreenOn = playing
@@ -744,7 +1217,7 @@ private fun VideoMedia(path: String, onInfo: (Int, Int, Int) -> Unit) {
                 mp.setDataSource(path)
                 mp.setSurface(surf)
                 mp.setOnPreparedListener { p ->
-                    duration = p.duration.coerceAtLeast(0)
+                    duration = p.duration.coerceAtLeast(0).toLong()
                     videoW = p.videoWidth
                     videoH = p.videoHeight
                     onInfo(videoW, videoH, duration)
@@ -786,7 +1259,7 @@ private fun VideoMedia(path: String, onInfo: (Int, Int, Int) -> Unit) {
             val mp = playerRef.value
             if (mp != null) {
                 try {
-                    if (!dragging) position = mp.currentPosition
+                    if (!dragging) position = mp.currentPosition.toLong()
                     playing = mp.isPlaying
                 } catch (e: Exception) {
                     playing = false
@@ -796,18 +1269,20 @@ private fun VideoMedia(path: String, onInfo: (Int, Int, Int) -> Unit) {
         }
     }
 
+    val canPlay = prepared && error == null
+
     fun togglePlay() {
         val mp = playerRef.value ?: return
-        if (!prepared || error != null) return
+        if (!canPlay) return
         try {
             if (mp.isPlaying) {
-                position = mp.currentPosition
+                position = mp.currentPosition.toLong()
                 mp.pause()
                 playing = false
             } else {
-                if (duration > 0 && position >= duration - 200) {
+                if (duration > 0L && position >= duration - 200L) {
                     mp.seekTo(0)
-                    position = 0
+                    position = 0L
                 }
                 mp.start()
                 playing = true
@@ -836,122 +1311,112 @@ private fun VideoMedia(path: String, onInfo: (Int, Int, Int) -> Unit) {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                     surfaceRef.value = Surface(st)
                                 }
+
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     surfaceRef.value = null
                                     return true
                                 }
+
                                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                             }
                         }
                     },
                 )
             }
-            if (error != null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                    IconBadge(IconKind.FileVideo, Palette.Danger, size = 56.dp, iconSize = 30.dp)
-                    Spacer(Modifier.height(12.dp))
-                    Text("无法打开视频", color = Palette.TextHi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(6.dp))
-                    Text(error ?: "", color = Palette.TextMid, fontSize = 12.sp, textAlign = TextAlign.Center)
-                }
-            } else if (!playing) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(if (prepared) Palette.Accent.copy(alpha = 0.92f) else Palette.PanelActive.copy(alpha = 0.85f))
-                        .pressable(enabled = prepared) { togglePlay() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FlatIcon(
-                        IconKind.Play,
-                        if (prepared) Palette.Ink else Palette.TextLow,
-                        Modifier.size(30.dp),
-                    )
-                }
-            } else {
-                // Hide the centre overlay while the video is playing.
-                Spacer(Modifier.size(1.dp))
+            // Tap the picture to play / pause.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = tapInteraction,
+                        indication = null,
+                        enabled = canPlay,
+                    ) { togglePlay() },
+            )
+            PlayOverlay(
+                visible = !playing && canPlay,
+                onClick = { togglePlay() },
+                modifier = Modifier.align(Alignment.Center),
+            )
+            val err = error
+            if (err != null) {
+                ErrorCard(IconKind.FileVideo, "无法打开视频", err)
+            } else if (!prepared) {
+                LoadingOverlay("正在准备视频…")
             }
         }
+
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
         Column(
-            modifier = Modifier.fillMaxWidth().background(Palette.Panel).padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Palette.Panel)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
-            Text(
-                text = when {
-                    error != null -> error ?: "播放失败"
-                    !prepared -> "正在准备视频…"
-                    else -> file.name
-                },
-                color = if (error != null) Palette.Danger else Palette.TextMid,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (prepared && error == null) Palette.Accent else Palette.PanelActive)
-                        .pressable(enabled = prepared && error == null) { togglePlay() },
-                    contentAlignment = Alignment.Center,
-                ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FlatRoundButton(
+                    onClick = { togglePlay() },
+                    enabled = canPlay,
+                    diameter = 40.dp,
+                    filled = true,
+                    description = if (playing) "暂停" else "播放",
+                ) { tint ->
                     FlatIcon(
-                        if (playing) IconKind.Pause else IconKind.Play,
-                        if (prepared && error == null) Palette.Ink else Palette.TextLow,
-                        Modifier.size(18.dp),
+                        kind = if (playing) IconKind.Pause else IconKind.Play,
+                        tint = tint,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                val maxMs = duration.coerceAtLeast(1)
-                Slider(
-                    modifier = Modifier.weight(1f),
-                    value = position.toFloat().coerceIn(0f, maxMs.toFloat()),
-                    onValueChange = { v ->
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = formatDuration(position),
+                    color = Palette.TextMid,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                FlatSeekBar(
+                    positionMs = position.toFloat(),
+                    durationMs = duration.coerceAtLeast(1L).toFloat(),
+                    enabled = canPlay && duration > 0L,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    onSeek = { v ->
                         dragging = true
-                        position = v.toInt().coerceIn(0, maxMs)
+                        position = v.toLong()
                     },
-                    onValueChangeFinished = {
+                    onSeekFinished = { v ->
                         dragging = false
+                        position = v.toLong()
                         try {
-                            playerRef.value?.seekTo(position)
+                            playerRef.value?.seekTo(position.toInt())
                         } catch (e: Exception) {
                             // Ignore seek errors.
                         }
                     },
-                    valueRange = 0f..maxMs.toFloat(),
-                    enabled = prepared && error == null && duration > 0,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Palette.Accent,
-                        activeTrackColor = Palette.Accent,
-                        inactiveTrackColor = Palette.PanelActive,
-                        activeTickColor = Color.Transparent,
-                        inactiveTickColor = Color.Transparent,
-                    ),
                 )
-                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "${formatDuration(position)} / ${formatDuration(duration)}",
-                    color = Palette.TextLow,
-                    fontSize = 10.5.sp,
+                    text = formatDuration(duration),
+                    color = Palette.TextMid,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
+                )
+            }
+            val status = when {
+                error != null -> error ?: "播放失败"
+                !prepared -> "正在准备视频…"
+                else -> ""
+            }
+            if (status.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = status,
+                    color = if (error != null) Palette.Danger else Palette.TextLow,
+                    fontSize = 11.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MediaError(message: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(message, color = Palette.TextMid, fontSize = 13.sp)
     }
 }

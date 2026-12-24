@@ -149,8 +149,6 @@ fun FileBrowserScreen(state: AppState) {
             PermissionBanner(onGrant = { requestAccess() })
         }
         BrowserToolbar(
-            onNewFile = { dialog = "newfile" },
-            onNewFolder = { dialog = "newfolder" },
             onImport = { importLauncher.launch(arrayOf("*/*")) },
             onRefresh = { state.refreshTree() },
             onBookmarks = { bookmarkOpen = true },
@@ -161,7 +159,7 @@ fun FileBrowserScreen(state: AppState) {
 
         val nodes = state.visibleNodes
         if (nodes.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     FlatIcon(IconKind.Folder, Palette.TextLow, Modifier.size(38.dp))
                     Spacer(Modifier.height(10.dp))
@@ -169,7 +167,7 @@ fun FileBrowserScreen(state: AppState) {
                 }
             }
         } else {
-            LazyColumn(state = state.browserListState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = state.browserListState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                 items(nodes, key = { it.key }) { node ->
                     val f = node.file
                     val active = f != null && node.kind != TreeNodeKind.Hint &&
@@ -206,6 +204,11 @@ fun FileBrowserScreen(state: AppState) {
                 item(key = "tree-footer") { Spacer(Modifier.height(28.dp)) }
             }
         }
+        FileBrowserBottomBar(
+            state = state,
+            onNewFile = { dialog = "newfile" },
+            onNewFolder = { dialog = "newfolder" },
+        )
     }
 
     // ---- side bookmark system (slides in from the right) ----
@@ -321,22 +324,18 @@ fun FileBrowserScreen(state: AppState) {
 
     // ------------------------------------------------------------- dialogs
     when (dialog) {
-        "newfile" -> FlatInputDialog(
-            title = "新建文件",
-            note = "位置  ${state.activeDirLabel()}",
-            hint = "例如 main.rs",
-            confirmLabel = "创建",
+        "newfile" -> NewEntryDialog(
+            isFolder = false,
+            location = state.activeDirLabel(),
             onDismiss = { dialog = null },
         ) { name ->
             dialog = null
             val f = state.createFile(name)
-            if (f != null) state.openFile(f)
+            if (f != null) state.openCreatedFile(f)
         }
-        "newfolder" -> FlatInputDialog(
-            title = "新建文件夹",
-            note = "位置  ${state.activeDirLabel()}",
-            hint = "文件夹名",
-            confirmLabel = "创建",
+        "newfolder" -> NewEntryDialog(
+            isFolder = true,
+            location = state.activeDirLabel(),
             onDismiss = { dialog = null },
         ) { name ->
             dialog = null
@@ -567,8 +566,6 @@ private fun PermissionBanner(onGrant: () -> Unit) {
 
 @Composable
 private fun BrowserToolbar(
-    onNewFile: () -> Unit,
-    onNewFolder: () -> Unit,
     onImport: () -> Unit,
     onRefresh: () -> Unit,
     onBookmarks: () -> Unit,
@@ -583,8 +580,6 @@ private fun BrowserToolbar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ToolButton(IconKind.NewFile, "新建文件", onNewFile)
-        ToolButton(IconKind.NewFolder, "新建文件夹", onNewFolder)
         ToolButton(IconKind.Import, "导入文件", onImport)
         ToolButton(IconKind.Bookmark, "书签", onBookmarks)
         ToolButton(IconKind.Refresh, "刷新", onRefresh)
@@ -610,7 +605,7 @@ private fun ToolButton(icon: IconKind, label: String, onClick: () -> Unit) {
 
 @Composable
 private fun QuickFolderBar(state: AppState) {
-    val folders = state.quickFolders()
+    val folders = state.quickFolders
     if (folders.isEmpty()) return
     val activePath = state.activeDirTarget().absolutePath
     Row(
@@ -629,17 +624,7 @@ private fun QuickFolderBar(state: AppState) {
                     .clip(ShapeMedium)
                     .background(if (active) Palette.AccentSoft else Palette.PanelHi)
                     .border(1.dp, if (active) Palette.Accent.copy(alpha = 0.55f) else Palette.Line, ShapeMedium)
-                    .pressable {
-                        val f = File(q.path)
-                        if (state.existsPath(q.path) && state.isDirectoryPath(q.path)) {
-                            state.selectDir(f)
-                        } else {
-                            state.toast("目录不存在或无法访问：${q.path}")
-                            if (q.path.contains("/Android/data") || q.path.contains("/Android/obb")) {
-                                state.requestPrivilegedAccess()
-                            }
-                        }
-                    }
+                    .pressable { state.onQuickFolderClick(q) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -656,6 +641,14 @@ private fun QuickFolderBar(state: AppState) {
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 )
             }
+        }
+        if (state.quickFolderBusy) {
+            Text(
+                text = "定位中…",
+                color = Palette.TextLow,
+                fontSize = 10.5.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
     }
 }
