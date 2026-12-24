@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn12**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn13**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -33,6 +33,7 @@
 | 右侧快捷代码表 | 在代码区**从屏幕右边缘向左滑动**滑出右侧「代码表」侧栏（328dp + 遮罩，260ms 动画；菜单「代码表」亦可打开）：展示**内置默认装配代码表**（`assets/rw_codes.tsv`，1235 行 = 23 节 / 940 唯一键位（另 122 条分节上下文重复键位）/ 144 表达式 / 6 特殊值；带 scope 列与完整描述，含翻译/类型/描述），顶部搜索框可按代码/翻译/描述/类型实时过滤 |
 | 行下小字注释（旧说明） | 模组代码文件（`.ini` / `.txt` / `.template` / `mod-info.txt`）每行代码下方自动显示低对比度小字注释（不遮挡代码行）：① 代码表翻译——`[core]`→`节：核心`、`name:`→`名字`、`techLevel:`→`科技等级`、`maxAttackRange:`→`攻击距离`、`self.isMoving()`→`自身在移动`；② 布尔逻辑翻译——`if`→如果、`and`→和、`or`→或者、`not`→非、`then`→则、`else`→否则、`true/false`→真/假、`<=`/`>=`/`<`/`>`/`==`/`!=`/`&&`/`||`/`!` 与已知逻辑函数（如 `condition: $hp < 50 or $ammo >= 10` → `$hp 小于 50 或者 $ammo 大于等于 10`，`isLocked: true` → `锁定：真`） |
 | RW 单位代码实时检查（pn12，按官方 APK 校准） | `ui/RwValidator.kt` + `ui/RwCompletion.kt` + `assets/rw_codes.tsv`：每次编辑（revision 变化）后台重新校验整个 `.ini` / `.template` / `mod-info.txt`（普通 `.txt` 仅在含已知识别节时校验）。**代码表**由 `tools/gen_rw_completion.py` 重新生成：1235 行（23 节 / 940 唯一键位 + 122 条分节重复键位 / 144 表达式 / 6 特殊值），新增第 8 列 `scope`（`core`、`action_NAME|hiddenAction_NAME`、`leg_#|arm_#` 等）与完整不截断描述；查键按当前 `[节]` 上下文优先解析（如 `drawType` 投射体=integer、效果=enum，`isLocked` 核心=boolean、可建造/行动=LogicBoolean，`frame` 贴花=LogicNumber，`addResources` 可建造=price(s)、行动=资源设置）。**按 RW 1.15 APK 内置代码校准报错类型**（解析 `assets/units` + `assets/builtin_mods` 共 134 个代码文件、20,238 行；并解析 `classes.dex` 解析器消息与 NDT-CT 注意事项）：① 节格式/空节/未知识别节；② 缺少冒号/代码名/未知代码名/代码不在节内；③ 值缺失（字符串/单位引用等允许空值，数值仍报错）；④ 类型校验：integer / float（可带 `s`/`ms` 后缀）/ time（`0s`、`1.5`、`250ms`）/ boolean 与 LogicBoolean（`true`/`false` 或 `if …` 条件）/ color（`#RGB`/`#ARGB`/`#RRGGBB`/`#AARRGGBB` 与 Android 颜色名 `white`/`red`…）/ price(s) 与资源设置（数值、`资源=值`、`资源:值`、`,`/`|` 分隔、flag 范围 `1-10`）/ enum 按完整描述选项（支持列表与 `func(withTag=x)` 复杂参数）/ LogicNumber 表达式；⑤ 旧式内联键 `action_N_*` / `canBuild_N_*` / `animation_TYPE_*` 自动解析到对应节键类型；`@define`/`@global` 宏定义校验（数字开头、非法字符、缺值、禁止嵌套宏引用）与 `${…}`/`%{…}` 平衡；⑥ `[comment_*]` 节内容完全忽略（任意文本不再误报）；`"""…"""` 多行字符串/注释与未闭合检查，三单引号 `'''` 提示游戏不支持；⑦ 语义：`strictLevel` 0/1 与 `strictLevel:1` 同节重复代码、核心 `techLevel` 1–3、单位名不能为 `self` / `self.` 开头、`copyFrom` 路径不能含 `..`、`IGNORE` 豁免；⑧ 结构：`()`/`[]`/`{}` 配对与引号/反引号闭合（仅真实代码/逻辑值，字符串/名称/路径不检查）；逻辑只使用代码表 `if`/`and`/`or`/`not` 操作符，并新增逻辑表达式顶层单个 `=` 提示（命名参数 `f(x=1)` 合法）。错误区间红色覆盖 + 行号变红 + 右下角 `ui/RwDiagnosticsPanel.kt` 列表实时更新。回归验证：`tools/rw_selftest/run.py` 77 个正反例全过、官方 APK 134 文件 0 误报；`tools/rw_apk_audit.py` 解析官方代码 0 未知节/0 未知键 |
+| 音频信息展开布局修复（pn13，m4 设计） | 音频查看器不再用「weight(1f) 舞台 + 底部信息卡」的挤压布局，改为**固定顶栏 + 整页纵向滚动（AudioPage）**：AudioStage 保持自然完整高度（唱片/波形/文件名/实际格式/进度条/播放控制/音效转换按钮均不再被压扁或隐藏），MediaInfoCard 位于播放器下方同一条滚动流中；折叠时通过 `heightIn(min = 视口高 - 45dp)` + 摘要栏仍贴底，视觉与原布局一致；展开时 stage 最小高度 220ms 收到 0，`LaunchedEffect` 等卡片展开动画完成后自动 `animateScrollTo(maxValue)`，让 8 个字段 + mismatch 提示 + 完整路径一次完整可见，收起时自动滚回顶部。图片/视频查看器布局未改动 |
 | 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
 | 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 文件管理底栏（pn7，m4 设计） | 文件树下方固定操作栏：**后退 / 前进 / 上一级 / 新建文件 / 新建文件夹**。后退/前进基于目录历史栈（任意新导航会截断前进历史），`上一级` 按工作区/存储根/压缩包虚拟路径边界自动禁用；新建文件支持**任意文件名 / 任意扩展名 / 多后缀 / 无后缀**（不自动补 `.txt`），创建后文本类自动进编辑器，媒体/压缩包容器仅刷新列表并提示「已创建」；新建对话框实时显示位置且空名禁用「创建」；底栏按钮弹簧按压、禁用态渐变、窄屏单行省略 |
@@ -298,6 +299,13 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 - **代码表升级**：`tools/gen_rw_completion.py` 保留分节重复键并在第 8 列输出 `scope`；`RwCompletion` 加载 8 列并按当前节解析键类型；`allItems()` / 补全列表仍按唯一键显示（94 组重复键名）。
 - **校验器校准**：`RwValidator` 重写为按节上下文查类型、旧式键解析、完整值类型/空值/comment 节/三引号/宏名/颜色名/资源设置/逻辑赋值等规则（详见上表 pn12 行）。
 - **解析与测试结果**：`python tools/rw_apk_audit.py "Rusted Warfare_1.15.apk"` → Unknown sections 0 / Unknown keys 0；`python tools/rw_selftest/run.py "Rusted Warfare_1.15.apk"` → `REGRESSION cases=77 failed=0`、`OFFICIAL files=134 filesWithIssues=0 issues=0`。
+
+
+### pn13：音频信息展开不遮挡音效界面（2026-12-25，m4 布局）
+
+- 用户反馈：「音频那边的音频信息展开完全挡住音效界面了。需要重新纠正位置。」根因：旧布局用固定 `Column{ TopBar; Box(weight(1f)){AudioStage(内部 verticalScroll)}; MediaInfoCard }`，展开信息卡后底部卡片占去约一半屏高，把 AudioStage 压到 1340px 以下，`音效转换` 按钮被挤出视口（mismatch 提示/长路径时更严重）。
+- m4 重做（仅 `ui/MediaScreen.kt`）：提取 `infoCard` 局部 Composable；音频走新 `AudioPage`（`BoxWithConstraints` + `Column.verticalScroll`，AudioStage 自然高度在上、MediaInfoCard 在下同一滚动流）；AudioStage 去掉 `fillMaxSize().verticalScroll()` 改 `modifier.fillMaxWidth().padding(...)` 并新增 modifier 参数；折叠态 stage `heightIn(min=viewport-45dp)` 保持摘要行贴底、展开时 min 动画到 0；展开/探测字段变化/收起时自动滚动到卡片底部/顶部。MediaWidgets.kt 与图片/视频布局不变。
+- 真机验证（vivo V2314A / Android 15，pn13 release）：`audio_test.wav` 折叠态与原版位置一致（信息栏 y=2190，音频内容 y=876-1617）；展开后自动上滚约 169px，唱片顶部略出屏但标题/格式/进度条/重播/±5s/播放/音效转换按钮全部可见（y=707-1448），信息卡 8 字段+完整路径 y=1557-2212 同时完整可见；收起自动滚回顶部恢复原布局。`audio_bad.mp3`（WAV 伪装 mp3）展开后带 mismatch 警告与完整路径全部可见（y=536-2212 播放控件+信息卡+提示），无遮挡、无挤压。
 
 ---
 

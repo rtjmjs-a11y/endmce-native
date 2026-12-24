@@ -18,6 +18,7 @@ import android.view.TextureView
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -218,6 +220,21 @@ fun MediaScreen(state: AppState) {
         else -> null
     }
 
+    val infoCard: @Composable () -> Unit = {
+        MediaInfoCard(
+            title = "${kindLabel}信息",
+            icon = typeInfo.icon,
+            accent = typeInfo.color,
+            summary = summary,
+            fields = fields,
+            path = sourcePath,
+            expanded = infoExpanded,
+            onToggle = { infoExpanded = !infoExpanded },
+            note = probeNote,
+            noteColor = if (probeFailed) Palette.TextMid else Palette.Warning,
+        )
+    }
+
     Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
         MediaTopBar(
             name = displayName,
@@ -245,39 +262,38 @@ fun MediaScreen(state: AppState) {
                 }
             },
         )
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            when (kind) {
-                "image" -> ImageStage(path, state.mediaReload) { w, h ->
-                    if (w > 0 && h > 0) dims = w to h
+        if (kind == "audio") {
+            // Audio scrolls as one page (player on top, info card below) so an
+            // expanded card can never squeeze or cover the playback controls.
+            AudioPage(
+                modifier = Modifier.weight(1f),
+                path = path,
+                displayName = displayName,
+                probe = probe,
+                probing = probing,
+                probeFailed = probeFailed,
+                infoExpanded = infoExpanded,
+                fieldCount = fields.size,
+                hasNote = !probeNote.isNullOrEmpty(),
+                onDuration = { d -> if (d > 0L) durationMs = d },
+                onConvert = { showConvert = true },
+                info = infoCard,
+            )
+        } else {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (kind) {
+                    "image" -> ImageStage(path, state.mediaReload) { w, h ->
+                        if (w > 0 && h > 0) dims = w to h
+                    }
+                    "video" -> VideoStage(path) { w, h, d ->
+                        if (w > 0 && h > 0) dims = w to h
+                        if (d > 0L) durationMs = d
+                    }
+                    else -> MediaUnsupported()
                 }
-                "audio" -> AudioStage(
-                    path = path,
-                    displayName = displayName,
-                    probe = probe,
-                    probing = probing,
-                    probeFailed = probeFailed,
-                    onDuration = { d -> if (d > 0L) durationMs = d },
-                    onConvert = { showConvert = true },
-                )
-                "video" -> VideoStage(path) { w, h, d ->
-                    if (w > 0 && h > 0) dims = w to h
-                    if (d > 0L) durationMs = d
-                }
-                else -> MediaUnsupported()
             }
+            infoCard()
         }
-        MediaInfoCard(
-            title = "${kindLabel}信息",
-            icon = typeInfo.icon,
-            accent = typeInfo.color,
-            summary = summary,
-            fields = fields,
-            path = sourcePath,
-            expanded = infoExpanded,
-            onToggle = { infoExpanded = !infoExpanded },
-            note = probeNote,
-            noteColor = if (probeFailed) Palette.TextMid else Palette.Warning,
-        )
     }
 
     if (showConvert && kind == "audio") {
@@ -794,6 +810,78 @@ private class ZoomImageView(context: Context) : ImageView(context) {
 // Audio player
 // ===========================================================================
 
+/** Height of the always-visible summary row of [MediaInfoCard] (hairline + row). */
+private val MediaInfoHeaderHeight = 45.dp
+
+/**
+ * Audio viewer page.
+ *
+ * The player keeps its natural height and the info card lives in the same
+ * vertical scroll right below it, so expanding the card can never squeeze or
+ * cover the playback controls — the page simply gets taller and scrolls, and
+ * both the player and every info field stay fully reachable. While the card is
+ * collapsed the player still fills the space above the docked summary row, so
+ * the folded layout looks exactly like before.
+ */
+@Composable
+private fun AudioPage(
+    modifier: Modifier,
+    path: String,
+    displayName: String,
+    probe: AudioConvert.Probe?,
+    probing: Boolean,
+    probeFailed: Boolean,
+    infoExpanded: Boolean,
+    fieldCount: Int,
+    hasNote: Boolean,
+    onDuration: (Long) -> Unit,
+    onConvert: () -> Unit,
+    info: @Composable () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    var revealed by remember(path) { mutableStateOf(false) }
+
+    // Reveal the whole card when it opens (and keep it visible when the format
+    // probe adds fields / a note later); return to the player when it is folded.
+    LaunchedEffect(infoExpanded, fieldCount, hasNote, path) {
+        if (infoExpanded) {
+            revealed = true
+            // Let the card's expand animation lay out before scrolling to its end.
+            delay(300)
+            scroll.animateScrollTo(scroll.maxValue)
+        } else if (revealed) {
+            revealed = false
+            scroll.animateScrollTo(0)
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val viewport = maxHeight
+        val stageMin by animateDpAsState(
+            targetValue = if (infoExpanded || !viewport.value.isFinite()) {
+                0.dp
+            } else {
+                (viewport - MediaInfoHeaderHeight).coerceAtLeast(0.dp)
+            },
+            animationSpec = tween(220),
+            label = "audioStageMin",
+        )
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+            AudioStage(
+                path = path,
+                displayName = displayName,
+                probe = probe,
+                probing = probing,
+                probeFailed = probeFailed,
+                onDuration = onDuration,
+                onConvert = onConvert,
+                modifier = Modifier.heightIn(min = stageMin),
+            )
+            info()
+        }
+    }
+}
+
 @Composable
 private fun AudioStage(
     path: String,
@@ -803,6 +891,7 @@ private fun AudioStage(
     probeFailed: Boolean,
     onDuration: (Long) -> Unit,
     onConvert: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val activityView = LocalView.current
     var prepared by remember(path) { mutableStateOf(false) }
@@ -937,9 +1026,8 @@ private fun AudioStage(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+        modifier = modifier
+            .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
