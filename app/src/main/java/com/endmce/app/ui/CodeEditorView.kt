@@ -74,7 +74,8 @@ class CodeEditorView(context: Context) : View(context) {
         fun onEdgeSwipeLeft() {}
         /** Long press on a `ROOT:…` file reference: raw link text + relative path. */
         fun onRootLinkLongPress(rawLink: String, relative: String) {}
-        /** True while the expanded 「待填入」 panel covers the diagnostics overlay area. */
+        /** True while the 「待填入」 panel is on screen (collapsed or expanded) — the UI hides
+         *  the bottom-right diagnostics overlay so the two never stack on top of each other. */
         fun onAssistOverlayChanged(visible: Boolean) {}
     }
 
@@ -214,9 +215,9 @@ class CodeEditorView(context: Context) : View(context) {
     private var completionSelected = 0
     /** Row currently pressed inside the popup, -1 when the touch is not on the popup. */
     private var completionTapRow = -1
-    private val completionRowH = 20f * density
+    private val completionRowH = 17.5f * density
     private val completionPad = 2f * density
-    private val completionVisibleRows = 6
+    private val completionVisibleRows = 5
     private var completionScrollY = 0f
     private var completionTouchActive = false
     private var completionDragging = false
@@ -240,12 +241,12 @@ class CodeEditorView(context: Context) : View(context) {
     private val popupScrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TextMid.copy(alpha = 0.5f).toArgb() }
     private val popupMonoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
-        textSize = 12f * resources.displayMetrics.scaledDensity
+        textSize = 11f * resources.displayMetrics.scaledDensity
         color = Palette.TextHi.toArgb()
     }
     private val popupTransPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 10f * resources.displayMetrics.scaledDensity
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
         color = Palette.TextMid.toArgb()
     }
 
@@ -262,7 +263,7 @@ class CodeEditorView(context: Context) : View(context) {
 
     private var assistExpanded = false
     private var assistOverlayNotified = false
-    /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body. */
+    /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips. */
     private var assistTouchMode = 0
     private var assistHitChip: RwFillOption? = null
     private var assistDownX = 0f
@@ -274,7 +275,20 @@ class CodeEditorView(context: Context) : View(context) {
     private val assistToggleRect = RectF()
     private val assistHintLines = ArrayList<String>()
     private var assistHintTop = 0f
+    /** Option chips: `assistChipRects` are laid out in *content* space (y from 0), the visible
+     *  window is [assistChipsRect] in view coordinates and [assistScrollY] scrolls the content. */
     private val assistChipRects = ArrayList<Pair<RectF, RwFillOption>>()
+    private val assistChipsRect = RectF()
+    private var assistChipsContentH = 0f
+    private var assistScrollY = 0f
+    private var assistStartScrollY = 0f
+    private var assistScrollDragging = false
+    private var assistMaxScroll = 0f
+    private var assistScrollKey = ""
+    private val assistScroller = OverScroller(context)
+    private val assistScrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.TextMid.copy(alpha = 0.45f).toArgb()
+    }
     private val assistBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.PanelHi.toArgb() }
     private val assistBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Palette.LineStrong.toArgb()
@@ -287,33 +301,33 @@ class CodeEditorView(context: Context) : View(context) {
     private val assistShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
     private val assistMonoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
-        textSize = 12f * resources.displayMetrics.scaledDensity
+        textSize = 11f * resources.displayMetrics.scaledDensity
         color = Palette.TextHi.toArgb()
     }
     private val assistMonoDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
-        textSize = 10f * resources.displayMetrics.scaledDensity
+        textSize = 9f * resources.displayMetrics.scaledDensity
         color = Palette.TextLow.toArgb()
     }
     private val assistLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 11f * resources.displayMetrics.scaledDensity
+        textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.TextHi.toArgb()
     }
     private val assistSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
         color = Palette.TextLow.toArgb()
     }
     private val assistHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
         color = Palette.TextMid.toArgb()
     }
     private val assistPillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
     private val assistPillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 10.5f * resources.displayMetrics.scaledDensity
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
         color = Palette.Accent.toArgb()
         isFakeBoldText = true
     }
@@ -338,12 +352,12 @@ class CodeEditorView(context: Context) : View(context) {
     }
     private val assistChipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 11.5f * resources.displayMetrics.scaledDensity
+        textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.TextHi.toArgb()
     }
     private val assistChipSelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
-        textSize = 11.5f * resources.displayMetrics.scaledDensity
+        textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.Accent.toArgb()
     }
 
@@ -434,11 +448,25 @@ class CodeEditorView(context: Context) : View(context) {
         fontSp = sp
         val scaled = resources.displayMetrics.scaledDensity
         textSizePx = sp * scaled
-        baseLineHeight = textSizePx * 1.5f
-        annotationPaint.textSize = (sp * 0.68f).coerceIn(8.5f, 13f) * scaled
-        annotationHeight = if (annotationsEnabled) annotationPaint.textSize * 1.5f else 0f
-        lineHeight = baseLineHeight + annotationHeight
         textPaint.textSize = textSizePx
+        // 行距收紧：代码行从 1.5 倍字号降到 1.32 倍，但绝不低于字体自身的行盒
+        // （ascent + descent）再多留 4% 余量，任何字号 / 双指缩放下都不会上下裁字。
+        val fm = textPaint.fontMetrics
+        baseLineHeight = max(textSizePx * 1.32f, (fm.descent - fm.ascent) * 1.04f)
+        // 行下小字注释：字号略降（0.68 → 0.65 倍），注释条高度按真实 fontMetrics 收紧到
+        // 1.10 倍行盒（原来固定 1.5 倍字号），代码行与注释上下更贴但仍不重叠、不截字；
+        // 上限仍按旧的 1.5 倍字号兜底，保证任何机型都不会比原来更松。
+        annotationPaint.textSize = (sp * 0.65f).coerceIn(8.5f, 12f) * scaled
+        val afm = annotationPaint.fontMetrics
+        annotationHeight = if (annotationsEnabled) {
+            min(
+                max((afm.descent - afm.ascent) * 1.10f, annotationPaint.textSize * 1.15f),
+                annotationPaint.textSize * 1.5f,
+            )
+        } else {
+            0f
+        }
+        lineHeight = baseLineHeight + annotationHeight
         for (p in tokenPaints) p.textSize = textSizePx
         errorPaint.textSize = textSizePx
         gutterPaint.textSize = textSizePx * 0.82f
@@ -1257,8 +1285,9 @@ class CodeEditorView(context: Context) : View(context) {
         popupHeight = completionPad * 2f + visible * completionRowH
         val margin = 6f * density
         val maxW = (width - margin * 2f).coerceAtLeast(120f * density)
-        val minW = 210f * density
-        popupWidth = min(maxW, max(minW, width * 0.70f)).coerceAtLeast(160f * density).coerceAtMost(maxW)
+        // 紧凑档：屏幕宽的 56%，落在 180dp..236dp 之间（原来 70% / 最小 210dp）。
+        val wantW = (width * 0.56f).coerceIn(180f * density, 236f * density)
+        popupWidth = min(maxW, wantW).coerceAtLeast(160f * density).coerceAtMost(maxW)
         ensureWindow()
         val dl = cacheLines.getOrNull(cursorLine - cacheFirst)
         val textLeft = gutterWidth + padH
@@ -1290,7 +1319,7 @@ class CodeEditorView(context: Context) : View(context) {
         val top = popupTop
         val w = popupWidth
         val h = popupHeight
-        val r = 8f * d
+        val r = 7f * d
         // 与对话框 / 子菜单 / 侧栏同一套外部柔和投影：12 层外扩轮廓、半径 4.5dp、向下偏移 2.16dp、
         // strong(maxAlpha 0.70)。纯黑画笔的 alpha 由 drawSoftBottomShadow 逐层改写。
         popupShadowRect.set(left, top, left + w, top + h)
@@ -1300,11 +1329,11 @@ class CodeEditorView(context: Context) : View(context) {
 
         val rowsTop = top + completionPad
         val rowsBottom = top + h - completionPad
-        val rowsLeft = left + 3f * d
-        val rowsRight = left + w - 3f * d
+        val rowsLeft = left + 2.5f * d
+        val rowsRight = left + w - 2.5f * d
         val fmMain = popupMonoPaint.fontMetrics
-        val textX = left + 10f * d
-        val rightPad = left + w - 8f * d
+        val textX = left + 8f * d
+        val rightPad = left + w - 6f * d
 
         val saved = canvas.save()
         canvas.clipRect(left + 1f * d, rowsTop, left + w - 1f * d, rowsBottom)
@@ -1313,11 +1342,11 @@ class CodeEditorView(context: Context) : View(context) {
             val rowTop = rowsTop + i * completionRowH - completionScrollY
             if (rowTop + completionRowH <= rowsTop || rowTop >= rowsBottom) continue
             if (i == completionSelected) {
-                val sr = 4f * d
+                val sr = 3.5f * d
                 canvas.drawRoundRect(rowsLeft, rowTop + 0.5f * d, rowsRight, rowTop + completionRowH - 0.5f * d, sr, sr, popupSelPaint)
                 canvas.drawRoundRect(
-                    rowsLeft + 1.5f * d, rowTop + 4f * d,
-                    rowsLeft + 3.5f * d, rowTop + completionRowH - 4f * d,
+                    rowsLeft + 1.2f * d, rowTop + 3.5f * d,
+                    rowsLeft + 2.8f * d, rowTop + completionRowH - 3.5f * d,
                     1f * d, 1f * d, popupSelBarPaint,
                 )
             }
@@ -1325,8 +1354,8 @@ class CodeEditorView(context: Context) : View(context) {
             val codeW = popupMonoPaint.measureText(item.code)
             canvas.drawText(item.code, textX, baseline, popupMonoPaint)
             if (item.trans.isNotEmpty()) {
-                val tx = textX + codeW + 8f * d
-                if (rightPad - tx > 16f * d) {
+                val tx = textX + codeW + 6f * d
+                if (rightPad - tx > 12f * d) {
                     val saved2 = canvas.save()
                     canvas.clipRect(tx, rowTop, rightPad, rowTop + completionRowH)
                     canvas.drawText(item.trans, tx, baseline, popupTransPaint)
@@ -1341,12 +1370,12 @@ class CodeEditorView(context: Context) : View(context) {
         if (n > completionVisibleRows) {
             val trackTop = rowsTop + 3f * d
             val trackH = (rowsBottom - rowsTop) - 6f * d
-            val thumbH = max(12f * d, trackH * completionVisibleRows / n)
+            val thumbH = max(10f * d, trackH * completionVisibleRows / n)
             val maxScroll = completionMaxScroll()
             val frac = if (maxScroll > 0f) completionScrollY / maxScroll else 0f
             val thumbTop = trackTop + (trackH - thumbH) * frac
-            val sx = left + w - 4.5f * d
-            val sw = 2f * d
+            val sx = left + w - 3.5f * d
+            val sw = 1.5f * d
             canvas.drawRoundRect(sx, thumbTop, sx + sw, thumbTop + thumbH, sw / 2f, sw / 2f, popupScrollPaint)
         }
     }
@@ -1449,35 +1478,56 @@ class CodeEditorView(context: Context) : View(context) {
         assistPanelRect.setEmpty()
         assistPreviewRect.setEmpty()
         assistToggleRect.setEmpty()
+        assistChipsRect.setEmpty()
+        assistChipsContentH = 0f
+        assistMaxScroll = 0f
         val data = buildAssistData()
         assistData = data
         assistLineDisplay = null
         if (data == null || !assistVisible(data)) {
             notifyAssistOverlay(false)
+            if (assistScrollY != 0f || !assistScroller.isFinished) {
+                assistScrollY = 0f
+                assistScroller.forceFinished(true)
+            }
+            assistScrollKey = ""
             return null
         }
-        notifyAssistOverlay(assistExpanded)
+        // 面板只要在屏幕上（折叠 / 展开都算）就通知 UI：右下角的代码检查悬浮面板让位。
+        notifyAssistOverlay(true)
+        if (!assistExpanded) {
+            assistScrollY = 0f
+            assistScroller.forceFinished(true)
+        }
         val rel = data.line - cacheFirst
         val dl = cacheLines.getOrNull(rel) ?: return null
         assistLineDisplay = dl
         val d = density
-        val pad = 9f * d
-        val previewH = 30f * d
-        val toggleH = 26f * d
-        val gap = 6f * d
-        val panelW = min(width - 12f * d, 336f * d).coerceAtLeast(150f * d)
+        // 紧凑档：宽 ≤264dp、预览 24dp、开关行 22dp、选项 chip 20dp、圆角 8dp。
+        val pad = 6.5f * d
+        val previewH = 24f * d
+        val toggleH = 22f * d
+        val gap = 4.5f * d
+        val panelW = min(width - 12f * d, 264f * d).coerceAtLeast(150f * d)
         val contentW = panelW - pad * 2f
         val info = data.info
+        // 换了行 / 换了字段就回到选项区顶部。
+        val scrollKey = "${data.line}:${info?.key ?: ""}"
+        if (scrollKey != assistScrollKey) {
+            assistScrollKey = scrollKey
+            assistScrollY = 0f
+            assistScroller.forceFinished(true)
+        }
         if (assistExpanded) {
             val hint = info?.hint ?: "当前行没有可填写的代码字段"
             assistHintLines.addAll(wrapAssistText(hint, assistHintPaint, contentW, 2))
         }
         val chipTexts = ArrayList<Pair<RwFillOption, String>>()
         val chipWidths = ArrayList<Float>()
-        val chipPadX = 8f * d
-        val chipH = 24f * d
-        val chipGapX = 5f * d
-        val chipGapY = 5f * d
+        val chipPadX = 6f * d
+        val chipH = 20f * d
+        val chipGapX = 4f * d
+        val chipGapY = 4f * d
         if (assistExpanded && info != null) {
             for (o in info.options) {
                 val txt = if (o.label.isNotEmpty()) "${o.value} · ${o.label}" else o.value
@@ -1503,17 +1553,23 @@ class CodeEditorView(context: Context) : View(context) {
         } else {
             chipsH = 0f
         }
-        val hintLineH = 14.5f * d
+        val hintLineH = 12.5f * d
         val hintH = if (assistExpanded) assistHintLines.size * hintLineH else 0f
-        val expandedExtra = if (assistExpanded) {
-            gap + hintH + (if (chipTexts.isNotEmpty()) gap + chipsH else 0f)
-        } else {
-            0f
-        }
-        val panelH = pad + previewH + gap + toggleH + expandedExtra + pad
+        val margin = 4f * d
+        val hintBlockH = if (assistExpanded) gap + hintH else 0f
+        val fixedH = pad + previewH + gap + toggleH + hintBlockH
+        val chipsGap = if (chipTexts.isNotEmpty()) gap else 0f
+        // 展开区封顶：选项区最多 chipsMaxH（约 4 行 chip），再高就在面板内滚动，
+        // 面板永远不会长到遮住整屏代码；小屏 / 键盘弹起时再按剩余高度收缩。
+        val chipsMaxH = 92f * d
+        val roomForChips = max(chipH, height - margin * 2f - fixedH - chipsGap - pad)
+        val chipsViewH = if (chipTexts.isEmpty()) 0f else min(chipsH, min(chipsMaxH, roomForChips))
+        assistChipsContentH = chipsH
+        assistMaxScroll = max(0f, chipsH - chipsViewH)
+        assistScrollY = assistScrollY.coerceIn(0f, assistMaxScroll)
+        val panelH = fixedH + (if (chipTexts.isNotEmpty()) chipsGap + chipsViewH else 0f) + pad
         val lineTop = data.line * lineHeight - scrollPxY
         val lineBottom = lineTop + lineHeight
-        val margin = 4f * d
         var top = lineTop - 5f * d - panelH
         if (top < margin) top = lineBottom + 4f * d
         if (top + panelH > height - margin) top = height - margin - panelH
@@ -1535,10 +1591,12 @@ class CodeEditorView(context: Context) : View(context) {
             assistHintTop = y
             y += hintH
             if (chipTexts.isNotEmpty()) {
-                y += gap
+                y += chipsGap
+                assistChipsRect.set(left + pad, y, left + panelW - pad, y + chipsViewH)
                 for (i in chipTexts.indices) {
                     val (rx, ry, rw) = chipPos[i]
-                    val r = RectF(left + pad + rx, y + ry, left + pad + rx + rw, y + ry + chipH)
+                    // y 以选项区内容顶端为 0（内容坐标），绘制 / 命中时再加滚动偏移。
+                    val r = RectF(left + pad + rx, ry, left + pad + rx + rw, ry + chipH)
                     assistChipRects.add(Pair(r, chipTexts[i].first))
                 }
             }
@@ -1552,7 +1610,7 @@ class CodeEditorView(context: Context) : View(context) {
         val d = density
         val info = data.info
         val rect = assistPanelRect
-        val r = 10f * d
+        val r = 8f * d
         popupShadowRect.set(rect)
         canvas.drawSoftBottomShadow(popupShadowRect, r, d, assistShadowPaint, strong = true)
         canvas.drawRoundRect(rect, r, r, assistBgPaint)
@@ -1563,9 +1621,13 @@ class CodeEditorView(context: Context) : View(context) {
 
         // ---- current code content preview ----
         val pr = assistPreviewRect
-        canvas.drawRoundRect(pr, 6f * d, 6f * d, assistPreviewBgPaint)
-        val innerPad = 6f * d
-        val lineNoW = 24f * d
+        canvas.drawRoundRect(pr, 5f * d, 5f * d, assistPreviewBgPaint)
+        val innerPad = 5f * d
+        // 行号列按实际位数取宽（9sp 等宽），长行号不会压到右侧代码预览上。
+        val lineNoW = max(
+            20f * d,
+            assistMonoDimPaint.measureText("0") * (data.line + 1).toString().length + 6f * d,
+        )
         val fmDim = assistMonoDimPaint.fontMetrics
         val dimBase = pr.centerY() - (fmDim.ascent + fmDim.descent) / 2f
         assistMonoDimPaint.textAlign = Paint.Align.RIGHT
@@ -1588,8 +1650,8 @@ class CodeEditorView(context: Context) : View(context) {
                 val x1 = xAt(ds)
                 val x2 = xAt(de)
                 canvas.drawRoundRect(
-                    codeLeft + x1 - 1f * d, pr.top + 4f * d,
-                    codeLeft + x2 + 1f * d, pr.bottom - 4f * d, 3f * d, 3f * d, assistSelBgPaint,
+                    codeLeft + x1 - 1f * d, pr.top + 3f * d,
+                    codeLeft + x2 + 1f * d, pr.bottom - 3f * d, 3f * d, 3f * d, assistSelBgPaint,
                 )
             }
         } else if (info != null && info.valueEnd > info.valueStart) {
@@ -1599,8 +1661,8 @@ class CodeEditorView(context: Context) : View(context) {
                 val x1 = xAt(ds)
                 val x2 = xAt(de)
                 canvas.drawRoundRect(
-                    codeLeft + x1 - 1f * d, pr.top + 4f * d,
-                    codeLeft + x2 + 1f * d, pr.bottom - 4f * d, 3f * d, 3f * d, assistValueBgPaint,
+                    codeLeft + x1 - 1f * d, pr.top + 3f * d,
+                    codeLeft + x2 + 1f * d, pr.bottom - 3f * d, 3f * d, 3f * d, assistValueBgPaint,
                 )
             }
         }
@@ -1614,18 +1676,18 @@ class CodeEditorView(context: Context) : View(context) {
         }
         val caretX = codeLeft + cursorDx - shift
         if (caretX >= codeLeft && caretX <= codeRight) {
-            canvas.drawRect(caretX, pr.top + 5f * d, caretX + 1.6f * d, pr.bottom - 5f * d, cursorPaint)
+            canvas.drawRect(caretX, pr.top + 4f * d, caretX + 1.4f * d, pr.bottom - 4f * d, cursorPaint)
         }
         canvas.restoreToCount(saved)
 
         // ---- toggle row: 「待填入」 pill + field title + chevron ----
         val tr = assistToggleRect
         val pillText = "待填入"
-        val pillPadX = 7f * d
+        val pillPadX = 6f * d
         val pillW = assistPillTextPaint.measureText(pillText) + pillPadX * 2f
-        val pillH = 20f * d
+        val pillH = 17f * d
         val pillRect = RectF(tr.left, tr.centerY() - pillH / 2f, tr.left + pillW, tr.centerY() + pillH / 2f)
-        canvas.drawRoundRect(pillRect, 5f * d, 5f * d, assistPillBgPaint)
+        canvas.drawRoundRect(pillRect, 4.5f * d, 4.5f * d, assistPillBgPaint)
         val fmPill = assistPillTextPaint.fontMetrics
         val pillBase = pillRect.centerY() - (fmPill.ascent + fmPill.descent) / 2f
         canvas.drawText(pillText, pillRect.left + pillPadX, pillBase, assistPillTextPaint)
@@ -1634,9 +1696,9 @@ class CodeEditorView(context: Context) : View(context) {
             !info.known -> "未登记字段"
             else -> "${info.keyTrans.ifEmpty { info.key }} · ${info.typeLabel}"
         }
-        val titleLeft = pillRect.right + 8f * d
-        val chevronX = tr.right - 11f * d
-        val titleRight = chevronX - 10f * d
+        val titleLeft = pillRect.right + 6f * d
+        val chevronX = tr.right - 9f * d
+        val titleRight = chevronX - 8f * d
         val availTitle = (titleRight - titleLeft).coerceAtLeast(1f)
         val shownTitle = ellipsizeAssist(title, assistLabelPaint, availTitle)
         val fmLabel = assistLabelPaint.fontMetrics
@@ -1655,35 +1717,57 @@ class CodeEditorView(context: Context) : View(context) {
             }
         }
 
-        // ---- expanded hint + option chips ----
+        // ---- expanded hint + option chips (chips scroll inside their own window) ----
         if (assistExpanded) {
-            val lineH = 14.5f * d
+            val lineH = 12.5f * d
             var hy = assistHintTop
             val fmH = assistHintPaint.fontMetrics
             for (line in assistHintLines) {
                 val hb = hy + (lineH - (fmH.descent - fmH.ascent)) / 2f - fmH.ascent
-                canvas.drawText(line, rect.left + 9f * d, hb, assistHintPaint)
+                canvas.drawText(line, rect.left + 6.5f * d, hb, assistHintPaint)
                 hy += lineH
             }
-            val fmC = assistChipTextPaint.fontMetrics
-            for ((cr, opt) in assistChipRects) {
-                val selected = info != null && info.currentValue.trim().equals(opt.value, ignoreCase = true)
-                canvas.drawRoundRect(cr, 5f * d, 5f * d, if (selected) assistChipSelBgPaint else assistChipBgPaint)
-                canvas.drawRoundRect(
-                    cr.left + 0.5f * d, cr.top + 0.5f * d,
-                    cr.right - 0.5f * d, cr.bottom - 0.5f * d,
-                    5f * d, 5f * d,
-                    if (selected) assistChipSelBorderPaint else assistChipBorderPaint,
-                )
-                val txt = if (opt.label.isNotEmpty()) "${opt.value} · ${opt.label}" else opt.value
-                val cb = cr.centerY() - (fmC.ascent + fmC.descent) / 2f
-                val savedC = canvas.save()
-                canvas.clipRect(cr.left + 4f * d, cr.top, cr.right - 4f * d, cr.bottom)
-                canvas.drawText(
-                    txt, cr.left + 8f * d, cb,
-                    if (selected) assistChipSelTextPaint else assistChipTextPaint,
-                )
-                canvas.restoreToCount(savedC)
+            val cv = assistChipsRect
+            if (cv.width() > 0f && cv.height() > 0f) {
+                val fmC = assistChipTextPaint.fontMetrics
+                val savedV = canvas.save()
+                canvas.clipRect(cv.left - 1f * d, cv.top, cv.right + 1f * d, cv.bottom)
+                for ((cr0, opt) in assistChipRects) {
+                    // cr0 是内容坐标（y 从选项区顶端 0 起），这里换算到视图坐标。
+                    val top = cv.top + cr0.top - assistScrollY
+                    val bottom = top + (cr0.bottom - cr0.top)
+                    if (bottom <= cv.top || top >= cv.bottom) continue
+                    val cr = RectF(cr0.left, top, cr0.right, bottom)
+                    val selected = info != null && info.currentValue.trim().equals(opt.value, ignoreCase = true)
+                    canvas.drawRoundRect(cr, 4.5f * d, 4.5f * d, if (selected) assistChipSelBgPaint else assistChipBgPaint)
+                    canvas.drawRoundRect(
+                        cr.left + 0.5f * d, cr.top + 0.5f * d,
+                        cr.right - 0.5f * d, cr.bottom - 0.5f * d,
+                        4.5f * d, 4.5f * d,
+                        if (selected) assistChipSelBorderPaint else assistChipBorderPaint,
+                    )
+                    val txt = if (opt.label.isNotEmpty()) "${opt.value} · ${opt.label}" else opt.value
+                    val cb = cr.centerY() - (fmC.ascent + fmC.descent) / 2f
+                    val savedC = canvas.save()
+                    canvas.clipRect(cr.left + 3f * d, cr.top, cr.right - 3f * d, cr.bottom)
+                    canvas.drawText(
+                        txt, cr.left + 6f * d, cb,
+                        if (selected) assistChipSelTextPaint else assistChipTextPaint,
+                    )
+                    canvas.restoreToCount(savedC)
+                }
+                canvas.restoreToCount(savedV)
+                // Thin scrollbar in the panel's right padding so it never covers a chip.
+                if (assistMaxScroll > 0f) {
+                    val trackTop = cv.top + 2f * d
+                    val trackH = (cv.height() - 4f * d).coerceAtLeast(1f)
+                    val thumbH = max(10f * d, trackH * cv.height() / assistChipsContentH)
+                    val frac = assistScrollY / assistMaxScroll
+                    val thumbTop = trackTop + (trackH - thumbH) * frac
+                    val sx = rect.right - 4f * d
+                    val sw = 1.5f * d
+                    canvas.drawRoundRect(sx, thumbTop, sx + sw, thumbTop + thumbH, sw / 2f, sw / 2f, assistScrollPaint)
+                }
             }
         }
     }
@@ -2405,14 +2489,23 @@ class CodeEditorView(context: Context) : View(context) {
                     assistDownX = event.x
                     assistDownY = event.y
                     assistHitChip = null
+                    assistScrollDragging = false
+                    assistStartScrollY = assistScrollY
+                    assistScroller.forceFinished(true)
+                    val cv = assistChipsRect
+                    val inChips = assistExpanded && cv.width() > 0f && event.y >= cv.top && event.y <= cv.bottom
                     assistTouchMode = when {
                         assistToggleRect.contains(event.x, event.y) -> {
                             if (assistData?.info != null) 1 else 3
                         }
-                        else -> {
+                        inChips -> {
+                            // Chip rects live in content space (y from the chips window top).
+                            val cy = event.y - cv.top + assistScrollY
                             var found: RwFillOption? = null
                             for ((rect, opt) in assistChipRects) {
-                                if (rect.contains(event.x, event.y)) {
+                                if (event.x >= rect.left && event.x <= rect.right &&
+                                    cy >= rect.top && cy <= rect.bottom
+                                ) {
                                     found = opt
                                     break
                                 }
@@ -2420,10 +2513,13 @@ class CodeEditorView(context: Context) : View(context) {
                             if (found != null) {
                                 assistHitChip = found
                                 2
+                            } else if (assistMaxScroll > 0f) {
+                                4
                             } else {
                                 3
                             }
                         }
+                        else -> 3
                     }
                     return true
                 }
@@ -2521,8 +2617,22 @@ class CodeEditorView(context: Context) : View(context) {
                     return true
                 }
                 if (assistTouchMode != 0) {
-                    val moved = abs(event.x - assistDownX) > touchSlop || abs(event.y - assistDownY) > touchSlop
-                    if (moved) {
+                    velocityTracker.addMovement(event)
+                    val dy = event.y - assistDownY
+                    val dx = event.x - assistDownX
+                    if ((assistTouchMode == 2 || assistTouchMode == 4) &&
+                        assistMaxScroll > 0f && abs(dy) > touchSlop
+                    ) {
+                        // 选项区可滚动：纵向拖动滚动列表（不再取消这次触摸）。
+                        assistScrollDragging = true
+                        assistHitChip = null
+                        assistTouchMode = 4
+                        assistScroller.forceFinished(true)
+                        assistScrollY = (assistStartScrollY - dy).coerceIn(0f, assistMaxScroll)
+                        invalidate()
+                        return true
+                    }
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         if (assistTouchMode == 2) assistHitChip = null
                         assistTouchMode = 3
                     }
@@ -2647,16 +2757,33 @@ class CodeEditorView(context: Context) : View(context) {
                 if (assistTouchMode != 0) {
                     val mode = assistTouchMode
                     val chip = assistHitChip
+                    val scrolled = assistScrollDragging
                     assistTouchMode = 0
                     assistHitChip = null
+                    assistScrollDragging = false
                     parent?.requestDisallowInterceptTouchEvent(false)
-                    if (event.eventTime - downTime <= 350) {
-                        if (mode == 1) {
-                            assistExpanded = !assistExpanded
-                            invalidate()
-                        } else if (mode == 2 && chip != null) {
-                            applyAssistFill(chip)
+                    if (scrolled) {
+                        velocityTracker.addMovement(event)
+                        velocityTracker.computeCurrentVelocity(1000)
+                        val vy = velocityTracker.yVelocity
+                        val maxScroll = assistMaxScroll.toInt().coerceAtLeast(0)
+                        if (maxScroll > 0 && abs(vy) > 60f) {
+                            assistScroller.fling(0, assistScrollY.toInt(), 0, (-vy).toInt(), 0, 0, 0, maxScroll)
+                            postInvalidateOnAnimation()
                         }
+                        invalidate()
+                        return true
+                    }
+                    // 与编辑器点击一致：未滚动即算点击，不再用 350ms 时间窗（避免慢按失效）。
+                    if (mode == 1) {
+                        assistExpanded = !assistExpanded
+                        if (!assistExpanded) {
+                            assistScrollY = 0f
+                            assistScroller.forceFinished(true)
+                        }
+                        invalidate()
+                    } else if (mode == 2 && chip != null) {
+                        applyAssistFill(chip)
                     }
                     return true
                 }
@@ -2725,6 +2852,8 @@ class CodeEditorView(context: Context) : View(context) {
                 handleDragFixedPos = -1
                 assistTouchMode = 0
                 assistHitChip = null
+                assistScrollDragging = false
+                assistScroller.forceFinished(true)
                 pinching = false
                 suppressDragUntilUp = false
                 longPressFired = false
@@ -2745,6 +2874,11 @@ class CodeEditorView(context: Context) : View(context) {
     override fun computeScroll() {
         if (completionStart >= 0 && popupScroller.computeScrollOffset()) {
             completionScrollY = popupScroller.currY.toFloat().coerceIn(0f, completionMaxScroll())
+            invalidate()
+            postInvalidateOnAnimation()
+        }
+        if (assistMaxScroll > 0f && assistScroller.computeScrollOffset()) {
+            assistScrollY = assistScroller.currY.toFloat().coerceIn(0f, assistMaxScroll)
             invalidate()
             postInvalidateOnAnimation()
         }

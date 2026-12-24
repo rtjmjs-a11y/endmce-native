@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn15**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn16**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -36,6 +36,7 @@
 | 音频信息展开布局修复（pn13，m4 设计） | 音频查看器不再用「weight(1f) 舞台 + 底部信息卡」的挤压布局，改为**固定顶栏 + 整页纵向滚动（AudioPage）**：AudioStage 保持自然完整高度（唱片/波形/文件名/实际格式/进度条/播放控制/音效转换按钮均不再被压扁或隐藏），MediaInfoCard 位于播放器下方同一条滚动流中；折叠时通过 `heightIn(min = 视口高 - 45dp)` + 摘要栏仍贴底，视觉与原布局一致；展开时 stage 最小高度 220ms 收到 0，`LaunchedEffect` 等卡片展开动画完成后自动 `animateScrollTo(maxValue)`，让 8 个字段 + mismatch 提示 + 完整路径一次完整可见，收起时自动滚回顶部。图片/视频查看器布局未改动 |
 | 创意应用图标「星盘笔尖」（pn14，m4 设计） | 全套重做应用图标，概念：金色钢笔尖居中（对应编辑器笔尖形选区光标），笔尖气孔化作米金四芒星、笔缝连到星芒——「星是笔写出来的」；两侧花括号 `{ }` 代表模块化代码，整体落在暗金星盘刻度环上——「用笔尖当指针，在星盘上写模块化代码」。配色：笔尖 #D9B56A / 星芒 #F2E4C4 / 花括号 #C7B183 / 暖黑背景 #1B1610→#0B0907 径向微亮 + 低对比金刻度环/偏心圆/散星；Python+PIL 16× 超采样、预乘 alpha + LANCZOS 缩放。产出完整自适应图标资源：mipmap-{mdpi..xxxhdpi}/ic_launcher{,_round,_background,_foreground,_monochrome}.png（foreground 带柔和底部投影、monochrome 纯白镂空无阴影）、`mipmap-anydpi-v26/ic_launcher.xml` 与新增 `ic_launcher_round.xml`、manifest roundIcon 指向 ic_launcher_round；移除旧 `</>` 矢量图标。真机 vivo V2314A 应用抽屉验证圆形遮罩下笔尖/星芒/花括号清晰可辨，与 endpix 图标同级别的新意与质感 |
 | 编辑器点击/QQ 输入法键盘可靠性（pn15） | 修复点击代码区后键盘偶发不展开：① 旧 `ACTION_UP` 用固定 `eventTime-downTime < 350ms` 判定点击，而设备长按超时为 400ms，按得稍慢（350–400ms）会落入死区：既不移动光标也不弹键盘，再慢则触发长按选词；改为 `longPressFired` 标志判断，任何未拖动且未触发长按的抬手都按点击处理（慢按也落光标并弹键盘）。② 旧 `handleTap()` 在 `requestFocus()` 后立刻 `imm.showSoftInput(SHOW_IMPLICIT)`；QQ 输入法等在焦点/窗口焦点尚未落地或刚切换时可能忽略请求。改为 `showKeyboard()` 下一帧请求并最多重试 3 次（未获焦点/窗口失焦时 60ms 重试、`showSoftInput` 返回 false 时 70ms 重试），`onWindowFocusChanged(true)` 时补发；新触摸/取消/失焦/分离视图时取消待发请求；`handleTap` 在光标映射暂不可用时也先聚焦并请求键盘。真机 QQ 输入法验证：150ms/360ms 点击均落光标并展开键盘；返回隐藏 ↔ 再点 5 次循环稳定；QQ 键盘自带收起箭头隐藏后再点正常展开；450ms 长按仍选词（不误弹键盘），之后点击恢复；Home 返回后点击正常；输入文字期间键盘保持展开 |
+| 浮动 UI 紧凑化 + 行距收紧（pn16，m4 设计） | 按反馈把「代码检查 / 待填入 / 自动填充」三处悬浮 UI 全部缩小并理顺，同时收紧代码行与行下注释间距：① 代码检查 `RwDiagnosticsPanel` 宽 296→244dp（min 220→168）、列表高 148→108dp、标题栏 36→30dp、折叠胶囊 34→28dp、标题/行字号 13/12.5→11.5/11sp、L 徽标 11→10sp、内边距整体缩小；新增 `visible` 参数带 140ms 淡出/180ms 淡入。② 待填入 assist 面板宽 336→264dp、pad 9→6.5dp、预览 30→24dp、开关行 26→22dp、chip 24→20dp、字号全面降 1–1.5sp、折叠高约 80→63.5dp；展开选项区封顶 92dp（约 4 行）并可拖动/Fling 滚动（1.5dp 细滚动条），小屏/键盘时按剩余高度自动收缩，不再无限长遮屏。③ 自动填充/代码补全 popup 5 行×17.5dp（原 6×20，总高 124→91.5dp）、宽屏幕 56% 夹 180–236dp（原 70%/min210）、字号 12/10→11/9.5sp、圆角/内边距/滚动条同步缩小，拖动/Fling/点选保留。④ 「待填入」只要在屏（折叠或展开）就隐藏代码检查悬浮面板（错误红字仍在），两者不再叠在右下；待填入消失后代码检查淡入回来。⑤ 行距：`baseLineHeight` 1.5×字号→max(1.32×字号, fontMetrics 行盒×1.04)，注释字号 0.68→0.65×（8.5–12sp），`annotationHeight` 由 1.5×注释字号→fontMetrics 行盒×1.10 与字号×1.15 取大（上限旧值）；默认 14.5sp 开注释时每行约 36.6→31dp、关注释约 21.8→19.1dp，不裁字不重叠且所有定位逻辑仍用 lineHeight/baseLineHeight |
 | 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
 | 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 文件管理底栏（pn7，m4 设计） | 文件树下方固定操作栏：**后退 / 前进 / 上一级 / 新建文件 / 新建文件夹**。后退/前进基于目录历史栈（任意新导航会截断前进历史），`上一级` 按工作区/存储根/压缩包虚拟路径边界自动禁用；新建文件支持**任意文件名 / 任意扩展名 / 多后缀 / 无后缀**（不自动补 `.txt`），创建后文本类自动进编辑器，媒体/压缩包容器仅刷新列表并提示「已创建」；新建对话框实时显示位置且空名禁用「创建」；底栏按钮弹簧按压、禁用态渐变、窄屏单行省略 |
@@ -323,6 +324,13 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
   1. `CodeEditorView` 抬手判定点击使用固定 `eventTime - downTime < 350ms`，而本机 `long_press_timeout=400ms`：350–400ms 的稍慢点击落在死区（不落光标也不弹键盘）；超过 400ms 则触发长按选词（不弹键盘），在 QQ 输入法场景下被感知为「有概率无法展开键盘」。修复：新增 `longPressFired` 标志，长按 runnable 实际触发时置 true；抬手 `if (!dragging && !longPressFired)` 即按点击处理，移除 350ms 死区。
   2. `handleTap()` 原先 `requestFocus()` 后同步 `showSoftInput(SHOW_IMPLICIT)`，焦点/窗口焦点切换未落地时 QQ 输入法可能忽略；改为 `showKeyboard()` 下一帧尝试 + 最多重试 3 次（焦点/窗口失焦 60ms，showSoftInput 返回 false 70ms），`onWindowFocusChanged(true)` 补发，新触摸/ACTION_CANCEL/失焦/onDetachedFromWindow 取消 pending；`docPosFromScreen` 暂不可用时也聚焦并请求键盘。
 - 真机验证（vivo V2314A / Android 15，pn15 release，默认 IME 临时切到 `com.tencent.qqpinyin/.QQPYInputMethodService`）：150ms 与 360ms 点击均落光标并 `mInputShown=true`；返回隐藏后重开 5 轮无失败；点 QQ 键盘自带收起箭头隐藏（`mInputShown=false`）后再点编辑器恢复展开；450ms 长按仍选词且不弹键盘，之后点击正常展开；Home 回前台后点击正常；`input text abc` 输入期间键盘保持展开。
+
+
+### pn16：紧凑化代码检查/待填入/自动填充 + 收紧代码与注释行距（2026-12-25，m4 设计）
+
+- 用户反馈：「待填入和代码检查那边有点乱了，还有就是代码检查，待填入，自动填充的窗口大小需要更小。太大了。以及代码的行和注释需要上下紧一些。」
+- m4 调整 `RwDiagnosticsPanel.kt` / `CodeEditorView.kt` / `EditorScreen.kt`：代码检查面板缩至 244×108dp 上限、待填入面板宽 ≤264dp 且选项区限高 92dp 可拖动/Fling 滚动、补全 popup 5×17.5dp 宽 56% 夹 180–236dp；待填入与代码检查互斥（待填入在屏即隐藏代码检查，消失恢复）；`baseLineHeight` 1.5→1.32×字号并加 fontMetrics 兜底、注释字号 0.68→0.65、annotationHeight 收紧，默认开注释行距约 36.6→31dp。另清理了 assist 面板内部点击保留的 350ms 时间窗，慢按 chip/待填入同样生效。
+- 真机验证（vivo V2314A / Android 15，pn16 release）：rw_ui_test.ini 打开时代码检查面板紧凑显示 4 条错误、行下注释与代码紧贴不裁字；点 L3 `maxHp: abc` 行待填入折叠卡约 264dp 宽、代码检查自动淡出；展开显示提示+chip 0/1 且紧凑；L10 `stripIndex:` 展开选项区约 4 行高、拖动后显示 projectiles/projectiles2/effects3 等后段项并保留细滚动条，点击 `projectiles2` 成功填入「stripIndex: projectiles2」并提示；移回 `[core]` 行待填入消失、代码检查面板回来。空 comp.ini 输入 `pri` 弹出补全 5 行约 230dp 宽，首行 price 等完整可读，右下代码检查 1 条同时不打架。
 
 ---
 

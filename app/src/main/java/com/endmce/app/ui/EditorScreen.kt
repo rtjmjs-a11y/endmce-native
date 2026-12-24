@@ -168,8 +168,9 @@ fun EditorScreen(state: AppState) {
         editorRef.value?.setDiagnostics(issues)
     }
 
+    // 「待填入」面板只要在屏幕上（折叠或展开都算）就通知这里为 true，代码检查悬浮面板
+    // 随之淡出让位（错误红字仍在代码里），待填入收起 / 消失后自动淡入回来。
     var assistOverlay by remember { mutableStateOf(false) }
-
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null && exportDocId >= 0) state.exportDocToUri(uri, exportDocId)
     }
@@ -719,20 +720,21 @@ fun EditorScreen(state: AppState) {
                     v.setDiagnostics(diagnostics)
                 },
             )
-            if (!assistOverlay) {
-                RwDiagnosticsPanel(
-                    issues = diagnostics,
-                    onIssueClick = { issue ->
-                        try {
-                            val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
-                            editorRef.value?.revealPosition(pos)
-                        } catch (e: Exception) {
-                            // Ignore stale diagnostics against a closing document.
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                )
-            }
+            // 代码检查悬浮面板与「待填入」面板二选一：待填入在屏时本面板淡出（140ms），
+            // 不再和它挤在右下角；组件保持挂载，切换不会闪一下。
+            RwDiagnosticsPanel(
+                issues = diagnostics,
+                visible = !assistOverlay,
+                onIssueClick = { issue ->
+                    try {
+                        val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
+                        editorRef.value?.revealPosition(pos)
+                    } catch (e: Exception) {
+                        // Ignore stale diagnostics against a closing document.
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
 
         // ------------------------------------------------------ status bar

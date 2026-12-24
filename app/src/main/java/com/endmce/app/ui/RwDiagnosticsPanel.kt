@@ -54,11 +54,15 @@ import androidx.compose.ui.unit.sp
 /**
  * RW 单位代码 / ini 校验错误面板 —— 悬浮在编辑区右下角的扁平小卡片（ZCode zai-dark）。
  *
- *  - 仅在 [issues] 非空时出现（出现 / 消失带 180ms 淡入 + 轻微上滑，克制不抢焦点）；
+ *  - 仅在 [issues] 非空且 [visible] 为真时出现（出现 / 消失带 180ms 淡入 + 轻微上滑，克制不抢焦点）；
  *  - 默认展开：标题栏「代码检查」+ 红色错误数徽标 + 收起按钮，下面是错误列表
  *    （最多约 4 行可视、可滚动），点击某条回调 [onIssueClick] 由调用方跳转定位；
  *  - 折叠后只剩一枚小胶囊「代码检查 · N 错误」，不遮挡代码，点一下再展开；
  *  - 展开 / 折叠的宽高变化由 `animateContentSize` 过渡，箭头旋转 200ms。
+ *
+ * 尺寸走「小一档」的紧凑档（宽 ≤244dp / 列表 ≤108dp / 标题 30dp / 胶囊 28dp / 行字号 11sp），
+ * 只占右下角一小块，不与「待填入」面板抢位置。调用方用 [visible] 让位（例如待填入面板
+ * 出现时传 false），面板会带 140ms 淡出 / 180ms 淡入，不会闪一下。
  *
  * 放置方式（调用方）：
  * ```
@@ -75,6 +79,7 @@ fun RwDiagnosticsPanel(
     issues: List<RwIssue>,
     onIssueClick: (RwIssue) -> Unit,
     modifier: Modifier = Modifier,
+    visible: Boolean = true,
 ) {
     // 记住最近一次非空列表：issues 变空时面板在淡出动画里仍然显示原内容，避免闪一下「0」。
     val lastNonEmpty = remember { mutableStateOf(issues) }
@@ -87,7 +92,7 @@ fun RwDiagnosticsPanel(
     var expanded by remember { mutableStateOf(true) }
 
     AnimatedVisibility(
-        visible = issues.isNotEmpty(),
+        visible = visible && issues.isNotEmpty(),
         enter = fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
             slideInVertically(
                 animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -97,7 +102,7 @@ fun RwDiagnosticsPanel(
         modifier = modifier.padding(SoftShadowRoom),
     ) {
         BoxWithConstraints {
-            // 小屏自适应：不超过可用宽度，常规封顶 296dp。
+            // 小屏自适应：不超过可用宽度，常规封顶 244dp。
             val available = if (constraints.hasBoundedWidth) maxWidth else PanelMaxWidth
             val panelWidth = available
                 .coerceAtMost(PanelMaxWidth)
@@ -124,7 +129,7 @@ fun RwDiagnosticsPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = ListMaxHeight),
-                        contentPadding = PaddingValues(vertical = 4.dp),
+                        contentPadding = PaddingValues(vertical = 3.dp),
                     ) {
                         // 不给 key：相同的行 / 消息会重复出现，按顺序逐条显示即可。
                         itemsIndexed(shown) { _, issue ->
@@ -137,7 +142,7 @@ fun RwDiagnosticsPanel(
     }
 }
 
-/** 标题栏（展开时 36dp，折叠时是一枚 34dp 小胶囊）。整条可点，右侧箭头是明确的折叠 / 展开按钮。 */
+/** 标题栏（展开时 30dp，折叠时是一枚 28dp 小胶囊）。整条可点，右侧箭头是明确的折叠 / 展开按钮。 */
 @Composable
 private fun RwDiagnosticsHeader(
     count: Int,
@@ -159,11 +164,11 @@ private fun RwDiagnosticsHeader(
                 indication = ripple(color = Palette.TextHi.copy(alpha = 0.16f)),
                 onClick = onToggle,
             )
-            .padding(start = 10.dp, end = 4.dp),
+            .padding(start = 8.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBadge(IconKind.Info, Palette.Danger, size = 20.dp, iconSize = 13.dp)
-        Spacer(Modifier.width(8.dp))
+        IconBadge(IconKind.Info, Palette.Danger, size = 16.dp, iconSize = 11.dp)
+        Spacer(Modifier.width(6.dp))
         Crossfade(
             targetState = expanded,
             animationSpec = tween(160),
@@ -173,36 +178,36 @@ private fun RwDiagnosticsHeader(
                 Text(
                     text = "代码检查",
                     color = Palette.TextHi,
-                    fontSize = 13.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 if (isExpanded) {
                     RwIssueCountBadge(count)
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "·", color = Palette.TextLow, fontSize = 12.sp, maxLines = 1)
-                        Spacer(Modifier.width(5.dp))
+                        Text(text = "·", color = Palette.TextLow, fontSize = 11.sp, maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = count.toString(),
                             color = Palette.Danger,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                         )
-                        Spacer(Modifier.width(3.dp))
-                        Text(text = "错误", color = Palette.TextMid, fontSize = 12.sp, maxLines = 1)
+                        Spacer(Modifier.width(2.dp))
+                        Text(text = "错误", color = Palette.TextMid, fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
         }
-        if (expanded) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(4.dp))
+        if (expanded) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(3.dp))
         Box(
             modifier = Modifier
-                .size(28.dp)
-                .clip(ShapeMedium)
+                .size(22.dp)
+                .clip(ShapeSmall)
                 .pressable(onClick = onToggle)
                 .semantics {
                     contentDescription = if (expanded) "收起代码检查" else "展开代码检查"
@@ -213,7 +218,7 @@ private fun RwDiagnosticsHeader(
                 kind = IconKind.ChevronRight,
                 tint = Palette.TextMid,
                 modifier = Modifier
-                    .size(14.dp)
+                    .size(11.dp)
                     .graphicsLayer { rotationZ = chevronRotation },
             )
         }
@@ -227,13 +232,13 @@ private fun RwIssueCountBadge(count: Int) {
         modifier = Modifier
             .clip(ShapeSmall)
             .background(Palette.DangerSoft)
-            .padding(horizontal = 6.dp, vertical = 1.dp),
+            .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = count.toString(),
             color = Palette.Danger,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -254,7 +259,7 @@ private fun RwIssueRow(issue: RwIssue, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .padding(horizontal = 4.dp, vertical = 1.dp)
             .clip(ShapeSmall)
             .background(rowBackground)
             .clickable(
@@ -262,43 +267,43 @@ private fun RwIssueRow(issue: RwIssue, onClick: () -> Unit) {
                 indication = ripple(color = Palette.TextHi.copy(alpha = 0.18f)),
                 onClick = onClick,
             )
-            .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .clip(ShapeSmall)
                 .background(Palette.DangerSoft)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 // RwIssue.line 是 0-based，这里与编辑器行号栏一致显示 1-based。
                 text = "L${issue.line.coerceAtLeast(0) + 1}",
                 color = Palette.Danger,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = issue.message.ifBlank { "未知错误" },
             color = Palette.TextHi,
-            fontSize = 12.5.sp,
-            lineHeight = 17.sp,
+            fontSize = 11.sp,
+            lineHeight = 14.5.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(4.dp))
-        FlatIcon(IconKind.ChevronRight, Palette.TextLow, Modifier.size(12.dp))
+        Spacer(Modifier.width(3.dp))
+        FlatIcon(IconKind.ChevronRight, Palette.TextLow, Modifier.size(10.dp))
     }
 }
 
-private val PanelMinWidth: Dp = 220.dp
-private val PanelMaxWidth: Dp = 296.dp
-private val ListMaxHeight: Dp = 148.dp
-private val HeaderHeight: Dp = 36.dp
-private val CapsuleHeight: Dp = 34.dp
+private val PanelMinWidth: Dp = 168.dp
+private val PanelMaxWidth: Dp = 244.dp
+private val ListMaxHeight: Dp = 108.dp
+private val HeaderHeight: Dp = 30.dp
+private val CapsuleHeight: Dp = 28.dp
