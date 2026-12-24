@@ -520,6 +520,8 @@ class AppState(private val context: Context) {
     /** Called from Activity.onResume (e.g. returning from the all-files settings page). */
     fun onAppResume() {
         refreshPermission()
+        // Restore persisted update download state (partial resume / ready install).
+        UpdateHub.restore(context)
     }
 
     fun refreshPermission() {

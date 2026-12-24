@@ -20,6 +20,7 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+/keystore/
 *.pem
 *.p12
 

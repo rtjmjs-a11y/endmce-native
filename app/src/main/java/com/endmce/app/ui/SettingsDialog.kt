@@ -40,6 +40,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
     val actionLabel = when {
         UpdateHub.downloading -> "${UpdateHub.progress.coerceAtLeast(0)}%"
         UpdateHub.readyToInstall -> "立即安装"
+        UpdateHub.pausedPartial -> "继续下载"
         UpdateHub.hasUpdate -> "下载更新"
         UpdateHub.checking -> "检查中…"
         else -> "检查更新"
@@ -92,6 +93,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                         text = when {
                             UpdateHub.downloading -> "正在下载更新"
                             UpdateHub.readyToInstall -> "更新已下载"
+                            UpdateHub.pausedPartial -> "更新下载已中断"
                             UpdateHub.hasUpdate -> "发现新版本 ${UpdateHub.latestTag}"
                             else -> "GitHub Releases 在线更新"
                         },
@@ -106,7 +108,9 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (UpdateHub.downloading && UpdateHub.progress >= 0) {
+                    if ((UpdateHub.downloading || (UpdateHub.pausedPartial && UpdateHub.progress >= 0)) &&
+                        UpdateHub.progress >= 0
+                    ) {
                         Spacer(Modifier.height(5.dp))
                         Box(
                             Modifier
@@ -130,7 +134,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                     onClick = {
                         when {
                             UpdateHub.readyToInstall -> UpdateHub.installNow(ctx)
-                            UpdateHub.hasUpdate -> UpdateHub.downloadAndInstall(ctx)
+                            UpdateHub.hasUpdate || UpdateHub.pausedPartial -> UpdateHub.downloadAndInstall(ctx)
                             !busy -> UpdateHub.check(ctx, silent = false)
                         }
                     },
@@ -172,7 +176,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "更新源：GitHub Releases（只提示与下载，不自动弹窗）",
+                text = "更新源：GitHub Releases（下载状态会保存，退出应用后再回来可继续下载或立即安装；不自动弹窗）",
                 color = Palette.TextLow,
                 fontSize = 10.sp,
             )
