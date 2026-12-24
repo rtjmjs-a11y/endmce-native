@@ -290,6 +290,13 @@ object RwValidator {
         val logicOpen: Boolean,
     )
 
+    private fun isStringLikeType(type: String): Boolean {
+        val t = type.trim().lowercase()
+        if (t.isEmpty()) return false
+        return t.contains("string") || t == "file" || t == "file(s)" || t == "file/enum" ||
+            t == "path" || t == "tags" || t == "eventdata(s)" || t == "list"
+    }
+
     /**
      * Logic operators come straight from the game code table (`rw_codes.tsv`
      * kind `e` entries whose type is `IfEvent` / `connect`: currently
@@ -330,6 +337,7 @@ object RwValidator {
         val out = ArrayList<RwIssue>()
         val brackets = ArrayList<OpenBracket>()
         val ops = logicOperators()
+        val quoteBrokenLines = HashSet<Int>()
         var triple: String? = null
         var tripleLine = 0
         var tripleCol = 0
@@ -397,11 +405,18 @@ object RwValidator {
                     if (sep >= 0) {
                         val key = line.substring(firstNonSpace, sep).trim()
                         val keyLower = key.lowercase()
+                        val logicalKey = keyLower.contains("logic") || keyLower.contains("condition") ||
+                            keyLower in EXTRA_LOGIC_KEYS
                         val item = if (keyLower in EXTRA_LOGIC_KEYS) null else RwCompletion.lookupKey(key)
                         val type = item?.type?.lowercase() ?: ""
-                        if (type.contains("logic") || keyLower.contains("logic") ||
-                            keyLower.contains("condition") || keyLower in EXTRA_LOGIC_KEYS
-                        ) {
+                        // Unit names / descriptions / messages / tags / file paths are free-form
+                        // text, not code: apostrophes, parentheses and triple quotes there must
+                        // never trigger quote/bracket errors.
+                        if (item != null && isStringLikeType(type)) continue
+                        // Unknown keys already have their own error; don't run code-structure
+                        // checks on their values unless they are logic/condition keys.
+                        if (item == null && !logicalKey) continue
+                        if (type.contains("logic") || logicalKey) {
                             logicValueStart = sep + 1
                         }
                     } else if (isLogicLineStart(trimmed)) {
@@ -462,6 +477,7 @@ object RwValidator {
                     }
                     if (!closed) {
                         add(lineNo, i, 1, "引号未闭合：$q")
+                        quoteBrokenLines.add(lineNo)
                         i = line.length
                         break
                     }
@@ -486,6 +502,7 @@ object RwValidator {
                     }
                     if (!closed) {
                         add(lineNo, i, 1, "反引号未闭合")
+                        quoteBrokenLines.add(lineNo)
                         i = line.length
                         break
                     }
@@ -559,9 +576,12 @@ object RwValidator {
 
         if (triple != null) {
             add(tripleLine, tripleCol, 3, "三引号未闭合：$triple")
+            quoteBrokenLines.add(tripleLine)
         }
         for (b in brackets) {
-            add(b.line, b.col, 1, "括号未闭合：${b.ch}")
+            // Don't pile on bracket errors for openers on a line whose quote was
+            // already reported unclosed (the rest of that line was swallowed).
+            if (b.line !in quoteBrokenLines) add(b.line, b.col, 1, "括号未闭合：${b.ch}")
         }
         return out
     }
