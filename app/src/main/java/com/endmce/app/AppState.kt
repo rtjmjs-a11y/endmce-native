@@ -71,6 +71,9 @@ class TabItem(
     var tempPath: String? = null
 }
 
+private const val QUICK_LABEL_TIM = "TIM 下载"
+private const val QUICK_LABEL_QQ = "QQ 下载"
+
 /** Lightweight directory entry that works for both direct File access and the privileged bridge. */
 data class FsEntry(
     val file: File,
@@ -1362,23 +1365,32 @@ class AppState(private val context: Context) {
                         it.kind != TreeNodeKind.Hint && it.path == scrollToPath
                     }
                     if (idx < 0) {
+                        // Storage FUSE may be case-insensitive while tree nodes keep
+                        // the real on-disk casing (e.g. tencent vs Tencent).
+                        idx = nodes.indexOfFirst {
+                            it.kind != TreeNodeKind.Hint && it.path.equals(scrollToPath, ignoreCase = true)
+                        }
+                    }
+                    if (idx < 0) {
                         val prefix = if (scrollToPath.endsWith("/")) scrollToPath else "$scrollToPath/"
+                        val prefixLower = prefix.lowercase(Locale.ROOT)
                         idx = nodes.indexOfFirst {
                             it.kind != TreeNodeKind.Hint &&
-                                (it.path == scrollToPath || it.path.startsWith(prefix))
+                                (it.path.equals(scrollToPath, ignoreCase = true) ||
+                                    it.path.lowercase(Locale.ROOT).startsWith(prefixLower))
                         }
                     }
                     if (idx >= 0) {
                         val targetIdx = idx
                         // LazyColumn may not have applied the new node list yet (slow
-                        // devices / first frame), so retry until the row is visible.
+                        // devices / heavy list), so retry until the row is visible.
                         scope.launch {
-                            repeat(10) {
-                                delay(35)
+                            repeat(30) {
+                                delay(40)
                                 try {
                                     if (browserListState.layoutInfo.totalItemsCount > targetIdx) {
                                         browserListState.scrollToItem(targetIdx)
-                                        delay(30)
+                                        delay(25)
                                         if (browserListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }) {
                                             return@launch
                                         }
@@ -2227,13 +2239,13 @@ class AppState(private val context: Context) {
 
     private fun quickDirectPaths(label: String, primary: File): List<File> {
         val tencent = File(primary, "Tencent")
-        return if (label == "TIM 下载") {
+        return if (label == QUICK_LABEL_TIM) {
             listOf(
                 File(tencent, "TIMfile_recv"),
                 File(tencent, "TIM/TIMfile_recv"),
+                File(tencent, "Tim/TIMfile_recv"),
                 File(primary, "Android/media/com.tencent.tim/Tencent/TIMfile_recv"),
                 File(primary, "Android/media/com.tencent.tim/files/TIMfile_recv"),
-                File(tencent, "TIM"),
                 File(primary, "Download/TIM"),
             )
         } else {
@@ -2242,14 +2254,13 @@ class AppState(private val context: Context) {
                 File(tencent, "MobileQQ/QQfile_recv"),
                 File(primary, "Android/media/com.tencent.mobileqq/Tencent/QQfile_recv"),
                 File(primary, "Android/media/com.tencent.mobileqq/files/QQfile_recv"),
-                File(tencent, "MobileQQ"),
                 File(primary, "Download/QQ"),
             )
         }
     }
 
     /** Android 11+ (and 16/17) store QQ/TIM downloads under Android/data (Root/Shizuku required). */
-    private fun quickPrivilegedPaths(label: String, primary: File): List<File> = if (label == "TIM 下载") {
+    private fun quickPrivilegedPaths(label: String, primary: File): List<File> = if (label == QUICK_LABEL_TIM) {
         listOf(
             File(primary, "Android/data/com.tencent.tim/Tencent/TIMfile_recv"),
             File(primary, "Android/data/com.tencent.tim/files/TIMfile_recv"),
@@ -2265,30 +2276,97 @@ class AppState(private val context: Context) {
         )
     }
 
+    /**
+     * Resolve a path to the actual on-disk component casing. Some devices'
+     * storage FUSE is case-insensitive, so `File(".../Tencent/...")` can open
+     * while the tree's real path is `.../tencent/...`; jumping would then fail
+     * to find/expand/highlight the tree row. Walks from a known anchor and
+     * matches each segment case-insensitively. Runs on Dispatchers.IO only.
+     */
+    private fun listDirEntriesForCase(parent: String): List<Pair<String, Boolean>>? {
+        val direct = try {
+            File(parent).listFiles()?.map { it.name to it.isDirectory }
+        } catch (_: Throwable) {
+            null
+        }
+        if (!direct.isNullOrEmpty()) return direct
+        if (PrivilegedFs.isRestricted(parent) || parent.endsWith("/Android") || parent.endsWith("/Android/data")) {
+            if (PrivilegedFs.mode() != null) {
+                val remote = try {
+                    PrivilegedFs.list(parent)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (remote != null) return remote.map { it.name to it.isDir }
+            }
+        }
+        return direct
+    }
+
+    private fun resolvePathCaseInsensitive(
+        path: String,
+        cache: MutableMap<String, List<Pair<String, Boolean>>?>? = null,
+    ): String? {
+        if (ArchiveFs.isVirtual(path)) return null
+        val primary = Environment.getExternalStorageDirectory()?.absolutePath?.trimEnd('/')
+        val anchor = listOfNotNull(primary, workspaceDir.absolutePath)
+            .filter { path == it || path.startsWith("$it/") }
+            .maxByOrNull { it.length } ?: return null
+        if (path == anchor) return anchor
+        var cur = anchor
+        val rest = path.substring(anchor.length).trimStart('/')
+        for (seg in rest.split('/')) {
+            if (seg.isEmpty()) continue
+            val listing = if (cache != null) {
+                if (cache.containsKey(cur)) {
+                    cache[cur]
+                } else {
+                    val loaded = listDirEntriesForCase(cur)
+                    cache[cur] = loaded
+                    loaded
+                }
+            } else {
+                listDirEntriesForCase(cur)
+            }
+            val match = listing?.firstOrNull { it.first == seg }
+                ?: listing?.firstOrNull { it.first.equals(seg, ignoreCase = true) }
+                ?: return null
+            cur = "$cur/${match.first}"
+        }
+        return cur
+    }
+
     private fun computeQuickFolders(): List<QuickFolder> {
         val out = ArrayList<QuickFolder>()
         rwModsDir()?.let { out.add(QuickFolder("RW mods", it.absolutePath)) }
         val primary = Environment.getExternalStorageDirectory() ?: return out
         // Safe here: this function always runs on Dispatchers.IO.
         val mode = PrivilegedFs.mode()
+        val caseCache = HashMap<String, List<Pair<String, Boolean>>?>()
 
-        fun directDir(candidates: List<File>): File? = candidates.firstOrNull {
-            try {
-                it.exists() && it.isDirectory
-            } catch (_: Throwable) {
-                false
+        fun directDir(candidates: List<File>): File? {
+            for (c in candidates) {
+                val actual = resolvePathCaseInsensitive(c.absolutePath, caseCache) ?: continue
+                val ok = try {
+                    File(actual).isDirectory
+                } catch (_: Throwable) {
+                    false
+                }
+                if (ok) return File(actual)
             }
+            return null
         }
 
         fun privilegedDir(candidates: List<File>): File? {
             if (mode == null) return null
-            return candidates.firstOrNull {
+            for (c in candidates) {
+                val actual = resolvePathCaseInsensitive(c.absolutePath, caseCache) ?: c.absolutePath
                 try {
-                    PrivilegedFs.stat(it.absolutePath)?.isDir == true
+                    if (PrivilegedFs.stat(actual)?.isDir == true) return File(actual)
                 } catch (_: Throwable) {
-                    false
                 }
             }
+            return null
         }
 
         fun resolve(label: String): QuickFolder {
@@ -2301,8 +2379,8 @@ class AppState(private val context: Context) {
             return QuickFolder(label, priv.first().absolutePath, true)
         }
 
-        out.add(resolve("TIM 下载"))
-        out.add(resolve("QQ 目录"))
+        out.add(resolve(QUICK_LABEL_TIM))
+        out.add(resolve(QUICK_LABEL_QQ))
         return out
     }
 
@@ -2372,34 +2450,40 @@ class AppState(private val context: Context) {
 
     private fun resolveQuickFolderPath(q: QuickFolder): String? {
         val primary = Environment.getExternalStorageDirectory()
-        // Direct access first (public Tencent/, Download/QQ, Android/media, workspace).
-        val direct = try {
-            File(q.path).exists() && File(q.path).isDirectory
-        } catch (_: Throwable) {
-            false
+        val caseCache = HashMap<String, List<Pair<String, Boolean>>?>()
+        // Direct access first (public tencent/, Download/QQ, Android/media, workspace),
+        // normalizing to the real component casing so tree expand/scroll/highlight match.
+        val directActual = resolvePathCaseInsensitive(q.path, caseCache)
+        if (directActual != null) {
+            val ok = try {
+                File(directActual).isDirectory
+            } catch (_: Throwable) {
+                false
+            }
+            if (ok) return directActual
         }
-        if (direct) return q.path
         if (q.needsPrivilege || PrivilegedFs.isRestricted(q.path)) {
             if (PrivilegedFs.mode() == null) return null
             val p = primary
             val candidates = ArrayList<String>()
             candidates.add(q.path)
-            if (p != null && (q.label == "TIM 下载" || q.label == "QQ 目录")) {
+            if (p != null && (q.label == QUICK_LABEL_TIM || q.label == QUICK_LABEL_QQ)) {
                 for (f in quickPrivilegedPaths(q.label, p)) {
                     if (f.absolutePath !in candidates) candidates.add(f.absolutePath)
                 }
             }
             for (path in candidates) {
+                val actual = resolvePathCaseInsensitive(path, caseCache) ?: path
                 try {
-                    if (PrivilegedFs.stat(path)?.isDir == true) return path
+                    if (PrivilegedFs.stat(actual)?.isDir == true) return actual
                 } catch (_: Throwable) {
                 }
             }
             // The directory may have moved: list the package data dir and look
             // one level deeper for Tencent/<Download dir>.
             if (p != null) {
-                val pkg = if (q.label == "TIM 下载") "com.tencent.tim" else "com.tencent.mobileqq"
-                val wanted = if (q.label == "TIM 下载") setOf("timfile_recv", "tim") else setOf("qqfile_recv", "qq")
+                val pkg = if (q.label == QUICK_LABEL_TIM) "com.tencent.tim" else "com.tencent.mobileqq"
+                val wanted = if (q.label == QUICK_LABEL_TIM) setOf("timfile_recv", "tim") else setOf("qqfile_recv", "qq")
                 val roots = listOf(
                     "Android/data/$pkg",
                     "Android/data/$pkg/files",
