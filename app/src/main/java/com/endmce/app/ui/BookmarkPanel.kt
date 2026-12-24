@@ -179,7 +179,7 @@ private fun BookmarkRow(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text("删除", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("删除", color = Palette.Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Row(
             modifier = Modifier

@@ -142,7 +142,7 @@ fun FileBrowserScreen(state: AppState) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(Palette.Ink)) {
+    Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
         PathHeader(state)
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
         if (!state.allFilesGranted) {
@@ -556,7 +556,7 @@ private fun PermissionBanner(onGrant: () -> Unit) {
         ) {
             Text(
                 text = "去授权",
-                color = Color.White,
+                color = Palette.Ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -574,7 +574,6 @@ private fun BrowserToolbar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Palette.Ink)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -611,7 +610,6 @@ private fun QuickFolderBar(state: AppState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Palette.Ink)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -681,7 +679,7 @@ private fun TreeRow(
         modifier = modifier
             .fillMaxWidth()
             .height(rowHeight)
-            .background(if (node.kind == TreeNodeKind.Root) Palette.Panel else Palette.Ink)
+            .background(if (node.kind == TreeNodeKind.Root) Palette.Panel else Color.Transparent)
             .drawBehind {
                 val indentPx = indent.toPx()
                 val startPx = railStart.toPx()

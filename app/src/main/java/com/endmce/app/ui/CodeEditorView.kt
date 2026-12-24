@@ -150,11 +150,11 @@ class CodeEditorView(context: Context) : View(context) {
     }
     private val gutterBgPaint = Paint().apply { color = Palette.Panel.toArgb() }
     private val dividerPaint = Paint().apply { color = Palette.Line.toArgb() }
-    private val currentLinePaint = Paint().apply { color = 0x0DFFFFFF }
+    private val currentLinePaint = Paint().apply { color = Palette.Hover.toArgb() }
     private val cursorPaint = Paint().apply { color = Palette.Accent.toArgb() }
     // ZCode find tokens: --color-find-highlight (#542500) / --color-find-highlight-active (#ff8a30)
-    private val matchPaint = Paint().apply { color = 0xB3542500.toInt() }
-    private val currentMatchPaint = Paint().apply { color = 0x99FF8A30.toInt() }
+    private val matchPaint = Paint().apply { color = 0xB35A4012.toInt() }
+    private val currentMatchPaint = Paint().apply { color = 0x99E0A050.toInt() }
     private val composingBgPaint = Paint().apply { color = Palette.PanelActive.toArgb() }
     // Inline annotation under each code line (code-table translation / logic gloss).
     private var annotationsEnabled = false
@@ -185,11 +185,11 @@ class CodeEditorView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
     }
-    private val selectionPaint = Paint().apply { color = 0x5C4099FF }
+    private val selectionPaint = Paint().apply { color = Palette.Accent.copy(alpha = 0.36f).toArgb() }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Accent.toArgb() }
     private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 }
     private val handleShadowSoftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33000000 }
-    private val handleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt() }
+    private val handleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TextHi.toArgb() }
     private val handleSlitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Palette.Ink.toArgb()
         strokeWidth = 1.35f * density
@@ -201,7 +201,7 @@ class CodeEditorView(context: Context) : View(context) {
         strokeWidth = 1.15f * density
     }
     private val handleRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xE6FFFFFF.toInt()
+        color = Palette.Accent.toArgb()
         style = Paint.Style.STROKE
         strokeWidth = 1.35f * density
     }
@@ -237,7 +237,7 @@ class CodeEditorView(context: Context) : View(context) {
     }
     private val popupSelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
     private val popupSelBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Accent.toArgb() }
-    private val popupScrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x80ADADAD.toInt() }
+    private val popupScrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TextMid.copy(alpha = 0.5f).toArgb() }
     private val popupMonoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
         textSize = 12f * resources.displayMetrics.scaledDensity
@@ -282,8 +282,8 @@ class CodeEditorView(context: Context) : View(context) {
         strokeWidth = 1f * resources.displayMetrics.density
     }
     private val assistPreviewBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Ink.toArgb() }
-    private val assistSelBgPaint = Paint().apply { color = 0x334099FF }
-    private val assistValueBgPaint = Paint().apply { color = 0x224099FF }
+    private val assistSelBgPaint = Paint().apply { color = Palette.Accent.copy(alpha = 0.20f).toArgb() }
+    private val assistValueBgPaint = Paint().apply { color = Palette.Accent.copy(alpha = 0.13f).toArgb() }
     private val assistShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
     private val assistMonoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
@@ -416,7 +416,8 @@ class CodeEditorView(context: Context) : View(context) {
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        setBackgroundColor(Palette.Ink.toArgb())
+        // Transparent: the animated star field shows through the code area.
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
         applyFontMetrics(fontSp)
     }
 
@@ -747,7 +748,7 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun drawEditor(canvas: Canvas) {
-        canvas.drawColor(Palette.Ink.toArgb())
+        canvas.drawColor(Palette.BackdropSoft.toArgb())
         if (docId < 0) return
         updateGutter()
         val w = width.toFloat()

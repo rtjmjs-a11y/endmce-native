@@ -6,19 +6,19 @@ import java.util.Locale
 data class FileTypeInfo(val label: String, val color: Color, val icon: IconKind)
 
 // File-type accents drawn from ZCode's terminal / trajectory palette.
-private val Blue = Color(0xFF4099FF)
-private val LightBlue = Color(0xFF80BEFF)
-private val Green = Color(0xFF46BF72)
-private val LightGreen = Color(0xFF87D9A4)
-private val Orange = Color(0xFFFF8A30)
-private val Yellow = Color(0xFFFFB26B)
-private val Gold = Color(0xFFFFD166)
-private val SoftRed = Color(0xFFFF7B7B)
-private val Pink = Color(0xFFF78FB3)
-private val Violet = Color(0xFFA888F2)
-private val Cyan = Color(0xFF42C8C8)
-private val Grey = Color(0xFFADADAD)
-private val DimGrey = Color(0xFF8A8A8A)
+private val Blue = Color(0xFFD9B56A)
+private val LightBlue = Color(0xFFE7CF9B)
+private val Green = Color(0xFFB9A85E)
+private val LightGreen = Color(0xFFCFC08A)
+private val Orange = Color(0xFFE0A050)
+private val Yellow = Color(0xFFE8C97A)
+private val Gold = Color(0xFFF0D999)
+private val SoftRed = Color(0xFFD97A66)
+private val Pink = Color(0xFFD8A48C)
+private val Violet = Color(0xFFC4A77A)
+private val Cyan = Color(0xFF9DAE8C)
+private val Grey = Color(0xFFB8A47C)
+private val DimGrey = Color(0xFF8A7752)
 
 /** Flat icon + colour for any file name (used by file tree, bookmarks, media header). */
 fun fileTypeInfo(name: String): FileTypeInfo {

@@ -39,7 +39,10 @@ fun EndmceRoot(state: AppState) {
     BackHandler(enabled = state.screen == "editor" || state.screen == "media") {
         state.screen = "browser"
     }
-    Box(Modifier.fillMaxSize().background(Palette.Ink)) {
+    Box(Modifier.fillMaxSize()) {
+        // Animated astrolabe star field — the lowest layer of the whole app;
+        // every screen paints translucent scrims on top of it.
+        AstrolabeBackground(Modifier.fillMaxSize())
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             AnimatedContent(
                 targetState = state.screen,

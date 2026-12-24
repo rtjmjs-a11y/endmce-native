@@ -35,53 +35,58 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * ZCode style ("zai-dark" token set):
- * neutral zinc surfaces (#161616 background / #202020 panel / #2b2b2b card-input),
- * white-alpha hairlines and hovers, a single blue accent (#4099ff) plus the
- * terminal semantic colours (green / orange / red / violet / cyan), rounded
- * 6–12dp corners and system sans + monospace typography.
+ * "Astrolabe gold" token set (black + antique gold, monochrome and flat):
+ * near-black warm surfaces, gold hairlines, cream/gold text and a single gold
+ * accent, plus the warm semantic colours. Surfaces other than [Ink] carry a
+ * little alpha so the animated star field in `AstrolabeTheme.kt` can breathe
+ * through panels, bars and dialogs without hurting text contrast.
  */
 object Palette {
-    val Ink = Color(0xFF161616)          // --color-background
-    val Panel = Color(0xFF202020)        // --color-header / --color-panel
-    val PanelHi = Color(0xFF2B2B2B)      // --color-card / --color-popover / --color-input
-    val PanelActive = Color(0xFF363636)  // popover hover
-    val Line = Color(0x1AFFFFFF)         // --color-border (white 10%)
-    val LineStrong = Color(0x26FFFFFF)   // --color-border-hover (white 15%)
-    val Hover = Color(0x0DFFFFFF)        // --color-hover (white 5%)
-    val Selected = Color(0x1AFFFFFF)     // --color-selected (white 10%)
+    val Ink = Color(0xFF070605)          // page background / dark-on-gold text
+    val Panel = Color(0xD90E0C0A)        // warm black panel, 85%
+    val PanelHi = Color(0xE61A1611)      // card / input, 90%
+    val PanelActive = Color(0xFF261F15)  // pressed / hover surface
+    val Line = Color(0x24E7CF9B)         // gold hairline 14%
+    val LineStrong = Color(0x38E7CF9B)   // gold hairline 22%
+    val Hover = Color(0x14E7CF9B)        // gold 8%
+    val Selected = Color(0x1FE7CF9B)     // gold 12%
 
-    val TextHi = Color(0xFFE5E5E5)       // --color-foreground
-    val TextMid = Color(0xFFADADAD)      // muted text
-    val TextLow = Color(0xFF747474)      // subtlest text
+    val TextHi = Color(0xFFF2E4C4)       // cream
+    val TextMid = Color(0xFFC7B183)      // muted gold
+    val TextLow = Color(0xFF8A7752)      // dim bronze
 
-    val Accent = Color(0xFF4099FF)       // ZCode blue (focus / links / active)
-    val AccentSoft = Color(0x294099FF)   // 16% blue tint
-    val Danger = Color(0xFFFF5C5C)
-    val DangerSoft = Color(0x29FF5C5C)
-    val Success = Color(0xFF46BF72)
+    val Accent = Color(0xFFD9B56A)       // main gold
+    val AccentSoft = Color(0x2ED9B56A)   // gold 18%
+    val Danger = Color(0xFFD97A66)       // soft coral
+    val DangerSoft = Color(0x29D97A66)
+    val Success = Color(0xFFB9A85E)      // olive gold
     val Mint = Success                   // legacy alias used by saved-state dots
-    val Warning = Color(0xFFFF8A30)
-    val Purple = Color(0xFFA888F2)
-    val Cyan = Color(0xFF42C8C8)
+    val Warning = Color(0xFFE0A050)      // amber
+    val Purple = Color(0xFFC4A77A)       // sand
+    val Cyan = Color(0xFF9DAE8C)         // sage
+
+    /** Translucent scrim for full-screen roots laid over the animated star field. */
+    val Backdrop = Color(0x8C070605)     // 55%
+    /** Denser scrim for the code area — the star field only hints through. */
+    val BackdropSoft = Color(0xCC070605) // 80%
 
     // Syntax colours (token kinds 1..13, see endmce-core TokenKind).
-    // Mapped from ZCode's terminal / trajectory palette.
+    // Monochrome gold / cream layers, like an engraved astrolabe manuscript.
     val TokenColors: IntArray = intArrayOf(
-        0xFFE5E5E5.toInt(), // 0 plain
-        0xFFA888F2.toInt(), // 1 keyword   (bright magenta)
-        0xFF80BEFF.toInt(), // 2 type      (bright blue)
-        0xFFFFB26B.toInt(), // 3 function  (bright yellow)
-        0xFF87D9A4.toInt(), // 4 string    (bright green)
-        0xFFFF8A30.toInt(), // 5 number    (orange)
-        0xFF6E6E6E.toInt(), // 6 comment   (grey)
-        0xFF8EE5E5.toInt(), // 7 operator  (bright cyan)
-        0xFFC4C4C4.toInt(), // 8 punctuation
-        0xFFF99F9F.toInt(), // 9 constant  (soft red)
-        0xFFF78FB3.toInt(), // 10 attribute (pink)
-        0xFFFF7B7B.toInt(), // 11 tag      (red)
-        0xFF80BEFF.toInt(), // 12 heading  (blue)
-        0xFF8EE5E5.toInt(), // 13 property (cyan)
+        0xFFF2E4C4.toInt(), // 0 plain      cream
+        0xFFE3C27C.toInt(), // 1 keyword    bright gold
+        0xFFD9B56A.toInt(), // 2 type       gold
+        0xFFC9A45C.toInt(), // 3 function   deep gold
+        0xFFF4E6C0.toInt(), // 4 string     pale gold
+        0xFFE0A050.toInt(), // 5 number     amber
+        0xFF6E5F45.toInt(), // 6 comment    dim bronze
+        0xFFD9B56A.toInt(), // 7 operator   gold
+        0xFFB8A47C.toInt(), // 8 punctuation warm grey-gold
+        0xFFE8B98A.toInt(), // 9 constant   copper
+        0xFFD8B8A0.toInt(), // 10 attribute rose sand
+        0xFFE07A60.toInt(), // 11 tag       coral
+        0xFFE7CF9B.toInt(), // 12 heading   light gold
+        0xFFC4B48A.toInt(), // 13 property  sand
     )
 }
 
@@ -91,7 +96,7 @@ val ShapeMedium = RoundedCornerShape(8.dp)
 val ShapeLarge = RoundedCornerShape(12.dp)
 
 /**
- * Clickable with a subtle white ripple so every press gives immediate visual
+ * Clickable with a subtle gold ripple so every press gives immediate visual
  * feedback (pair it with clip(Shape...) to keep the ripple inside rounded corners).
  */
 fun Modifier.pressable(

@@ -401,7 +401,7 @@ fun EditorScreen(state: AppState) {
     )
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(Palette.Ink)) {
+    Column(Modifier.fillMaxSize()) {
         // ------------------------------------------------------- top bar
         Row(
             modifier = Modifier.fillMaxWidth().height(50.dp).background(Palette.Panel).padding(horizontal = 4.dp),
@@ -470,7 +470,7 @@ fun EditorScreen(state: AppState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(40.dp)
-                .background(Palette.Ink)
+                .background(Palette.Backdrop)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -738,7 +738,7 @@ fun EditorScreen(state: AppState) {
         // ------------------------------------------------------ status bar
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
         Row(
-            modifier = Modifier.fillMaxWidth().height(26.dp).background(Palette.Ink).padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().height(26.dp).background(Palette.Backdrop).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val m = meta

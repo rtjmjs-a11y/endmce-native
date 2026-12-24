@@ -262,7 +262,7 @@ fun MediaThumbIcon(
                     .background(Color(0xB0000000)),
                 contentAlignment = Alignment.Center,
             ) {
-                FlatIcon(IconKind.Play, Color.White, Modifier.size(7.dp))
+                FlatIcon(IconKind.Play, Palette.TextHi, Modifier.size(7.dp))
             }
         }
     }

@@ -134,7 +134,7 @@ fun FlatTextButton(
             text = text,
             color = when {
                 !enabled -> Palette.TextLow
-                filled -> Color.White
+                filled -> Palette.Ink
                 else -> color
             },
             fontSize = 13.sp,

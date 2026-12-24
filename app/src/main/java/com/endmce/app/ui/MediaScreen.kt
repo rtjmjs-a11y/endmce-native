@@ -218,7 +218,7 @@ fun MediaScreen(state: AppState) {
         else -> null
     }
 
-    Column(Modifier.fillMaxSize().background(Palette.Ink)) {
+    Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
         MediaTopBar(
             name = displayName,
             subtitle = "$kindLabel · $sizeText${if (dir.isEmpty()) "" else " · $dir"}",
@@ -1300,7 +1300,7 @@ private fun VideoStage(path: String, onInfo: (Int, Int, Long) -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Palette.Ink)) {
+    Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
         Box(
             modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black),
             contentAlignment = Alignment.Center,

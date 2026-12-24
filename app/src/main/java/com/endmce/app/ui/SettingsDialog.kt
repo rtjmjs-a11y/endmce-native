@@ -236,7 +236,7 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                         .padding(3.dp),
                     contentAlignment = if (UpdateHub.autoCheck) Alignment.CenterEnd else Alignment.CenterStart,
                 ) {
-                    Box(Modifier.width(16.dp).height(16.dp).clip(CircleShape).background(Color.White))
+                    Box(Modifier.width(16.dp).height(16.dp).clip(CircleShape).background(Palette.TextHi))
                 }
             }
             Spacer(Modifier.height(4.dp))
