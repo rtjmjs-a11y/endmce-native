@@ -42,7 +42,11 @@ fun EndmceRoot(state: AppState) {
     Box(Modifier.fillMaxSize()) {
         // Animated astrolabe star field — the lowest layer of the whole app;
         // every screen paints translucent scrims on top of it.
-        AstrolabeBackground(Modifier.fillMaxSize())
+        // The file manager draws its own centred plate (FileManagerBackground.kt),
+        // so the shared one is skipped there to avoid two backgrounds at once.
+        if (state.screen != "browser") {
+            AstrolabeBackground(Modifier.fillMaxSize())
+        }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             AnimatedContent(
                 targetState = state.screen,

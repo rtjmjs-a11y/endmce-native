@@ -141,7 +141,10 @@ fun FileBrowserScreen(state: AppState) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
+    // 文件管理器专属星盘背景：圆心精确落在本 Box 的正中（w/2, h/2）。
+    FileManagerAstrolabeBackground(Modifier.fillMaxSize())
+    // 只留一层很轻的暗化遮罩（20%），让背景看得见又不压过文件名与 meta。
+    Column(Modifier.fillMaxSize().background(Color(0x33070605))) {
         PathHeader(
             state = state,
             onOpenDrawer = { drawerOpen = true },
