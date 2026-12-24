@@ -36,7 +36,7 @@ data class RwFieldInfo(
  * property key (before `:`) in the game code table and derives what values are
  * allowed for that field: boolean choices, enum options parsed from the table
  * description, time formats (0 / 0s / 1.5s), semantic ranges such as techLevel
- * 0–3, colour templates, etc. The UI in `CodeEditorView` renders these and
+ * 1–3, colour templates, etc. The UI in `CodeEditorView` renders these and
  * replaces the value part of the line when an option is tapped.
  */
 object RwFieldFill {
@@ -289,8 +289,8 @@ object RwFieldFill {
         if (key.equals("techLevel", ignoreCase = true)) {
             return Triple(
                 "整数（科技等级）",
-                "科技等级 0–3（1 级绿色，2/3 级黄色）",
-                listOf("0", "1", "2", "3").map { RwFillOption(it) },
+                "科技等级 1–3（1 级绿色，2/3 级黄色）",
+                listOf("1", "2", "3").map { RwFillOption(it) },
             )
         }
         if (key.equals("strictLevel", ignoreCase = true)) {

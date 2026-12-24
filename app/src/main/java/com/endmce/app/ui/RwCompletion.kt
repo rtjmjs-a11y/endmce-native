@@ -27,6 +27,8 @@ data class RwItem(
     val trans: String,
     val type: String,
     val desc: String,
+    /** Optional `|`-separated section templates this key is valid in; empty = any section. */
+    val scope: String = "",
 )
 
 object RwCompletion {
@@ -36,7 +38,8 @@ object RwCompletion {
     private val sections = ArrayList<RwItem>(32)
     private val codeItems = ArrayList<RwItem>(1200)
 
-    private val keyExact = HashMap<String, RwItem>()
+    private val keyExact = HashMap<String, ArrayList<RwItem>>()
+    private val allKeys = ArrayList<RwItem>()
     private val exprExact = HashMap<String, RwItem>()
     private val exprBase = HashMap<String, RwItem>()
     private val sectionExact = HashMap<String, RwItem>()
@@ -50,48 +53,65 @@ object RwCompletion {
 
     fun ensureLoaded(context: Context) {
         if (loaded) return
+        var tsv: String? = null
+        try {
+            tsv = context.assets.open("rw_codes.tsv").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (e: Exception) {
+            // Missing asset simply disables completion.
+        }
+        if (tsv != null) loadTableFromTsv(tsv)
+    }
+
+    /**
+     * Parse the TSV code table without an Android Context. Used by [ensureLoaded]
+     * and by the JVM validator regression harness (`tools/rw_selftest`).
+     */
+    internal fun loadTableFromTsv(tsv: String) {
         synchronized(lock) {
             if (loaded) return
-            try {
-                context.assets.open("rw_codes.tsv").bufferedReader(Charsets.UTF_8).use { br: BufferedReader ->
-                    var line = br.readLine()
-                    while (line != null) {
-                        if (line.isNotEmpty()) {
-                            val c = line.split('\t')
-                            if (c.size >= 7) {
-                                val item = RwItem(
-                                    kind = c[0],
-                                    code = c[1],
-                                    insert = c[2],
-                                    cursor = c[3].toIntOrNull() ?: c[2].length,
-                                    trans = c[4],
-                                    type = c[5],
-                                    desc = c[6],
-                                )
-                                all.add(item)
-                                when (item.kind) {
-                                    "s" -> {
-                                        sections.add(item)
-                                        sectionExact[item.code.removePrefix("[").removeSuffix("]").lowercase()] = item
-                                    }
-                                    else -> {
-                                        codeItems.add(item)
-                                        if (item.kind == "k") {
-                                            keyExact[item.code.lowercase()] = item
-                                        } else if (item.kind == "e") {
-                                            val lc = item.code.lowercase()
-                                            exprExact[lc] = item
-                                            exprBase[lc.removeSuffix("()")] = item
-                                        }
-                                    }
-                                }
-                            }
+            val displaySeen = HashSet<String>()
+            for (line in tsv.lineSequence()) {
+                if (line.isEmpty()) continue
+                val c = line.split('\t')
+                if (c.size < 7) continue
+                val item = RwItem(
+                    kind = c[0],
+                    code = c[1],
+                    insert = c[2],
+                    cursor = c[3].toIntOrNull() ?: c[2].length,
+                    trans = c[4],
+                    type = c[5],
+                    desc = c[6],
+                    scope = c.getOrElse(7) { "" }.trim(),
+                )
+                val displayKey = item.kind + "\u0000" + item.code.lowercase()
+                val firstDisplay = displaySeen.add(displayKey)
+                if (firstDisplay) all.add(item)
+                when (item.kind) {
+                    "s" -> {
+                        val inner = item.code.removePrefix("[").removeSuffix("]").lowercase()
+                        if (!sectionExact.containsKey(inner)) {
+                            sections.add(item)
+                            sectionExact[inner] = item
                         }
-                        line = br.readLine()
+                    }
+                    "k" -> {
+                        allKeys.add(item)
+                        keyExact.getOrPut(item.code.lowercase()) { ArrayList() }.add(item)
+                        if (firstDisplay) codeItems.add(item)
+                    }
+                    "e" -> {
+                        if (firstDisplay) {
+                            codeItems.add(item)
+                            val lc = item.code.lowercase()
+                            exprExact[lc] = item
+                            exprBase[lc.removeSuffix("()")] = item
+                        }
+                    }
+                    else -> {
+                        if (firstDisplay) codeItems.add(item)
                     }
                 }
-            } catch (e: Exception) {
-                // Missing asset simply disables completion.
             }
             loaded = true
         }
@@ -213,16 +233,43 @@ object RwCompletion {
 
     // ----------------------------------------------------------------- lookups
 
-    /** Look up a property key by exact name or by table placeholder pattern. */
-    fun lookupKey(key: String): RwItem? {
+    /**
+     * Look up a property key by exact name or by table placeholder pattern.
+     * When [section] is supplied (bracket-less section name such as `effect_x`
+     * or `action_build`), entries declared for that section win over entries
+     * from other sections. Keys without a section match are used as fallback.
+     */
+    fun lookupKey(key: String, section: String? = null): RwItem? {
         ensureLoadedSafe()
         val k = key.lowercase()
-        keyExact[k]?.let { return it }
+        val exact = keyExact[k]
+        if (!exact.isNullOrEmpty()) {
+            if (!section.isNullOrBlank()) {
+                val sec = section.lowercase()
+                exact.firstOrNull { it.scope.isNotBlank() && scopeMatches(it.scope, sec) }?.let { return it }
+            }
+            exact.firstOrNull { it.scope.isBlank() }?.let { return it }
+            return exact[0]
+        }
         ensureTemplates()
+        if (!section.isNullOrBlank()) {
+            val sec = section.lowercase()
+            for ((re, item) in templateKeys) {
+                if (item.scope.isNotBlank() && scopeMatches(item.scope, sec) && re.matches(k)) return item
+            }
+        }
         for ((re, item) in templateKeys) {
             if (re.matches(k)) return item
         }
         return null
+    }
+
+    private fun scopeMatches(scope: String, sectionLower: String): Boolean {
+        for (part in scope.split('|')) {
+            val p = part.trim().lowercase()
+            if (p.isNotEmpty() && templateRegex(p).matches(sectionLower)) return true
+        }
+        return false
     }
 
     /** Look up a section by its bracket-less name (`core`, `turret_1`, …). */
@@ -270,21 +317,25 @@ object RwCompletion {
                 }
             }
             if (c == '#') {
-                sb.append("\\d+")
+                // `effect#_[time]（#处可以为空）` in the code table: the index is optional.
+                val optional = template.regionMatches(0, "effect#_", 0, 8, ignoreCase = true)
+                sb.append(if (optional) "\\d*" else "\\d+")
                 i++
                 continue
             }
-            if (template.startsWith("NAME", i)) {
+            if (template.regionMatches(i, "NAME", 0, 4, ignoreCase = true)) {
                 sb.append(".*")
                 i += 4
                 continue
             }
-            if (template.startsWith("TYPE", i)) {
+            if (template.regionMatches(i, "TYPE", 0, 4, ignoreCase = true)) {
                 sb.append(".*")
                 i += 4
                 continue
             }
-            if (template.startsWith("name", i) && (i == 0 || template[i - 1] == '_')) {
+            if (template.regionMatches(i, "name", 0, 4, ignoreCase = true) &&
+                (i == 0 || template[i - 1] == '_')
+            ) {
                 sb.append(".*")
                 i += 4
                 continue
@@ -300,8 +351,8 @@ object RwCompletion {
         if (templatesReady) return
         synchronized(lock) {
             if (templatesReady) return
-            for (item in codeItems) {
-                if (item.kind == "k" && hasPlaceholder(item.code)) {
+            for (item in allKeys) {
+                if (hasPlaceholder(item.code)) {
                     templateKeys.add(templateRegex(item.code) to item)
                 }
             }

@@ -15,34 +15,77 @@ data class RwIssue(
 /**
  * Semantic checker for Rusted Warfare unit/mod `.ini` code.
  *
- * Checks (after every edit):
- *  - section headers: malformed / empty / unknown (code-table template sections supported);
- *  - key names: missing colon/name, unknown or incomplete key names;
- *  - values: missing values, wrong value types (integer / float / time / boolean /
- *    price(s) / color / enum options, with list support), `${…}` / `%{}` / `$var`
- *    macros and `IGNORE` are exempt, malformed `${` is still reported;
- *  - light semantics: keys outside a section, strictLevel: 1 duplicate keys,
- *    strictLevel range 0–1, techLevel range 0–3;
- *  - inline comments: everything from `#` to end of line is ignored (the RW Shell
- *    lexer already paints it grey); `#RRGGBB` / `#AARRGGBB` remains a color value.
+ * The rules are calibrated against the Rusted Warfare 1.15 APK's built-in
+ * unit/template files and the game's own parser strings/NDT-CT code table:
+ *  - section headers: malformed / empty / unknown (template sections supported);
+ *  - `[comment_NAME]` sections contain arbitrary ignored text and are skipped;
+ *  - key names: missing colon/name, unknown or incomplete key names; lookup is
+ *    section-aware (`drawType` is integer in projectiles but enum in effects,
+ *    `isLocked` is boolean in core but LogicBoolean in actions, `frame` is
+ *    LogicNumber in decals, …); old inline `action_N_*` / `canBuild_N_*` /
+ *    `animation_TYPE_*` keys resolve to the corresponding section's key type;
+ *  - values: missing values (strings/unit references may be empty), wrong value
+ *    types aligned with the game parser:
+ *      integer / float(+ optional `s`/`ms`) / time(`0s`, `1.5`, `250ms`) /
+ *      boolean(`true`/`false` or `if …`) / LogicBoolean / color (`#RGB`,
+ *      `#ARGB`, `#RRGGBB`, `#AARRGGBB`, or Android color names like `white`) /
+ *      price(s) & resource settings (`value`, `res=value`, `res:value`,
+ *      `,`/`|` separators, flag ranges) / enum options from the full code-table
+ *      description, with list support;
+ *    `${…}` / `%{…}` / `$var` macros and `IGNORE` are exempt, malformed `${`
+ *    is still reported; `"""…"""` multiline strings/comments are handled;
+ *  - light semantics: keys outside a section, `strictLevel: 1` duplicate keys,
+ *    strictLevel range 0–1, core techLevel range 1–3, unit name cannot be
+ *    `self` / start with `self.`, `copyFrom` cannot contain `..`;
+ *  - inline comments: everything from `#` to end of line is ignored (the RW
+ *    Shell lexer already paints it grey); color values starting with `#`
+ *    remain values on color-capable keys;
+ *  - structure: brackets `() [] {}` and quote closure (`'`, `"`, backtick) on
+ *    real code/logic values (free-form strings are exempt), logic operator
+ *    composition using ONLY the game code table operators (`if` / `and` / `or`
+ *    / `not`), and single `=` outside call arguments reported as a comparison
+ *    mistake.
  */
 object RwValidator {
     private val SECTION_RE = Regex("^\\s*\\[([^\\[\\]]*)]\\s*$")
     private val DEFINE_RE = Regex("^@(define|global)\\s+([^\\s:=]+)\\s*[:=]\\s*(.*)$")
     private val INT_RE = Regex("^[+-]?\\d+$")
-    private val FLOAT_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$")
-    // Time values accept plain seconds or a trailing "s" (e.g. 0s, 1.5s, 0).
-    private val TIME_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[sS]?$")
-    private val COLOR_RE = Regex("^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-    private val IDENT_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    // Game parser: "expected a float with optional 's' or 'ms' postfix".
+    private val FLOAT_RE = Regex(
+        "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?:ms|s)?$",
+        RegexOption.IGNORE_CASE,
+    )
+    // Time values accept plain seconds, `s`, or `ms` (0s is valid).
+    private val TIME_RE = Regex(
+        "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?:ms|s)?$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val COLOR_HEX_RE = Regex("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+    // Android Color.parseColor named colors (the game calls Color.parseColor).
+    private val COLOR_NAMES = setOf(
+        "black", "darkgray", "gray", "lightgray", "white", "red", "green", "blue",
+        "yellow", "cyan", "magenta", "aqua", "fuchsia", "darkgrey", "grey",
+        "lightgrey", "lime", "maroon", "navy", "olive", "purple", "silver", "teal",
+    )
+    private val PRICE_SPLIT_RE = Regex("[,，|]")
+    private val PRICE_ITEM_RE = Regex("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*[:=]\\s*(.*)$")
+    private val FLAG_RANGE_RE = Regex("^\\d+-\\d+$")
     private val ASCII_WORD_RE = Regex("[A-Za-z_][A-Za-z0-9_-]*")
-    private val PRICE_ITEM_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*\\s*=\\s*[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$")
     private val LIST_SPLIT_RE = Regex("[,，\\s]+")
-    private val LOGIC_SAFE_RE = Regex("^[A-Za-z0-9_\\s.()+\\-*/%<>=!&|,:@$'\"\\[\\]{}`]+$")
+    private val LOGIC_SAFE_RE = Regex("^[A-Za-z0-9_\\s.()+\\-*/%^<>=!&|,:@$'\"\\[\\]{}`]+$")
     private val CJK_RE = Regex("[\\u3400-\\u9fff\\uf900-\\ufaff]")
+    private val TRIPLE_QUOTE_RE = Regex("\"\"\"")
+    private val LEGACY_ACTION_RE = Regex("^action_\\d+_(.+)$", RegexOption.IGNORE_CASE)
+    private val LEGACY_CANBUILD_RE = Regex("^canBuild_\\d+_(.+)$", RegexOption.IGNORE_CASE)
 
-    /** Common action/logic keys used by RW templates that are not in the unit sheet. */
+    /** Extra logic keys understood by action/condition contexts. */
     private val EXTRA_LOGIC_KEYS = setOf("logic", "condition")
+
+    /** Reserved characters for @define/@global variable names (code-table notes). */
+    private val MACRO_NAME_BAD_CHARS = setOf('=', '}', '$', '.', '{', '-', '+', ':', '(')
+
+    /** Built-in resource names whose price values are integer flags (ranges allowed). */
+    private val FLAG_RESOURCES = setOf("hasflag", "hasmissingflag", "setflag", "unsetflag")
 
     private data class DupCandidate(
         val line: Int,
@@ -50,6 +93,12 @@ object RwValidator {
         val endCol: Int,
         val key: String,
         val section: String,
+    )
+
+    private data class TripleScan(
+        val skipAll: Set<Int>,
+        val skipStructure: Set<Int>,
+        val errors: List<RwIssue>,
     )
 
     /**
@@ -71,11 +120,16 @@ object RwValidator {
 
     fun validate(fileName: String, text: String): List<RwIssue> {
         if (!isValidationTarget(fileName, text)) return emptyList()
-        val lines = text.split('\n').map { it.removeSuffix("\r") }
+        val cleanText = if (text.startsWith("﻿")) text.substring(1) else text
+        val lines = cleanText.split('\n').map { it.removeSuffix("\r") }
+
+        // Pre-scan `"""` multiline strings/comments (outside comment_ sections).
+        val triple = scanTripleRegions(lines)
 
         // Pass 1: collect @define/@global names so bare macro names are recognised.
         val macros = HashSet<String>()
-        for (raw in lines) {
+        for ((lineNo, raw) in lines.withIndex()) {
+            if (lineNo in triple.skipAll || lineNo in triple.skipStructure) continue
             val t = raw.trim()
             if (t.isEmpty() || isCommentLine(t)) continue
             val d = DEFINE_RE.matchEntire(t)
@@ -83,15 +137,24 @@ object RwValidator {
         }
 
         val issues = ArrayList<RwIssue>()
+        issues.addAll(triple.errors)
         val dups = ArrayList<DupCandidate>()
         val seenBySection = HashMap<String, HashSet<String>>()
         var section = ""
+        var inCommentSection = false
         var strictLevel = 0
 
         for ((lineNo, raw) in lines.withIndex()) {
+            if (lineNo in triple.skipAll) continue
             val line = raw
             val trimmed = line.trim()
-            if (trimmed.isEmpty() || isCommentLine(trimmed)) continue
+            if (trimmed.isEmpty()) continue
+
+            if (inCommentSection) {
+                // Only a valid [section] header closes a comment_ section; other
+                // content is ignored verbatim (the game does not parse it).
+                if (SECTION_RE.matchEntire(trimmed) == null) continue
+            }
 
             // ---- section header / malformed bracket line ----
             if (trimmed.startsWith("[")) {
@@ -115,14 +178,62 @@ object RwValidator {
                     issues.add(RwIssue(lineNo, start, start + codeTrim.length, "未知或未完成的节名：[$inner]"))
                 }
                 section = inner.lowercase()
+                inCommentSection = section.startsWith("comment_")
                 continue
             }
 
-            // ---- macro definitions (@define / @global) are exempt from key/value checks ----
+            if (isCommentLine(trimmed)) continue
+
+            val tripleSingle = trimmed.indexOf("'''")
+            if (tripleSingle >= 0) {
+                val start = line.indexOf("'''")
+                issues.add(
+                    RwIssue(
+                        lineNo, start, (start + 3).coerceAtMost(line.length.coerceAtLeast(start + 1)),
+                        "不支持的引号：三单引号 '''（游戏仅支持三双引号 \"\"\"）",
+                    )
+                )
+                continue
+            }
+
+            // ---- macro definitions (@define / @global) ----
             if (trimmed.startsWith("@define") || trimmed.startsWith("@global")) {
-                if (DEFINE_RE.matchEntire(trimmed) == null) {
+                val d = DEFINE_RE.matchEntire(trimmed)
+                if (d == null) {
                     val start = line.indexOf(trimmed)
                     issues.add(RwIssue(lineNo, start, start + trimmed.length, "宏定义格式不完整（应为 @define 名称: 值）"))
+                    continue
+                }
+                val name = d.groupValues[2]
+                val value = d.groupValues[3].trim()
+                val nameStart = line.indexOf(name)
+                when {
+                    name[0].isDigit() -> issues.add(
+                        RwIssue(
+                            lineNo, nameStart, nameStart + name.length,
+                            "宏变量名不能以数字开头：$name",
+                        )
+                    )
+                    name.any { it in MACRO_NAME_BAD_CHARS } -> issues.add(
+                        RwIssue(
+                            lineNo, nameStart, nameStart + name.length,
+                            "宏变量名包含非法字符：$name",
+                        )
+                    )
+                }
+                if (value.isEmpty()) {
+                    val start = line.indexOf(trimmed)
+                    issues.add(RwIssue(lineNo, start, start + trimmed.length, "宏定义缺少值"))
+                } else if (value.contains("\${") || value.contains("%{")) {
+                    val valueStart = line.indexOf(value, d.groupValues[0].length.coerceAtMost(line.length))
+                        .let { if (it < 0) line.lastIndexOf(value) else it }
+                    val s = valueStart.coerceAtLeast(0)
+                    issues.add(
+                        RwIssue(
+                            lineNo, s, (s + value.length).coerceAtMost(line.length),
+                            "宏定义的值中不能嵌套宏引用（禁止套娃）",
+                        )
+                    )
                 }
                 continue
             }
@@ -161,7 +272,7 @@ object RwValidator {
                 issues.add(RwIssue(lineNo, firstNonSpace, sep + 1, "缺少代码名"))
                 continue
             }
-            val item = lookupKeyOrFallback(key)
+            val item = lookupKeyOrFallback(key, section)
             if (item == null) {
                 issues.add(
                     RwIssue(
@@ -185,15 +296,16 @@ object RwValidator {
 
             // ---- value (respecting inline # comments and #RRGGBB color values) ----
             val type = item.type.trim().lowercase()
-            val valueSlice = parseValue(line, sep, type)
+            val valueSlice = parseValue(line, sep, type, key)
             val value = valueSlice.text
 
             // Track strictLevel for duplicate semantics.
-            if (item.code.equals("strictLevel", ignoreCase = true)) {
+            if (keyLower == "strictlevel") {
                 value.toIntOrNull()?.let { strictLevel = it }
             }
 
             if (value.isEmpty()) {
+                if (allowsEmptyValue(type)) continue
                 val missingEnd = if (valueSlice.commentStart >= 0) {
                     line.substring(0, valueSlice.commentStart).trimEnd().length
                 } else {
@@ -210,6 +322,9 @@ object RwValidator {
                 continue
             }
 
+            // Multiline triple-quoted values are free-form / dynamic.
+            if (value.startsWith("\"\"\"")) continue
+
             // Malformed macro syntax is reported even though macros are otherwise exempt.
             val macroError = macroBalanceError(value)
             if (macroError != null) {
@@ -218,25 +333,43 @@ object RwValidator {
             }
             if (isDynamicValue(value, macros)) continue
 
-            val err = validateValue(item, type, value)
+            val err = validateValue(item, key, type, value)
             if (err != null) {
                 issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, err))
                 continue
             }
 
-            // Light semantic range checks.
+            // Light semantic checks from the game parser / code-table notes.
             when {
-                item.code.equals("strictLevel", ignoreCase = true) -> {
+                keyLower == "strictlevel" -> {
                     val n = value.toIntOrNull()
                     if (n != null && n != 0 && n != 1) {
                         issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, "语义错误：strictLevel 只能是 0 或 1"))
                     }
                 }
-                item.code.equals("techLevel", ignoreCase = true) -> {
+                keyLower == "techlevel" && section == "core" -> {
                     val n = value.toIntOrNull()
-                    if (n != null && n !in 0..3) {
-                        issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, "语义错误：techLevel 范围为 0–3"))
+                    if (n != null && n !in 1..3) {
+                        issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, "语义错误：techLevel 范围为 1–3"))
                     }
+                }
+                keyLower == "name" && section == "core" -> {
+                    if (value == "self" || value.startsWith("self.")) {
+                        issues.add(
+                            RwIssue(
+                                lineNo, valueSlice.start, valueSlice.end,
+                                "语义错误：单位名称不能为 self 或 self. 开头",
+                            )
+                        )
+                    }
+                }
+                keyLower == "copyfrom" && value.contains("..") -> {
+                    issues.add(
+                        RwIssue(
+                            lineNo, valueSlice.start, valueSlice.end,
+                            "语义错误：copyFrom 路径不允许包含 ..",
+                        )
+                    )
                 }
             }
         }
@@ -252,18 +385,122 @@ object RwValidator {
             }
         }
 
-        issues.addAll(validateStructure(lines))
+        issues.addAll(validateStructure(lines, triple.skipStructure))
 
         issues.sortWith(compareBy<RwIssue>({ it.line }, { it.startCol }))
         return if (issues.size > 200) issues.subList(0, 200) else issues
     }
 
-    private fun lookupKeyOrFallback(key: String): RwItem? {
-        RwCompletion.lookupKey(key)?.let { return it }
+    /**
+     * Scan `"""` multiline regions. Returns lines to skip completely (delimiter /
+     * body lines) and lines whose structural scanning should be skipped (key
+     * lines opening a triple-quoted value). An unclosed triple is reported once.
+     */
+    private fun scanTripleRegions(lines: List<String>): TripleScan {
+        val skipAll = HashSet<Int>()
+        val skipStructure = HashSet<Int>()
+        val errors = ArrayList<RwIssue>()
+        var section = ""
+        var inCommentSection = false
+        var inTriple = false
+        var tripleStart = -1
+        var tripleCol = 0
+
+        for ((lineNo, raw) in lines.withIndex()) {
+            val trimmed = raw.trim()
+            if (inTriple) {
+                skipAll.add(lineNo)
+                skipStructure.add(lineNo)
+                if (trimmed.contains("\"\"\"")) inTriple = false
+                continue
+            }
+            if (trimmed.startsWith("[")) {
+                val hash = raw.indexOf('#')
+                val codeTrim = (if (hash >= 0) raw.substring(0, hash) else raw).trim()
+                val m = SECTION_RE.matchEntire(codeTrim)
+                if (m != null) {
+                    val inner = m.groupValues[1].trim().lowercase()
+                    section = inner
+                    inCommentSection = inner.startsWith("comment_")
+                    continue
+                }
+            }
+            if (inCommentSection) continue
+            if (trimmed.isEmpty() || isCommentLine(trimmed)) continue
+            if (trimmed.contains("'''")) {
+                skipStructure.add(lineNo)
+                continue
+            }
+            if (trimmed.startsWith("\"\"\"")) {
+                skipAll.add(lineNo)
+                skipStructure.add(lineNo)
+                val rest = trimmed.substring(3)
+                if (!rest.contains("\"\"\"")) {
+                    inTriple = true
+                    tripleStart = lineNo
+                    tripleCol = raw.indexOf("\"\"\"")
+                }
+                continue
+            }
+            if (trimmed.contains("\"\"\"")) {
+                skipStructure.add(lineNo)
+                val count = TRIPLE_QUOTE_RE.findAll(trimmed).count()
+                if (count % 2 == 1) {
+                    inTriple = true
+                    tripleStart = lineNo
+                    tripleCol = raw.indexOf("\"\"\"")
+                }
+            }
+        }
+        if (inTriple) {
+            errors.add(RwIssue(tripleStart, tripleCol.coerceAtLeast(0), tripleCol.coerceAtLeast(0) + 3, "三引号未闭合：\"\"\""))
+        }
+        return TripleScan(skipAll, skipStructure, errors)
+    }
+
+    private fun lookupKeyOrFallback(key: String, section: String): RwItem? {
+        val direct = RwCompletion.lookupKey(key, section)
+        resolveLegacyKey(key, section, direct)?.let { return it }
+        if (direct != null) return direct
         val lower = key.lowercase()
         if (lower in EXTRA_LOGIC_KEYS) {
-            return RwItem("k", key, "$key: ", key.length + 2, key, "logic", "")
+            return RwItem("k", key, "$key: ", key.length + 2, key, "logic", "", scope = "")
         }
+        return null
+    }
+
+    /**
+     * Old inline section syntax from the game:
+     *  - `action_1_price` is the `price` key of `[action_1]`
+     *  - `canBuild_1_pos` is the `pos` key of `[canBuild_1]`
+     *  - `animation_moving_speed` is the `speed` key of `[animation_*]`
+     * Resolve them to the section's schema so their value types get checked.
+     */
+    private fun resolveLegacyKey(key: String, section: String, direct: RwItem?): RwItem? {
+        val sec = section.lowercase()
+        if (sec == "core") {
+            LEGACY_ACTION_RE.matchEntire(key)?.let { m ->
+                RwCompletion.lookupKey(m.groupValues[1], "action_1")?.let { return it.copy(code = key) }
+            }
+            LEGACY_CANBUILD_RE.matchEntire(key)?.let { m ->
+                RwCompletion.lookupKey(m.groupValues[1], "canBuild_1")?.let { return it.copy(code = key) }
+            }
+        }
+        if (sec == "graphics" && key.lowercase().startsWith("animation_")) {
+            // Prefer the longest recognised suffix (scale_start before start).
+            val body = key.substring("animation_".length)
+            var idx = body.indexOf('_')
+            while (idx >= 0) {
+                val sub = body.substring(idx + 1)
+                if (sub.isNotEmpty()) {
+                    RwCompletion.lookupKey(sub, "animation_1")?.let { return it.copy(code = key) }
+                }
+                idx = body.indexOf('_', idx + 1)
+            }
+        }
+        // Old flattened keys that the table already templates (e.g. builtFrom_1_*)
+        // are kept as-is; the table carries their proper value types.
+        if (direct != null && direct.code.equals(key, ignoreCase = true)) return null
         return null
     }
 
@@ -290,13 +527,27 @@ object RwValidator {
         val line: Int,
         val col: Int,
         val logicOpen: Boolean,
+        val macroBrace: Boolean = false,
     )
 
     private fun isStringLikeType(type: String): Boolean {
         val t = type.trim().lowercase()
         if (t.isEmpty()) return false
         return t.contains("string") || t == "file" || t == "file(s)" || t == "file/enum" ||
-            t == "path" || t == "tags" || t == "eventdata(s)" || t == "list"
+            t == "path" || t == "tags" || t.contains("eventdata") || t == "list" ||
+            t.contains("unit name") || t == "unit ref" || t == "unit / marker" ||
+            t.contains("code name")
+    }
+
+    /** Empty values are accepted for free-form strings and unit/code references (official units do this). */
+    private fun allowsEmptyValue(type: String): Boolean {
+        val t = type.trim().lowercase()
+        if (t.isEmpty()) return false
+        return t.contains("string") || t == "file" || t == "file(s)" || t == "file/enum" ||
+            t == "path" || t == "tags" || t.contains("eventdata") || t.contains("unit name") ||
+            t == "unit ref" || t == "unit" || t == "unit / marker" || t == "marker" ||
+            t.contains("code name") || t == "location" || t == "memory" || t == "memories" ||
+            t == "memory setting(s)"
     }
 
     /**
@@ -324,25 +575,21 @@ object RwValidator {
     /**
      * Checks:
      *  - brackets `() [] {}` across lines and quote/backtick closure (single,
-     *    double, triple-quoted and backtick forms), ignoring comments and
-     *    quoted text;
+     *    double and backtick forms), ignoring comments and quoted text;
      *  - logic operator composition using ONLY the game code table operators
      *    (if / and / or / not): `if` needs a following condition, `and` / `or`
-     *    need operands on both sides, `not` needs an operand. There is no
-     *    then/elif/else/fi/for/while/case grammar.
-     *
-     * Logic operators are recognised only inside real logic contexts (values of
-     * logic/condition keys, `$(...)` / `%{...}` / backtick expressions, or bare
-     * `if …` lines), so ordinary prose in `name:` / `displayText:` is untouched.
+     *    need operands on both sides, `not` needs an operand;
+     *  - a single `=` at the top level of a logic expression is reported (the
+     *    game says "Unexpected assignment operator: '=', use '==' for
+     *    comparison"); named arguments inside `(...)` calls stay valid.
      */
-    private fun validateStructure(lines: List<String>): List<RwIssue> {
+    private fun validateStructure(lines: List<String>, skipStructure: Set<Int>): List<RwIssue> {
         val out = ArrayList<RwIssue>()
         val brackets = ArrayList<OpenBracket>()
         val ops = logicOperators()
         val quoteBrokenLines = HashSet<Int>()
-        var triple: String? = null
-        var tripleLine = 0
-        var tripleCol = 0
+        var section = ""
+        var inCommentSection = false
 
         fun add(line: Int, col: Int, len: Int, msg: String) {
             val l = lines.getOrNull(line)?.length ?: 0
@@ -383,83 +630,69 @@ object RwValidator {
         }
 
         for ((lineNo, line) in lines.withIndex()) {
+            if (lineNo in skipStructure) continue
             val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("[")) {
+                val hash = line.indexOf('#')
+                val codeTrim = (if (hash >= 0) line.substring(0, hash) else line).trim()
+                val m = SECTION_RE.matchEntire(codeTrim)
+                if (m != null) {
+                    val inner = m.groupValues[1].trim().lowercase()
+                    section = inner
+                    inCommentSection = inner.startsWith("comment_")
+                }
+                continue
+            }
+            if (inCommentSection) continue
+            if (isCommentLine(trimmed)) continue
+
             var logicValueStart = -1
             var bareLogic = false
-            if (triple == null) {
-                if (trimmed.isEmpty() || isCommentLine(trimmed)) continue
-                if (trimmed.startsWith("[")) {
-                    val hash = line.indexOf('#')
-                    val codeTrim = (if (hash >= 0) line.substring(0, hash) else line).trim()
-                    if (SECTION_RE.matchEntire(codeTrim) != null) continue
+            if (!trimmed.startsWith("@define") && !trimmed.startsWith("@global")) {
+                val firstNonSpace = line.indexOfFirst { !it.isWhitespace() }
+                val firstHash = line.indexOf('#', firstNonSpace)
+                val codeLimit = if (firstHash >= 0) firstHash else line.length
+                val colon = line.indexOf(':', firstNonSpace).let { if (it in firstNonSpace until codeLimit) it else -1 }
+                val eq = line.indexOf('=', firstNonSpace).let { if (it in firstNonSpace until codeLimit) it else -1 }
+                val sep = when {
+                    colon >= 0 && (eq < 0 || colon < eq) -> colon
+                    eq >= 0 -> eq
+                    else -> -1
                 }
-                if (!trimmed.startsWith("@define") && !trimmed.startsWith("@global")) {
-                    val firstNonSpace = line.indexOfFirst { !it.isWhitespace() }
-                    val firstHash = line.indexOf('#', firstNonSpace)
-                    val codeLimit = if (firstHash >= 0) firstHash else line.length
-                    val colon = line.indexOf(':', firstNonSpace).let { if (it in firstNonSpace until codeLimit) it else -1 }
-                    val eq = line.indexOf('=', firstNonSpace).let { if (it in firstNonSpace until codeLimit) it else -1 }
-                    val sep = when {
-                        colon >= 0 && (eq < 0 || colon < eq) -> colon
-                        eq >= 0 -> eq
-                        else -> -1
+                if (sep >= 0) {
+                    val key = line.substring(firstNonSpace, sep).trim()
+                    val keyLower = key.lowercase()
+                    val logicalKey = keyLower.contains("logic") || keyLower.contains("condition") ||
+                        keyLower in EXTRA_LOGIC_KEYS
+                    val item = if (keyLower in EXTRA_LOGIC_KEYS) null else lookupKeyOrFallback(key, section)
+                    val type = item?.type?.lowercase() ?: ""
+                    // Unit names / descriptions / messages / tags / paths are free-form
+                    // text, not code: apostrophes, parentheses and triple quotes there must
+                    // never trigger quote/bracket errors.
+                    if (item != null && isStringLikeType(type)) continue
+                    // Unknown keys already have their own error; don't run code-structure
+                    // checks on their values unless they are logic/condition keys.
+                    if (item == null && !logicalKey) continue
+                    if (type.contains("logic") || type.contains("boolean") || logicalKey) {
+                        logicValueStart = sep + 1
                     }
-                    if (sep >= 0) {
-                        val key = line.substring(firstNonSpace, sep).trim()
-                        val keyLower = key.lowercase()
-                        val logicalKey = keyLower.contains("logic") || keyLower.contains("condition") ||
-                            keyLower in EXTRA_LOGIC_KEYS
-                        val item = if (keyLower in EXTRA_LOGIC_KEYS) null else RwCompletion.lookupKey(key)
-                        val type = item?.type?.lowercase() ?: ""
-                        // Unit names / descriptions / messages / tags / file paths are free-form
-                        // text, not code: apostrophes, parentheses and triple quotes there must
-                        // never trigger quote/bracket errors.
-                        if (item != null && isStringLikeType(type)) continue
-                        // Unknown keys already have their own error; don't run code-structure
-                        // checks on their values unless they are logic/condition keys.
-                        if (item == null && !logicalKey) continue
-                        if (type.contains("logic") || logicalKey) {
-                            logicValueStart = sep + 1
-                        }
-                    } else if (isLogicLineStart(trimmed)) {
-                        bareLogic = true
-                    }
+                } else if (isLogicLineStart(trimmed)) {
+                    bareLogic = true
                 }
             }
 
             var i = 0
             var logicNest = 0
+            var parenDepth = 0
             val lineTokens = ArrayList<LogicToken>()
             fun inLogic(pos: Int): Boolean =
                 logicNest > 0 || bareLogic || (logicValueStart >= 0 && pos >= logicValueStart)
 
-            if (triple != null) {
-                val closeIdx = line.indexOf(triple, i)
-                if (closeIdx < 0) continue
-                i = closeIdx + 3
-                triple = null
-                if (i >= line.length) continue
-            }
             while (i < line.length) {
                 val c = line[i]
                 if (c == '#') break
                 if (c == '"' || c == '\'') {
-                    val tri = if (i + 2 < line.length && line[i + 1] == c && line[i + 2] == c) {
-                        "$c$c$c"
-                    } else null
-                    if (tri != null) {
-                        if (inLogic(i)) lineTokens.add(LogicToken(LogicKind.OPERAND, tri, lineNo, i))
-                        val close = line.indexOf(tri, i + 3)
-                        if (close < 0) {
-                            triple = tri
-                            tripleLine = lineNo
-                            tripleCol = i
-                            i = line.length
-                            break
-                        }
-                        i = close + 3
-                        continue
-                    }
                     val q = c
                     if (inLogic(i)) lineTokens.add(LogicToken(LogicKind.OPERAND, q.toString(), lineNo, i))
                     var j = i + 1
@@ -514,11 +747,13 @@ object RwValidator {
                 if (c == '(' || c == '[' || c == '{') {
                     val isLogicOpen = (c == '(' && i > 0 && line[i - 1] == '$') ||
                         (c == '{' && i > 0 && line[i - 1] == '%')
+                    val isMacroBrace = c == '{' && i > 0 && (line[i - 1] == '$' || line[i - 1] == '%')
                     if ((inLogic(i) || isLogicOpen) && c == '(') {
                         lineTokens.add(LogicToken(LogicKind.LP, "(", lineNo, i))
+                        parenDepth++
                     }
                     if (isLogicOpen) logicNest++
-                    brackets.add(OpenBracket(c, lineNo, i, isLogicOpen))
+                    brackets.add(OpenBracket(c, lineNo, i, isLogicOpen, isMacroBrace))
                     i++
                     continue
                 }
@@ -530,6 +765,7 @@ object RwValidator {
                     }
                     if (inLogic(i) && c == ')') {
                         lineTokens.add(LogicToken(LogicKind.RP, ")", lineNo, i))
+                        if (parenDepth > 0) parenDepth--
                     }
                     if (brackets.isEmpty()) {
                         add(lineNo, i, 1, "多余的右括号：$c")
@@ -568,6 +804,14 @@ object RwValidator {
                     i = j
                     continue
                 }
+                if (c == '=' && inLogic(i)) {
+                    val prev = if (i > 0) line[i - 1] else ' '
+                    val next = if (i + 1 < line.length) line[i + 1] else ' '
+                    val isComparison = next == '=' || prev == '!' || prev == '<' || prev == '>' || prev == '='
+                    if (!isComparison && parenDepth == 0) {
+                        add(lineNo, i, 1, "逻辑错误：赋值符号 '=' 应改为 '==' 进行比较")
+                    }
+                }
                 if (inLogic(i) && c in "+-*/%<>=!&|?,") {
                     lineTokens.add(LogicToken(LogicKind.OTHER, c.toString(), lineNo, i))
                 }
@@ -576,14 +820,13 @@ object RwValidator {
             if (lineTokens.isNotEmpty()) validateLogicTokens(lineTokens)
         }
 
-        if (triple != null) {
-            add(tripleLine, tripleCol, 3, "三引号未闭合：$triple")
-            quoteBrokenLines.add(tripleLine)
-        }
         for (b in brackets) {
             // Don't pile on bracket errors for openers on a line whose quote was
             // already reported unclosed (the rest of that line was swallowed).
-            if (b.line !in quoteBrokenLines) add(b.line, b.col, 1, "括号未闭合：${b.ch}")
+            if (b.line in quoteBrokenLines) continue
+            // `${` and `%{` macro delimiters are already reported by macroBalanceError.
+            if (b.macroBrace) continue
+            add(b.line, b.col, 1, "括号未闭合：${b.ch}")
         }
         return out
     }
@@ -604,14 +847,34 @@ object RwValidator {
         val commentStart: Int,
     )
 
+    private fun isColorKey(type: String, key: String): Boolean {
+        val t = type.trim().lowercase()
+        val k = key.lowercase()
+        return t.contains("color") || k.contains("color") || k.contains("colour")
+    }
+
     /**
-     * Extract the value before an inline `#` comment. For color-typed keys a
-     * leading `#RRGGBB` / `#AARRGGBB` token is the value itself, not a comment.
+     * Extract the value before an inline `#` comment. For color-capable keys a
+     * leading `#RGB` / `#ARGB` / `#RRGGBB` / `#AARRGGBB` token is the value
+     * itself, not a comment (including old inline `action_1_iconExtraColor`).
      */
-    private fun parseValue(line: String, sep: Int, type: String): ValueSlice {
+    private fun parseValue(line: String, sep: Int, type: String, key: String): ValueSlice {
         var first = sep + 1
         while (first < line.length && line[first].isWhitespace()) first++
         if (first >= line.length) return ValueSlice("", first, first, -1)
+
+        if (line[first] == '#' && isColorKey(type, key)) {
+            var tokenEnd = first
+            while (tokenEnd < line.length && !line[tokenEnd].isWhitespace()) tokenEnd++
+            val token = line.substring(first, tokenEnd)
+            if (token.length > 1) {
+                val commentStart = line.indexOf('#', tokenEnd)
+                return ValueSlice(token, first, tokenEnd, commentStart)
+            }
+            // `# comment` with no color text is a comment-only value.
+            return ValueSlice("", first, first, first)
+        }
+
         var limit = line.length
         var commentStart = -1
         if (type.contains("color") && line[first] == '#') {
@@ -657,7 +920,24 @@ object RwValidator {
         return false
     }
 
-    private fun validateValue(item: RwItem, type: String, value: String): String? {
+    private fun validateBooleanLike(value: String): String? {
+        val lv = value.trim().lowercase()
+        if (lv == "true" || lv == "false") return null
+        if (lv == "if" || lv.startsWith("if ") || lv.startsWith("if\t") || lv.startsWith("if(")) return null
+        return "值类型错误：需要 boolean（true / false 或 if 条件表达式），当前为「${value.take(24)}」"
+    }
+
+    private fun validateColor(value: String): String? {
+        val v = value.trim()
+        if (v.startsWith("#")) {
+            return if (COLOR_HEX_RE.matches(v)) null else
+                "值类型错误：需要 color（#RGB / #ARGB / #RRGGBB / #AARRGGBB），当前为「${v.take(24)}」"
+        }
+        if (v.lowercase() in COLOR_NAMES) return null
+        return "值类型错误：需要 color（#RRGGBB / #AARRGGBB 或颜色名如 white），当前为「${v.take(24)}」"
+    }
+
+    private fun validateValue(item: RwItem, key: String, type: String, value: String): String? {
         if (value == "IGNORE") return null
         val special = RwCompletion.specialValues()
         val isStringLike = type.isEmpty() || type.contains("string") || type.contains("file") ||
@@ -673,27 +953,27 @@ object RwValidator {
             type == "integer(s)" || type == "integers" ->
                 validateList(value, "integer 列表") { INT_RE.matches(it) }
             type == "float" -> if (FLOAT_RE.matches(value)) null else
-                "值类型错误：需要 float（数值），当前为「${value.take(24)}」"
+                "值类型错误：需要 float（数值，可带 s / ms 后缀），当前为「${value.take(24)}」"
             type == "time" -> if (TIME_RE.matches(value)) null else
-                "值类型错误：需要 time（秒数，可带 s，如 0s / 1.5），当前为「${value.take(24)}」"
-            type == "boolean" -> if (value.equals("true", true) || value.equals("false", true)) null else
-                "值类型错误：需要 boolean（true / false），当前为「${value.take(24)}」"
-            type == "color" -> if (COLOR_RE.matches(value)) null else
-                "值类型错误：需要 color（#RRGGBB 或 #AARRGGBB），当前为「${value.take(24)}」"
-            type == "price(s)" -> validatePriceList(value)
-            type == "enum" -> validateEnum(item, value, single = true)
-            type == "enum(s)" -> validateEnum(item, value, single = false)
+                "值类型错误：需要 time（秒数，可带 s / ms 后缀，如 0s / 1.5 / 250ms），当前为「${value.take(24)}」"
+            type == "boolean" || type == "logicbooleanean" || type == "logicboolean" || type == "booleanean" ->
+                validateBooleanLike(value)
+            type == "color" -> validateColor(value)
+            type == "price(s)" -> validatePriceList(value, "price(s)")
+            type == "(global) resource code name setting(s)" -> validateResourceSettings(value)
+            type == "enum" -> validateEnum(item, key, value, single = true)
+            type == "enum(s)" -> validateEnum(item, key, value, single = false)
             type == "boolean/enum" -> {
                 if (value.equals("true", true) || value.equals("false", true)) null
-                else validateEnum(item, value, single = true, label = "boolean/enum")
+                else validateEnum(item, key, value, single = true, label = "boolean/enum")
             }
             type == "integer/enum" -> {
                 if (INT_RE.matches(value)) null
-                else validateEnum(item, value, single = true, label = "integer/enum")
+                else validateEnum(item, key, value, single = true, label = "integer/enum")
             }
-            type == "logicinteger" || type == "logicnumber" || type == "logicbooleanean" -> {
+            type == "logicinteger" || type == "logicnumber" || type == "logicfloat" -> {
                 if (CJK_RE.containsMatchIn(value) || !LOGIC_SAFE_RE.matches(value)) {
-                    "值类型错误：需要逻辑表达式（${item.type}），当前为「${value.take(24)}」"
+                    "值类型错误：需要逻辑数值表达式（${item.type}），当前为「${value.take(24)}」"
                 } else null
             }
             type == "enum setting(s)" || type.contains("setting(s)") -> null
@@ -709,26 +989,54 @@ object RwValidator {
         return null
     }
 
-    private fun validatePriceList(value: String): String? {
-        val parts = value.split(Regex("[,，]+")).map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return "值类型错误：需要 price(s) 数值"
+    /**
+     * `price(s)` and action resource settings, matching the game's price parser:
+     * entries are split by `,` or `|`; each entry is either a plain number
+     * (credits) or `resource=value` / `resource:value`; flag resources also
+     * accept ranges like `1-10`.
+     */
+    private fun validatePriceList(value: String, label: String): String? {
+        val parts = value.split(PRICE_SPLIT_RE).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return "值类型错误：需要 $label 数值"
         for (p in parts) {
-            // Allow a single whitespace-separated token too, e.g. "100 200" or resource=number.
-            if (FLOAT_RE.matches(p) || PRICE_ITEM_RE.matches(p)) continue
-            val tokens = p.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            if (tokens.isNotEmpty() && tokens.all { FLOAT_RE.matches(it) }) continue
-            return "值类型错误：需要 price(s)（数值或 资源=数值），当前为「${value.take(24)}」"
+            val m = PRICE_ITEM_RE.matchEntire(p)
+            if (m != null) {
+                val name = m.groupValues[1].lowercase()
+                val rhs = m.groupValues[2].trim()
+                if (rhs.isEmpty()) {
+                    return "值类型错误：需要 $label（${m.groupValues[1]} 后缺少数值），当前为「${value.take(24)}」"
+                }
+                val ok = if (name in FLAG_RESOURCES) {
+                    FLOAT_RE.matches(rhs) || FLAG_RANGE_RE.matches(rhs)
+                } else {
+                    FLOAT_RE.matches(rhs)
+                }
+                if (!ok) {
+                    return "值类型错误：需要 $label（资源值无效），当前为「${p.take(24)}」"
+                }
+                continue
+            }
+            if (INT_RE.matches(p)) continue
+            return "值类型错误：需要 $label（数值或 资源=数值 / 资源:数值，支持 , 或 | 分隔），当前为「${value.take(24)}」"
         }
         return null
     }
 
+    private fun validateResourceSettings(value: String): String? {
+        // addResourcesWithLogic / setResourcesWithLogic allow full logic expressions.
+        if (value.any { it == '(' || it == ')' || it == '?' }) return null
+        return validatePriceList(value, "资源设置")
+    }
+
     /**
-     * Validate enum values against the ASCII option tokens present in the code
-     * table description (options/可填 lists are English identifiers in the sheet).
-     * Descriptions with no ASCII option tokens skip enum checking to avoid false
-     * positives on Chinese-only documentation.
+     * Validate enum values against the ASCII option tokens present in the full
+     * code table description (options/可填 lists are English identifiers in the
+     * sheet). Descriptions with no ASCII option tokens skip enum checking to
+     * avoid false positives; complex arguments like func(withTag=x) are skipped.
      */
-    private fun validateEnum(item: RwItem, value: String, single: Boolean, label: String = "enum"): String? {
+    private fun validateEnum(
+        item: RwItem, key: String, value: String, single: Boolean, label: String = "enum",
+    ): String? {
         val options = ASCII_WORD_RE.findAll(item.desc)
             .map { it.value.lowercase() }
             .toSet()
@@ -739,7 +1047,7 @@ object RwValidator {
             // Complex arguments such as func(withTag=x) or expressions are accepted.
             if (p.any { it == '(' || it == ')' || it == '=' || it == '[' || it == ']' }) continue
             if (p.lowercase() !in options) {
-                return "值类型错误：不是 ${item.code} 的有效枚举值（${item.type}），当前为「${p.take(24)}」"
+                return "值类型错误：不是 $key 的有效枚举值（${item.type}），当前为「${p.take(24)}」"
             }
         }
         return null

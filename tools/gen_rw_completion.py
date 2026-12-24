@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Generate the Rusted Warfare mod-code completion table for endmce.
 
-Source: the "单位代码" sheet of the NDT-CT code table (xlsx).
+Source: the "单位代码" sheet of the NDT-CT code table (xlsx).  The built-in
+game-code audit lives in `tools/rw_apk_audit.py`.
+
 Output: app/src/main/assets/rw_codes.tsv
 
 TSV columns (no header, tabs escaped):
@@ -14,7 +16,15 @@ TSV columns (no header, tabs escaped):
   cursor caret offset (UTF-16 units) from the start of `insert`
   trans  Chinese translation
   type   value type column
-  desc   description (truncated)
+  desc   full description (not truncated; enum checks read option lists from it)
+  scope  optional `|`-separated section templates the key belongs to
+         (e.g. `core`, `action_NAME|hiddenAction_NAME`, `leg_#|arm_#`).
+         Empty means global / any section.
+
+Keys that exist in several sections with different types (for example
+`drawType` is integer in [projectile_1] but enum in [effect_x], `isLocked` is
+boolean in [core] but LogicBoolean in actions) are kept once per scope so the
+validator can resolve the right type for the current section.
 
 Usage:  python tools/gen_rw_completion.py "<NDT-CT.xlsx>" app/src/main/assets/rw_codes.tsv
 """
@@ -22,8 +32,6 @@ import re
 import sys
 
 import openpyxl
-
-MAX_DESC = 180
 
 
 def clean_cell(v):
@@ -38,6 +46,14 @@ def clean_tsv(s):
     return re.sub(r"\s+", " ", s or "").replace("\t", " ").strip()
 
 
+def clean_multiline(s):
+    """Collapse spaces/tabs but keep intentional newlines in descriptions."""
+    s = (s or "").replace("\r", "\n")
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n+", "\n", s)
+    return s.strip()
+
+
 def clean_insert(s):
     """Like clean_tsv but keeps intentional trailing spaces (`key: `, `if `)."""
     return re.sub(r"[ \t]+", " ", (s or "").replace("\r", " ").replace("\n", " ")).lstrip()
@@ -46,6 +62,16 @@ def clean_insert(s):
 def strip_cn_paren(s):
     """Remove full-width parenthetical notes like （非必要请填1-31的数字）."""
     return re.sub(r"（[^（）]*）", "", s or "").strip()
+
+
+def normalize_section_tag(tag):
+    inner = strip_cn_paren(tag).strip()
+    if inner.startswith("[") and inner.endswith("]"):
+        inner = inner[1:-1]
+    inner = inner.replace(" ", "")
+    if "(" in inner:
+        inner = inner.split("(", 1)[0]
+    return inner
 
 
 def extract(xlsx_path):
@@ -60,16 +86,27 @@ def extract(xlsx_path):
     entries = []
     seen = set()
     skipped = []
-    cur_section = ""
+    cur_tags = []
+    subsection = ""
     special_units = False
 
-    def add(kind, code, insert, cursor, trans, typ, desc):
-        key = (kind, code.lower())
+    def add(kind, code, insert, cursor, trans, typ, desc, scope="", example=""):
+        key = (kind, code.lower(), scope.lower())
         if not code or key in seen:
             return
         seen.add(key)
         entries.append(
-            dict(kind=kind, code=code, insert=insert, cursor=cursor, trans=trans, typ=typ, desc=desc)
+            dict(
+                kind=kind,
+                code=code,
+                insert=insert,
+                cursor=cursor,
+                trans=trans,
+                typ=typ,
+                desc=desc,
+                scope=scope,
+                example=example,
+            )
         )
 
     def add_section(tag_raw, title, desc):
@@ -77,22 +114,22 @@ def extract(xlsx_path):
         if not tag.startswith("["):
             tag = "[" + tag + "]"
         inner = tag[1:-1]
-        if not inner or ("s", inner.lower()) in seen:
+        if not inner or ("s", inner.lower(), "") in seen:
             return
-        seen.add(("s", inner.lower()))
+        seen.add(("s", inner.lower(), ""))
         sections.append(
             dict(kind="s", code=tag, insert=tag, cursor=len(tag), trans=title, typ="节", desc=desc)
         )
 
     for n in range(1, 1419):
         r = rows[n - 1]
-        b, c, d, e, f = g(r, 2), g(r, 3), g(r, 4), g(r, 5), g(r, 6)
+        b, c, d, e, f, h = g(r, 2), g(r, 3), g(r, 4), g(r, 5), g(r, 6), g(r, 8)
         if not b and not c and not d:
             continue
-        # Section separator rows: B..F are "++++++++++", title sits in D.
+        # Sub-section separator rows: B..F are "++++++++++", title sits in D.
         if b == "++++++++++":
-            cur_section = d
-            special_units = cur_section == "特殊单位"
+            subsection = d
+            special_units = subsection == "特殊单位"
             continue
         if b in ("键", "代码") or f == "值类型":
             continue
@@ -108,9 +145,12 @@ def extract(xlsx_path):
         if is_sec and b:
             tags = re.findall(r"\[[^\[\]]+\]", strip_cn_paren(d))
             if tags:
+                cur_tags = []
                 for t in tags:
                     add_section(t, b, d)
-                cur_section = b
+                    inner = normalize_section_tag(t)
+                    if inner:
+                        cur_tags.append(inner)
                 special_units = False
                 continue
 
@@ -149,15 +189,15 @@ def extract(xlsx_path):
                         add("e", p, p, len(p), c, f or "logic", d)
             continue
 
-        # Rows without a value type: keep only the few real code entries.
+        # Rows without a value type: global directives/syntax and special values.
         if not f:
             if b.startswith("@copyFrom"):
-                add("k", b, b + ": ", len(b) + 2, c, "特殊键", d)
+                add("k", b, b + ": ", len(b) + 2, c, "特殊键", d, scope="")
                 continue
             if b == "IGNORE" or (special_units and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", b)):
                 add("v", b, b, len(b), c, "特殊值", d)
                 continue
-            if cur_section and re.search(r"[A-Za-z_]", b):
+            if cur_tags and re.search(r"[A-Za-z_]", b):
                 skipped.append((n, b, c, d[:30], f))
             continue
 
@@ -174,7 +214,17 @@ def extract(xlsx_path):
             skipped.append((n, b, c, d[:30], f))
             continue
         insert = key + ": "
-        add("k", key, insert, len(insert), c, f, d)
+        add(
+            "k",
+            key,
+            insert,
+            len(insert),
+            c,
+            f,
+            clean_multiline(d),
+            scope="|".join(cur_tags),
+            example=clean_multiline(e),
+        )
 
     return sections, entries, skipped
 
@@ -195,13 +245,15 @@ def main():
                 str(it["cursor"]),
                 clean_tsv(it["trans"]),
                 clean_tsv(it["typ"]),
-                clean_tsv(it["desc"])[:MAX_DESC],
+                clean_tsv(it["desc"]),
+                it.get("scope", ""),
             ]
             fh.write("\t".join(cols) + "\n")
     kinds = {}
     for it in all_rows:
         kinds[it["kind"]] = kinds.get(it["kind"], 0) + 1
-    print(f"wrote {len(all_rows)} entries -> {out_path}  ({kinds})")
+    scoped = sum(1 for it in all_rows if it["kind"] == "k" and it.get("scope"))
+    print(f"wrote {len(all_rows)} entries -> {out_path}  ({kinds}, scoped keys={scoped})")
     print("sections:", ", ".join(s["code"] for s in sections))
     if skipped:
         print(f"skipped {len(skipped)} rows with non-key text (showing up to 12):")
