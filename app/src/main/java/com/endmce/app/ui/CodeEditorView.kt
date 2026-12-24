@@ -399,7 +399,12 @@ class CodeEditorView(context: Context) : View(context) {
     /** The opposite endpoint's absolute document position, fixed during a handle drag. */
     private var handleDragFixedPos = -1
     private var longPressRunnable: Runnable? = null
+    /** True when the long-press runnable actually fired for the current gesture. */
+    private var longPressFired = false
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+    /** Pending IME show request (retried after focus / window-focus transitions). */
+    private var pendingShowKeyboard = false
+    private var keyboardRetryRunnable: Runnable? = null
     private var lastTapTime = 0L
     private var lastTapX = 0f
     private var lastTapY = 0f
@@ -2246,8 +2251,66 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     fun showKeyboard() {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        pendingShowKeyboard = true
+        if (!isFocused) requestFocus()
+        // 等这一帧的焦点切换/窗口焦点稳定后再请求输入法；否则部分输入法
+        // （如 QQ 输入法）会在焦点尚未落地时忽略 showSoftInput 请求。
+        post { tryShowKeyboardNow(0) }
+    }
+
+    private fun cancelPendingKeyboardShow() {
+        pendingShowKeyboard = false
+        keyboardRetryRunnable?.let { removeCallbacks(it) }
+        keyboardRetryRunnable = null
+    }
+
+    private fun tryShowKeyboardNow(attempt: Int) {
+        if (!pendingShowKeyboard) return
+        if (!isAttachedToWindow) {
+            cancelPendingKeyboardShow()
+            return
+        }
+        if (!isFocused || !hasWindowFocus()) {
+            if (!isFocused) requestFocus()
+            if (attempt < 3) {
+                keyboardRetryRunnable?.let { removeCallbacks(it) }
+                val r = Runnable { tryShowKeyboardNow(attempt + 1) }
+                keyboardRetryRunnable = r
+                postDelayed(r, 60L)
+            } else {
+                cancelPendingKeyboardShow()
+            }
+            return
+        }
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (imm == null) {
+            cancelPendingKeyboardShow()
+            return
+        }
+        val shown = try {
+            imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        } catch (_: Throwable) {
+            false
+        }
+        if (shown) {
+            cancelPendingKeyboardShow()
+        } else if (attempt < 2) {
+            keyboardRetryRunnable?.let { removeCallbacks(it) }
+            val r = Runnable { tryShowKeyboardNow(attempt + 1) }
+            keyboardRetryRunnable = r
+            postDelayed(r, 70L)
+        } else {
+            cancelPendingKeyboardShow()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingShowKeyboard && isFocused) {
+            keyboardRetryRunnable?.let { removeCallbacks(it) }
+            keyboardRetryRunnable = null
+            post { tryShowKeyboardNow(0) }
+        }
     }
 
     // =====================================================================
@@ -2266,6 +2329,8 @@ class CodeEditorView(context: Context) : View(context) {
                 lastTouchY = event.y
                 downTime = event.eventTime
                 dragging = false
+                longPressFired = false
+                cancelPendingKeyboardShow()
                 handleDrag = 0
                 pinching = false
                 suppressDragUntilUp = false
@@ -2369,6 +2434,7 @@ class CodeEditorView(context: Context) : View(context) {
                     override fun run() {
                         longPressRunnable = null
                         if (!dragging && handleDrag == 0) {
+                            longPressFired = true
                             edgeSwipeCandidate = false
                             edgeSwipeLeftCandidate = false
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -2611,7 +2677,9 @@ class CodeEditorView(context: Context) : View(context) {
                 }
                 velocityTracker.addMovement(event)
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if (!dragging && event.eventTime - downTime < 350) {
+                // 任何未变成拖动、也未触发长按的抬手都算点击；不再用 350ms 上限，
+                // 避免按得稍慢（350ms~longPressTimeout）时手势落进死区、光标不落且键盘不展开。
+                if (!dragging && !longPressFired) {
                     val now = event.eventTime
                     val isDouble = now - lastTapTime in 0..300 &&
                         abs(event.x - lastTapX) < 48f * density &&
@@ -2659,6 +2727,8 @@ class CodeEditorView(context: Context) : View(context) {
                 assistHitChip = null
                 pinching = false
                 suppressDragUntilUp = false
+                longPressFired = false
+                cancelPendingKeyboardShow()
                 parent?.requestDisallowInterceptTouchEvent(false)
                 dragging = false
                 return true
@@ -2768,7 +2838,14 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
-        val newPos = docPosFromScreen(x, y) ?: return
+        val newPos = docPosFromScreen(x, y)
+        if (newPos == null) {
+            // Cursor mapping unavailable (e.g. document still loading); still focus so
+            // tapping the editor can bring up the keyboard reliably.
+            requestFocus()
+            showKeyboard()
+            return
+        }
         hideCompletion()
         assistExpanded = false
         try {
@@ -2967,7 +3044,10 @@ class CodeEditorView(context: Context) : View(context) {
 
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
-        if (!focused) hideCompletion()
+        if (!focused) {
+            hideCompletion()
+            cancelPendingKeyboardShow()
+        }
         blinkHandler.removeCallbacks(blinkRunnable)
         blinkOn = true
         if (focused) blinkHandler.postDelayed(blinkRunnable, 530)
@@ -2978,5 +3058,6 @@ class CodeEditorView(context: Context) : View(context) {
         super.onDetachedFromWindow()
         blinkHandler.removeCallbacks(blinkRunnable)
         cancelLongPressRunnable()
+        cancelPendingKeyboardShow()
     }
 }
