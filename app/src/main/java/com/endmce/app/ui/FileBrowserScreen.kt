@@ -92,6 +92,7 @@ fun FileBrowserScreen(state: AppState) {
     var drawerOpen by remember { mutableStateOf(false) }
     var showPathJump by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<File?>(null) }
     var pickerMode by remember { mutableStateOf("copy") }
     var propertiesTarget by remember { mutableStateOf<File?>(null) }
@@ -469,7 +470,10 @@ fun FileBrowserScreen(state: AppState) {
     if (showPathJump) {
         BrowserPathJumpDialog(state = state, onDismiss = { showPathJump = false })
     }
-    // ---- 右上角子菜单：刷新 / 排序方式（二级页）/ 设置 ----
+    if (showDetails) {
+        BrowserDetailsDialog(state = state, onDismiss = { showDetails = false })
+    }
+    // ---- 右上角子菜单：刷新 / 详细 / 排序方式（二级页）/ 设置 ----
     if (showMenu) {
         FlatGroupMenuDialog(
             title = "文件浏览",
@@ -477,6 +481,7 @@ fun FileBrowserScreen(state: AppState) {
                 MenuGroup(
                     listOf(
                         MenuEntry("刷新", IconKind.Refresh) { state.refreshTree() },
+                        MenuEntry("详细", IconKind.Info) { showDetails = true },
                     ),
                 ),
                 MenuGroup(
@@ -798,7 +803,8 @@ private fun TreeRow(
                     fontSize = 9.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.5f, fill = false),
+                    // 新 meta 更长（类型 · 大小 · 项数 · 建/改时间），放宽一点宽度，名称仍优先。
+                    modifier = Modifier.weight(0.95f, fill = false),
                 )
             }
             if (active) {

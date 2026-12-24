@@ -3,9 +3,17 @@ package com.endmce.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,11 +47,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.endmce.app.AppState
-import com.endmce.app.FileDetails
+import com.endmce.app.DetailedInfo
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 /** Lightweight folder chooser used by "复制到…" / "移动到…". */
 @Composable
@@ -184,16 +194,41 @@ fun FileConflictDialog(
     }
 }
 
-/** Detailed file properties dialog. */
+/**
+ * Loading state for the asynchronous details read (IO thread, cancellable by
+ * leaving composition).
+ */
+internal sealed class DetailsState {
+    object Loading : DetailsState()
+    data class Ready(val info: DetailedInfo) : DetailsState()
+    object Failed : DetailsState()
+}
+
+/** Reads details without letting a failure (or cancellation) reach the UI. */
+internal suspend fun loadDetailsState(read: suspend () -> DetailedInfo): DetailsState = try {
+    DetailsState.Ready(read())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    DetailsState.Failed
+}
+
+/**
+ * Detailed file properties dialog. Details are loaded off the main thread
+ * (MediaStore lookup + recursive folder walk) and cancelled when the dialog
+ * leaves composition.
+ */
 @Composable
 fun FilePropertiesDialog(file: File, state: AppState, onDismiss: () -> Unit) {
-    val info: FileDetails = remember(file.absolutePath) { state.fileDetails(file) }
     val context = LocalContext.current
+    val detailState by produceState<DetailsState>(DetailsState.Loading, file.absolutePath) {
+        value = loadDetailsState { state.loadDetails(file) }
+    }
     FlatDialog(onDismiss) {
         DialogTitle("属性与详细")
         Spacer(Modifier.height(4.dp))
         Text(
-            text = info.name,
+            text = file.name,
             color = Palette.TextMid,
             fontSize = 11.5.sp,
             maxLines = 1,
@@ -206,27 +241,51 @@ fun FilePropertiesDialog(file: File, state: AppState, onDismiss: () -> Unit) {
                 .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            PropRow("名称", info.name)
-            PropRow("路径", info.path, onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("path", info.path))
-                state.toast("已复制路径")
-            })
-            PropRow("类型", info.typeLabel + if (info.privileged) " · Root/Shizuku" else "")
-            if (info.isDir) {
-                PropRow("大小", "${info.childCount} 项")
-            } else {
-                PropRow("大小", "${formatDetailSize(info.size)}（${info.size} 字节）")
+            when (val s = detailState) {
+                is DetailsState.Ready -> {
+                    val d = s.info.details
+                    val st = s.info.stats
+                    PropRow("名称", d.name)
+                    PropRow("路径", d.path, onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("path", d.path))
+                        state.toast("已复制路径")
+                    })
+                    PropRow("类型", d.typeLabel + if (d.privileged) " · Root/Shizuku" else "")
+                    PropRow("创建时间", formatDetailTime(d.created))
+                    PropRow("修改时间", formatDetailTime(d.modified))
+                    if (s.info.directoryLike) {
+                        val prefix = if (st.complete) "" else "≥ "
+                        PropRow(
+                            label = "大小",
+                            value = "$prefix${formatDetailSize(st.totalBytes)}（${st.totalBytes} 字节）",
+                            note = if (st.complete) null else "统计未完成（达到时间或条目上限）",
+                        )
+                        PropRow(
+                            label = "项目",
+                            value = "${st.fileCount} 个文件 · ${st.dirCount} 个文件夹",
+                            note = if (st.complete) null else "统计未完成",
+                        )
+                    } else {
+                        PropRow("大小", "${formatDetailSize(d.size)}（${d.size} 字节）")
+                    }
+                    val perms = buildList {
+                        if (d.readable) add("可读")
+                        if (d.writable) add("可写")
+                        if (d.executable) add("可执行")
+                    }.joinToString(" / ").ifEmpty { "无权限" }
+                    PropRow("权限", perms)
+                    PropRow("隐藏", if (d.hidden) "是" else "否")
+                    PropRow("状态", if (d.exists) "存在" else "不存在")
+                }
+                DetailsState.Loading -> DetailsLoading()
+                DetailsState.Failed -> Text(
+                    text = "无法读取详细信息",
+                    color = Palette.TextLow,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
             }
-            PropRow("修改时间", formatDetailTime(info.modified))
-            val perms = buildList {
-                if (info.readable) add("可读")
-                if (info.writable) add("可写")
-                if (info.executable) add("可执行")
-            }.joinToString(" / ").ifEmpty { "无权限" }
-            PropRow("权限", perms)
-            PropRow("隐藏", if (info.hidden) "是" else "否")
-            PropRow("状态", if (info.exists) "存在" else "不存在")
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -235,12 +294,30 @@ fun FilePropertiesDialog(file: File, state: AppState, onDismiss: () -> Unit) {
     }
 }
 
+/** Label + value row shared by the properties dialog and the 「详细」 dialog. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PropRow(label: String, value: String, onClick: (() -> Unit)? = null) {
+internal fun PropRow(
+    label: String,
+    value: String,
+    note: String? = null,
+    mono: Boolean = label == "路径" || label == "名称",
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null || onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = { onClick?.invoke() },
+                        onLongClick = { onLongClick?.invoke() },
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -250,24 +327,55 @@ private fun PropRow(label: String, value: String, onClick: (() -> Unit)? = null)
             fontSize = 11.5.sp,
             modifier = Modifier.width(66.dp),
         )
-        Text(
-            text = value,
-            color = Palette.TextHi,
-            fontSize = 12.sp,
-            fontFamily = if (label == "路径" || label == "名称") FontFamily.Monospace else FontFamily.Default,
-            modifier = Modifier.weight(1f),
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = value,
+                color = Palette.TextHi,
+                fontSize = 12.sp,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            )
+            if (!note.isNullOrEmpty()) {
+                Text(
+                    text = note,
+                    color = Palette.TextLow,
+                    fontSize = 10.sp,
+                )
+            }
+        }
+    }
+}
+
+/** Placeholder shown while the (possibly slow) details are being read. */
+@Composable
+internal fun DetailsLoading(text: String = "正在读取详细…") {
+    val pulse = rememberInfiniteTransition(label = "detailsLoading")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Reverse),
+        label = "detailsLoadingAlpha",
+    )
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(text = text, color = Palette.TextLow, fontSize = 11.5.sp)
+        Spacer(Modifier.height(7.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .clip(ShapeSmall)
+                .background(Palette.Accent.copy(alpha = alpha)),
         )
     }
 }
 
-private fun formatDetailSize(bytes: Long): String = when {
+internal fun formatDetailSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
     bytes < 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0))
     else -> String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
-private fun formatDetailTime(ms: Long): String {
+internal fun formatDetailTime(ms: Long): String {
     if (ms <= 0L) return "—"
     return try {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(ms))

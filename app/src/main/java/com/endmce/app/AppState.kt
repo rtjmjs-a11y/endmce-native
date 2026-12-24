@@ -11,7 +11,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.storage.StorageManager
+import android.system.Os
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -39,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -76,6 +79,7 @@ data class FsEntry(
     val isDir: Boolean,
     val size: Long,
     val modified: Long,
+    val created: Long = 0L,
 )
 
 data class QuickFolder(val label: String, val path: String, val needsPrivilege: Boolean = false)
@@ -107,6 +111,7 @@ data class FileDetails(
     val isDir: Boolean,
     val exists: Boolean,
     val size: Long,
+    val created: Long,
     val modified: Long,
     val readable: Boolean,
     val writable: Boolean,
@@ -115,6 +120,57 @@ data class FileDetails(
     val childCount: Int,
     val typeLabel: String,
     val privileged: Boolean,
+)
+
+/** Row-level detail fields selectable in the browser's 「详细」 dialog. */
+enum class FileDetailOption(val label: String) {
+    SIZE("大小"),
+    CREATED("创建时间"),
+    MODIFIED("修改时间"),
+    TYPE("类型"),
+    COUNT("项数"),
+}
+
+/** Which detail fields are appended to each row's right-hand meta text. */
+data class RowDetailOptions(
+    val size: Boolean = true,
+    val created: Boolean = true,
+    val modified: Boolean = false,
+    val type: Boolean = false,
+    val count: Boolean = true,
+) {
+    fun isEnabled(option: FileDetailOption): Boolean = when (option) {
+        FileDetailOption.SIZE -> size
+        FileDetailOption.CREATED -> created
+        FileDetailOption.MODIFIED -> modified
+        FileDetailOption.TYPE -> type
+        FileDetailOption.COUNT -> count
+    }
+
+    fun with(option: FileDetailOption, enabled: Boolean): RowDetailOptions = when (option) {
+        FileDetailOption.SIZE -> copy(size = enabled)
+        FileDetailOption.CREATED -> copy(created = enabled)
+        FileDetailOption.MODIFIED -> copy(modified = enabled)
+        FileDetailOption.TYPE -> copy(type = enabled)
+        FileDetailOption.COUNT -> copy(count = enabled)
+    }
+}
+
+/** Recursive size/count statistics for a folder (or archive container). */
+data class DirectoryStats(
+    val totalBytes: Long = 0L,
+    val fileCount: Int = 0,
+    val dirCount: Int = 0,
+    /** False when the walk hit its time/entry budget or an unreadable subtree. */
+    val complete: Boolean = true,
+)
+
+/** Full details for the 「详细」 panel and properties dialog. */
+data class DetailedInfo(
+    val details: FileDetails,
+    val stats: DirectoryStats,
+    /** True for folders and archive containers (their size is recursive). */
+    val directoryLike: Boolean,
 )
 
 /** Visible row kinds in the expandable file tree. */
@@ -258,6 +314,11 @@ class AppState(private val context: Context) {
     @Volatile private var sortFieldValue = FileSortField.NAME
     @Volatile private var sortAscValue = true
 
+    // ---- file browser row detail fields (persisted) ----
+    var rowDetailOptions by mutableStateOf(RowDetailOptions())
+        private set
+    @Volatile private var rowDetailValue = RowDetailOptions()
+
     // ---- crash / background recovery: atomic draft snapshots + session metadata ----
     private val recoveryDir = File(context.filesDir, "recovery")
     private val draftsDir = File(recoveryDir, "drafts")
@@ -271,6 +332,7 @@ class AppState(private val context: Context) {
     init {
         loadBookmarks()
         loadSortPrefs()
+        loadRowDetailOptions()
         loadShortcuts()
         // Probe Root/Shizuku and listen for Shizuku grants before anything runs on the UI thread.
         PrivilegedFs.prewarm()
@@ -809,6 +871,129 @@ class AppState(private val context: Context) {
     private fun remoteToEntry(r: RemoteEntry): FsEntry =
         FsEntry(File(r.path), r.path, r.name, r.isDir, r.size, r.modified)
 
+    /** Canonical shared-storage path used as the MediaStore `_data` key. */
+    private fun canonicalSharedPath(path: String): String {
+        val primary = Environment.getExternalStorageDirectory()?.absolutePath?.trimEnd('/') ?: return path
+        return when {
+            path == "/sdcard" -> primary
+            path.startsWith("/sdcard/") -> primary + path.removePrefix("/sdcard")
+            path == "/mnt/sdcard" -> primary
+            path.startsWith("/mnt/sdcard/") -> primary + path.removePrefix("/mnt/sdcard")
+            path == "/storage/self/primary" -> primary
+            path.startsWith("/storage/self/primary/") -> primary + path.removePrefix("/storage/self/primary")
+            else -> path
+        }
+    }
+
+    private fun lstatCtimeMs(path: String): Long {
+        return try {
+            val st = Os.lstat(path)
+            val ms = st.st_ctime * 1000L
+            if (ms > 0L) ms else 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    /**
+     * Best-effort creation time: MediaStore DATE_ADDED (kept across mtime
+     * changes on shared storage) batched by absolute path.
+     */
+    private fun mediaStoreCreatedTimes(paths: List<String>): Map<String, Long> {
+        if (paths.isEmpty()) return emptyMap()
+        val out = HashMap<String, Long>()
+        try {
+            val collection = if (Build.VERSION.SDK_INT >= 29) {
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.Files.getContentUri("external")
+            }
+            @Suppress("DEPRECATION")
+            val dataCol = MediaStore.MediaColumns.DATA
+            val dateCol = MediaStore.MediaColumns.DATE_ADDED
+            val unique = paths.distinct()
+            for (chunk in unique.chunked(300)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val selection = "$dataCol IN ($placeholders)"
+                try {
+                    context.contentResolver.query(
+                        collection,
+                        arrayOf(dataCol, dateCol),
+                        selection,
+                        chunk.toTypedArray(),
+                        null,
+                    )?.use { c ->
+                        val dataIdx = c.getColumnIndex(dataCol)
+                        val dateIdx = c.getColumnIndex(dateCol)
+                        if (dataIdx >= 0 && dateIdx >= 0) {
+                            while (c.moveToNext()) {
+                                val p = c.getString(dataIdx) ?: continue
+                                val sec = c.getLong(dateIdx)
+                                if (sec > 0L) out[p] = sec * 1000L
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun populateCreatedTimes(entries: MutableList<FsEntry>) {
+        if (entries.isEmpty()) return
+        val queryPaths = ArrayList<String>()
+        val canonicalByIndex = HashMap<Int, String>()
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.path.contains(ArchiveFs.SEP)) continue
+            val direct = try {
+                e.file.exists()
+            } catch (_: Throwable) {
+                false
+            }
+            if (!direct) continue
+            val cp = canonicalSharedPath(e.path)
+            if (isSharedStoragePath(cp)) {
+                queryPaths.add(cp)
+                canonicalByIndex[i] = cp
+            }
+        }
+        val mediaTimes = if (queryPaths.isEmpty()) emptyMap() else mediaStoreCreatedTimes(queryPaths)
+        for (i in entries.indices) {
+            val e = entries[i]
+            val created = if (i in canonicalByIndex) {
+                mediaTimes[canonicalByIndex[i]] ?: lstatCtimeMs(e.path)
+            } else {
+                val direct = try {
+                    e.file.exists()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (direct) lstatCtimeMs(e.path) else 0L
+            }
+            if (created > 0L) entries[i] = e.copy(created = created)
+        }
+    }
+
+    /** Resolve creation time for a single direct path (MediaStore first, ctime fallback). */
+    private fun resolveCreatedTimeForPath(path: String): Long {
+        if (ArchiveFs.isVirtual(path)) return 0L
+        val direct = try {
+            File(path).exists()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!direct) return 0L
+        val canonical = canonicalSharedPath(path)
+        if (isSharedStoragePath(canonical)) {
+            val hit = mediaStoreCreatedTimes(listOf(canonical))[canonical]
+            if (hit != null && hit > 0L) return hit
+        }
+        return lstatCtimeMs(path)
+    }
+
     /**
      * List a directory. Android/data & Android/obb go through the privileged
      * bridge (Root / Shizuku) whenever available; other paths use the direct
@@ -864,6 +1049,7 @@ class AppState(private val context: Context) {
                 }
                 FsEntry(f, f.absolutePath, f.name, isDir, size, time)
             }.toMutableList()
+            if (rowDetailValue.created) populateCreatedTimes(mapped)
             addAndroidDirPlaceholders(path, mapped)
             return mapped
         }
@@ -982,6 +1168,50 @@ class AppState(private val context: Context) {
     fun fileSortLabel(): String =
         "${fileSortField.label} · ${if (fileSortAscending) "升序" else "降序"}"
 
+    private fun loadRowDetailOptions() {
+        val defaults = RowDetailOptions()
+        val options = RowDetailOptions(
+            size = prefs.getBoolean("rowDetailSize", defaults.size),
+            created = prefs.getBoolean("rowDetailCreated", defaults.created),
+            modified = prefs.getBoolean("rowDetailModified", defaults.modified),
+            type = prefs.getBoolean("rowDetailType", defaults.type),
+            count = prefs.getBoolean("rowDetailCount", defaults.count),
+        )
+        rowDetailOptions = options
+        rowDetailValue = options
+    }
+
+    private fun saveRowDetailOptions(options: RowDetailOptions) {
+        prefs.edit()
+            .putBoolean("rowDetailSize", options.size)
+            .putBoolean("rowDetailCreated", options.created)
+            .putBoolean("rowDetailModified", options.modified)
+            .putBoolean("rowDetailType", options.type)
+            .putBoolean("rowDetailCount", options.count)
+            .apply()
+    }
+
+    fun setRowDetailOption(option: FileDetailOption, enabled: Boolean) {
+        val current = rowDetailOptions
+        val next = current.with(option, enabled)
+        if (next == current) return
+        rowDetailOptions = next
+        rowDetailValue = next
+        saveRowDetailOptions(next)
+        invalidateCaches()
+        rebuildTreeAsync()
+    }
+
+    fun resetRowDetailOptions() {
+        val defaults = RowDetailOptions()
+        if (rowDetailOptions == defaults) return
+        rowDetailOptions = defaults
+        rowDetailValue = defaults
+        saveRowDetailOptions(defaults)
+        invalidateCaches()
+        rebuildTreeAsync()
+    }
+
     private fun appendChildren(
         out: MutableList<TreeNode>,
         dir: File,
@@ -1024,15 +1254,11 @@ class AppState(private val context: Context) {
             val archiveContainer = !isDir && ArchiveFs.isArchiveFile(p)
             val container = isDir || archiveContainer
             val isExp = container && exp[p] == true
-            val meta: String = when {
-                archiveContainer -> if (isExp) "RW 模组包 / 压缩包" else "RW 模组包 / 压缩包 · 点击展开"
-                isDir -> {
-                    val cached = synchronized(cacheLock) { childrenCache[p] }
-                    if (cached != null) "文件夹 · ${cached.size} 项" else "文件夹"
-                }
-                else -> "${formatSize(e.size)} · ${formatTime(e.modified)}"
-            }
             val f = File(p)
+            // Warm the child cache first so an expanded folder's row meta can
+            // include its item count on the very first render.
+            if (isExp) childrenOf(f)
+            val meta = buildRowMeta(e, archiveContainer)
             out.add(
                 TreeNode(
                     kind = if (container) TreeNodeKind.Dir else TreeNodeKind.File,
@@ -1047,6 +1273,34 @@ class AppState(private val context: Context) {
             )
             if (isExp) appendChildren(out, f, depth + 1, exp, granted)
         }
+    }
+
+    /** Right-hand row meta according to the persisted display options. */
+    private fun buildRowMeta(e: FsEntry, archiveContainer: Boolean): String {
+        val o = rowDetailValue
+        val parts = ArrayList<String>(5)
+        if (archiveContainer) {
+            if (o.type) parts.add("压缩包")
+            if (o.size) parts.add(formatSize(e.size))
+        } else if (e.isDir) {
+            parts.add("文件夹")
+            if (o.count) {
+                val cached = synchronized(cacheLock) { childrenCache[e.path] }
+                if (cached != null) parts.add("${cached.size} 项")
+            }
+        } else {
+            if (o.type) {
+                val dot = e.name.lastIndexOf('.')
+                val ext = if (dot > 0 && dot < e.name.length - 1) {
+                    e.name.substring(dot + 1).uppercase(Locale.ROOT)
+                } else ""
+                parts.add(if (ext.isEmpty()) "文件" else ext)
+            }
+            if (o.size) parts.add(formatSize(e.size))
+        }
+        if (o.created && e.created > 0L) parts.add("建 ${formatTime(e.created)}")
+        if (o.modified && e.modified > 0L) parts.add("改 ${formatTime(e.modified)}")
+        return parts.joinToString(" · ")
     }
 
     private fun computeVisibleNodes(exp: Map<String, Boolean>, granted: Boolean): List<TreeNode> {
@@ -2220,6 +2474,22 @@ class AppState(private val context: Context) {
 
     fun activeDirLabel(): String = activeDirTarget().absolutePath
 
+    /** Friendly name for the current folder (storage place label / archive root / dir name). */
+    fun activeDirTitle(): String {
+        val p = activeDirLabel()
+        browserPlaces().firstOrNull { it.path == p }?.let { return it.label }
+        if (ArchiveFs.isVirtual(p)) {
+            val entry = ArchiveFs.entryOf(p)
+            if (entry.isEmpty()) return File(ArchiveFs.archiveOf(p)).name + "（压缩包）"
+            return entry.substringAfterLast('/')
+        }
+        return try {
+            File(p).name.ifEmpty { p }
+        } catch (_: Throwable) {
+            p
+        }
+    }
+
     fun validateName(rawName: String): String? {
         val name = rawName.trim()
         if (name.isEmpty()) {
@@ -2891,6 +3161,7 @@ class AppState(private val context: Context) {
                 isDir = isDir,
                 exists = exists,
                 size = st?.size ?: 0L,
+                created = 0L,
                 modified = st?.modified ?: 0L,
                 readable = exists,
                 writable = exists,
@@ -2929,6 +3200,7 @@ class AppState(private val context: Context) {
                 isDir = isDir,
                 exists = exists,
                 size = st?.size ?: 0L,
+                created = 0L,
                 modified = st?.modified ?: 0L,
                 readable = mode != null && exists,
                 writable = mode != null && exists,
@@ -2967,15 +3239,79 @@ class AppState(private val context: Context) {
             isDir = isDir,
             exists = directExists,
             size = size,
+            created = if (directExists) resolveCreatedTimeForPath(path) else 0L,
             modified = modified,
             readable = try { file.canRead() } catch (e: Exception) { false },
             writable = try { file.canWrite() } catch (e: Exception) { false },
             executable = try { file.canExecute() } catch (e: Exception) { false },
             hidden = try { file.isHidden } catch (e: Exception) { file.name.startsWith(".") },
             childCount = children,
-            typeLabel = typeLabelFor(file.name, isDir),
+            typeLabel = if (!isDir && ArchiveFs.isArchiveFile(path)) "压缩包（RW 模组包）" else typeLabelFor(file.name, isDir),
             privileged = false,
         )
+    }
+
+    /**
+     * Detailed info for the 「详细」 panel and the properties dialog. Runs the
+     * potentially slow MediaStore lookup / recursive folder walk off the main
+     * thread; callers can cancel by leaving composition.
+     */
+    suspend fun loadDetails(file: File): DetailedInfo = withContext(Dispatchers.IO) {
+        val details = fileDetails(file)
+        val directoryLike = isDirectoryPath(details.path) || details.isDir
+        val stats = when {
+            !details.exists -> DirectoryStats()
+            directoryLike -> computeDirectoryStats(details.path)
+            else -> DirectoryStats(
+                totalBytes = details.size,
+                fileCount = 1,
+                dirCount = 0,
+                complete = true,
+            )
+        }
+        DetailedInfo(details, stats, directoryLike)
+    }
+
+    suspend fun loadActiveDirDetails(): DetailedInfo = loadDetails(File(activeDirLabel()))
+
+    private suspend fun computeDirectoryStats(rootPath: String): DirectoryStats = withContext(Dispatchers.IO) {
+        val started = SystemClock.elapsedRealtime()
+        var bytes = 0L
+        var files = 0
+        var dirs = 0
+        var complete = true
+        val stack = ArrayDeque<Pair<String, Int>>()
+        stack.add(rootPath to 0)
+        val visited = HashSet<String>()
+        val maxEntries = 200_000
+        while (stack.isNotEmpty()) {
+            ensureActive()
+            if (files + dirs >= maxEntries || SystemClock.elapsedRealtime() - started > 8000L) {
+                complete = false
+                break
+            }
+            val (path, depth) = stack.removeLast()
+            if (depth > 64 || !visited.add(path)) {
+                complete = false
+                continue
+            }
+            val entries = listEntries(path)
+            if (entries == null) {
+                complete = false
+                continue
+            }
+            for (e in entries) {
+                if (e.name == ".seeded") continue
+                if (e.isDir) {
+                    dirs++
+                    stack.add(e.path to depth + 1)
+                } else {
+                    files++
+                    if (e.size > 0L) bytes += e.size
+                }
+            }
+        }
+        DirectoryStats(bytes, files, dirs, complete)
     }
 
     private fun typeLabelFor(name: String, isDir: Boolean): String {
