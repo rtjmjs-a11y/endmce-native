@@ -638,6 +638,13 @@ private class ZoomImageView(context: Context) : ImageView(context) {
 
     fun setMediaDrawable(d: Drawable?) {
         cancelAnim()
+        if (d != null) {
+            // 防模糊化：像素画/放大查看时关闭位图双线性过滤，保持最近邻锐利像素。
+            try {
+                d.setFilterBitmap(false)
+            } catch (_: Throwable) {
+            }
+        }
         setImageDrawable(d)
         if (d == null) return
         if (Build.VERSION.SDK_INT >= 28 && d is android.graphics.drawable.AnimatedImageDrawable) {

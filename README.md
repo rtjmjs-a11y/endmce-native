@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn9**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn10**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -40,6 +40,7 @@
 | endpix 图像编辑桥修复（pn9） | 「endpix 编辑」改为**内容 URI 优先的双通道传输**：图像先复制到 endmce 私有缓存 `cache/endpix_bridge/`，通过 `FileProvider` 生成 `content://` URI 并随 Intent 授予 endpix 读写权限（同时用 `ClipData` + `<queries>` 保证授权送达），附带 `loadUri` / `endmceTargetUri` 及旧版兼容的 `loadPath` / `endmceTarget` Download 暂存路径（直写失败时回退 MediaStore Downloads）；文件名清洗并截断，避免特殊字符/过长路径。endpix 侧（pn624+ 工作树）同步支持 `loadUri` 内容 URI 加载与 `endmceTargetUri` 写回（不再需要端侧共享存储权限），保存返回后 endmce 可通过内容 URI/缓存文件读取并写回原图。解决 Android 16/17 或未授予 endpix「所有文件访问」时 endpix 报「加载失败」的问题 |
 | 快速目录 QQ/TIM（Android 16/17 修复） | 「RW mods / TIM 下载 / QQ 目录」快捷目录改为**后台线程异步解析与跳转**：不再在界面线程执行 `su` / Shizuku（根探测先 `waitFor` 再读输出、Shizuku `waitForTimeout` 8s 保护、模式缓存 2.5s），杜绝点击卡死；候选路径覆盖公有 `Tencent/TIMfile_recv|QQfile_recv`、`Android/media/...`、`Download/QQ|TIM` 与 Android 11+/16/17 实际使用的 `Android/data/com.tencent.mobileqq|tim/.../Tencent/...`（含 `files/` 变体，并支持浅层自动查找）；Shizuku 权限弹窗返回后自动重试定位，Android/data 无 Shizuku/Root 时给出明确提示不卡死；跳转后自动展开祖先目录并把文件树滚动到目标行（多次重试直至可见）。注：Android 16/17 上 QQ/TIM 下载位于系统受限的 Android/data，按系统规则仍需 Shizuku 或 Root 才能读取 |
 | 媒体查看界面（pn7 重做，m4 设计） | 图像/视频/音效打开界面全面重做：统一顶栏 + 舞台区 + 底部可收起信息卡（折叠/展开保留尺寸/分辨率/时长/大小/格式/修改/完整路径；折叠时仍显示摘要）。图像：全区域查看、双指缩放/拖动/双击 2.5× 动画、适应窗口按钮、缩放百分比胶囊、2.8s 手势提示、GIF/WebP 动图、endpix 编辑。视频：TextureView+MediaPlayer 保持比例、点击画面播放/暂停、中央大播放键淡出、底部自绘进度条+时间、播完重播、亮屏、错误卡片。音频：扁平旋转唱片（播放时才转）+律动声波条、标题、真实格式探测（实际容器/编码/采样率/声道/时长/码率）、扩展名不符 Warning 胶囊、Seek/±5 秒/重播，顶栏与播放器内均有「音效转换」入口 |
+| 图像防模糊化（pn10） | 图像查看器写入 Drawable 前调用 `setFilterBitmap(false)`：缩放/放大查看图像（尤其像素画/游戏素材）时关闭双线性过滤，改用最近邻采样保持像素边缘锐利、不糊；静态 PNG/JPG/WebP 与动图均生效，endpix 编辑返回重新加载后同样锐利 |
 | 内置纠正化音效转换（pn7） | 音效查看器内「音效转换」：按文件头+轨道探测真实格式（扩展名不符时提示并纠正，如 `.mp3` 实际 WAV → OGG/WAV）；输出 **OGG（Opus 48kHz）** 或 **WAV（无损 PCM16 保留源采样率/声道）**；OGG 五档：最强压缩 24kbps 单声道（默认）、高压缩 64、均衡 128、高音质 192、极致 320（非最强保持源声道），显示规格/预计大小；转换在同目录生成不重名文件（重名自动 `(1)`，支持普通目录、Android/data 高权限目录与压缩包虚拟路径），进度条、成功卡片（输出名/路径/打开转换结果）、失败提示；`AudioConvert` 用 MediaExtractor/MediaCodec/MediaMuxer 本地文件路径实现。真机验证：2s 44.1k 立体声 WAV 假 `.mp3` → OGG 最强压缩 24kbps 单声道 9,184B（Opus 48kHz 单声道 00:02，可播放），OGG→WAV 得到 RIFF PCM16 单声道 48kHz 193,340B |
 | 笔尖形选区光标 + 「待填入」助手（pn7） | 编辑器选区手柄改为**笔尖形（fountain-pen nib）**：笔尖锚定字符边界、笔身在下，带中缝与气孔；拖动时把手指位置通过笔尖抓取偏移映射回文本（不再因笔身在下而跳行），记录拖拽另一端点绝对位置（交叉/收拢后仍可继续拉选），按最近手柄命中，边缘自动滚动，按下高亮当前手柄，松手保留选区。光标位于 RW 字段行或存在选区时显示**光标助手卡片**：顶部预览当前行代码（选区或字段值高亮、光标位置竖线），下方「待填入」按钮，点击展开显示该字段按代码表推导的允许填写内容与快捷值（boolean true/false、enum/enum(s) 选项提取、integer/enum、time 0/0s/0.5/1/1s、techLevel 0–3、strictLevel 0–1、color 模板、price(s)、logic、特殊值 IGNORE 等；未知字段亦提示）；点选选项直接替换该行值并保留注释/缩进，一步撤销；展开时暂时收起右下角代码检查面板避免遮挡 |
 | 选区与剪贴板（MT 手感） | 长按选词 / 双击选词（震动反馈）、蓝色选区高亮 + 水滴形拖拽手柄（`CodeEditorView.handlePath`：尖端锚定选区边界、下方圆球 + 真实双层扁平投影 + 白色中心钉点，替换原先「线+圆圈」简版；可分别拖动锚点与焦点，28dp 命中半径）、选区下方快捷键条自动切换为「剪切 / 复制 / 翻译 / 粘贴 / 全选 / 取消」；输入、回车、退格、删除、粘贴均按「替换选区」语义处理（Rust 单步撤销）；无选区时也可用键条「粘贴」或菜单「全选」 |
