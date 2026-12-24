@@ -822,36 +822,63 @@ fun EditorScreen(state: AppState) {
     // ------------------------------------------------------------ dialogs
     if (showMenu) {
         val dirtyCount = state.tabs.count { it.dirty }
-        FlatMenuDialog(
+        // 精简后的右上角菜单（12 项 → 6 项 + 「更多…」二级页）：
+        //   文件：另存为 / 导出…、全部保存
+        //   跳转与显示：跳转到行…、字体大小、代码表
+        //   更多…：全选、切换语言、模组代码补全、关于 endmce
+        // 查找 / 替换 → 顶栏放大镜；翻译 / 全选 → 选区快捷条；关闭标签 → 标签栏 ✕；
+        // 切换语言另有状态栏语言行入口；代码表另有右边缘左滑手势。
+        FlatGroupMenuDialog(
             title = tab.title,
-            items = listOf(
-                MenuItem("另存为 / 导出…", IconKind.Export) {
-                    exportDocId = tab.docId
-                    exportLauncher.launch(tab.title)
-                },
-                MenuItem("查找 / 替换", IconKind.Search) { searchOpen = true },
-                MenuItem("跳转到行…", IconKind.GotoLine) { showGoLine = true },
-                MenuItem("全选", IconKind.Check) { editorRef.value?.selectAll() },
-                MenuItem(
-                    "翻译选中文字",
-                    IconKind.Language,
-                    enabled = meta?.hasSelection == true,
-                ) { openSelectedTranslation() },
-                MenuItem("字体大小", IconKind.Font, trailing = "${state.editorFontSize} sp") { showFont = true },
-                MenuItem("切换语言", IconKind.Language, trailing = languageName) { showLang = true },
-                MenuItem(
-                    "模组代码补全",
-                    IconKind.Check,
-                    trailing = if (state.rwCompletionEnabled) "开" else "关",
-                ) { state.toggleRwCompletion() },
-                MenuItem("代码表", IconKind.Language) { codeTableOpen = true },
-                MenuItem("全部保存", IconKind.Save, trailing = "$dirtyCount 个未保存", enabled = dirtyCount > 0) {
-                    state.saveAll()
-                },
-                MenuItem("关闭标签", IconKind.Close) {
-                    if (tab.dirty) closeRequest = true else state.closeTab(state.activeTab)
-                },
-                MenuItem("关于 endmce", IconKind.Info) { showAbout = true },
+            groups = listOf(
+                MenuGroup(
+                    listOf(
+                        MenuEntry("另存为 / 导出…", IconKind.Export) {
+                            exportDocId = tab.docId
+                            exportLauncher.launch(tab.title)
+                        },
+                        MenuEntry(
+                            label = "全部保存",
+                            icon = IconKind.Save,
+                            trailing = if (dirtyCount > 0) "$dirtyCount 个未保存" else null,
+                            enabled = dirtyCount > 0,
+                        ) { state.saveAll() },
+                    ),
+                ),
+                MenuGroup(
+                    listOf(
+                        MenuEntry("跳转到行…", IconKind.GotoLine) { showGoLine = true },
+                        MenuEntry("字体大小", IconKind.Font, trailing = "${state.editorFontSize} sp") { showFont = true },
+                        MenuEntry("代码表", IconKind.FileSheet) { codeTableOpen = true },
+                    ),
+                ),
+                MenuGroup(
+                    listOf(
+                        MenuEntry(
+                            label = "更多…",
+                            icon = IconKind.More,
+                            submenu = listOf(
+                                MenuGroup(
+                                    listOf(
+                                        MenuEntry("全选", IconKind.Check) { editorRef.value?.selectAll() },
+                                        MenuEntry("切换语言", IconKind.Language, trailing = languageName) { showLang = true },
+                                        MenuEntry(
+                                            label = "模组代码补全",
+                                            icon = IconKind.FileCode,
+                                            trailing = if (state.rwCompletionEnabled) "开" else "关",
+                                            trailingAccent = state.rwCompletionEnabled,
+                                        ) { state.toggleRwCompletion() },
+                                    ),
+                                ),
+                                MenuGroup(
+                                    listOf(
+                                        MenuEntry("关于 endmce", IconKind.Info) { showAbout = true },
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
             ),
             onDismiss = { showMenu = false },
         )

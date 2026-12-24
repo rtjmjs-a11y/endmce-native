@@ -456,7 +456,10 @@ class CodeEditorView(context: Context) : View(context) {
             dispToRaw = dispToRaw.toIntArray(),
             cellAt = cellVals.toIntArray(),
             cells = cells,
-            annotation = if (annotationsEnabled) RwAnnotations.describe(raw, macroCtx) else "",
+            // Inline annotations keep only the part before `·` (no trailing summary/notes).
+            annotation = if (annotationsEnabled) {
+                RwAnnotations.describe(raw, macroCtx).substringBefore("·").trim()
+            } else "",
             rootLinks = if (annotationsEnabled) parseRootLinks(raw) else emptyList(),
         )
     }
@@ -673,13 +676,14 @@ class CodeEditorView(context: Context) : View(context) {
             drawSearchHighlights(canvas, dl, cacheStarts.getOrElse(rel) { -1 }, top, baseLineHeight)
             drawSelectionHighlight(canvas, dl, cacheStarts.getOrElse(rel) { -1 }, top, baseLineHeight)
 
-            // Small inline annotation row under the code line (fixed to the text-area
-            // left edge; local x = scrollPxX maps to screen textLeft after translate).
+            // Small inline annotation row under the code line — anchored to the
+            // content's left edge (local x = 0, scrolls horizontally with the code),
+            // not pinned to the screen viewport.
             if (annotationsEnabled && dl.annotation.isNotEmpty()) {
                 val afm = annotationPaint.fontMetrics
                 val annTop = top + baseLineHeight
                 val annBase = annTop + (annotationHeight - (afm.descent - afm.ascent)) / 2f - afm.ascent
-                canvas.drawText(dl.annotation, scrollPxX, annBase, annotationPaint)
+                canvas.drawText(dl.annotation, 0f, annBase, annotationPaint)
             }
 
             if (dl.cells == 0 || dl.display.isEmpty()) continue
