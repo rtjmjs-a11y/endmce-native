@@ -201,7 +201,7 @@ fun FileBrowserScreen(state: AppState) {
                         },
                     )
                 }
-                item(key = "tree-footer") { Spacer(Modifier.height(28.dp)) }
+                item(key = "tree-footer") { Spacer(Modifier.height(14.dp)) }
             }
         }
         FileBrowserBottomBar(
@@ -666,9 +666,10 @@ private fun TreeRow(
     onLongClick: () -> Unit,
 ) {
     val isHint = node.kind == TreeNodeKind.Hint
-    val rowHeight = if (isHint) 36.dp else 54.dp
-    val indent: Dp = 15.dp
-    val railStart: Dp = 13.dp
+    val rowHeight = if (isHint) 26.dp else 34.dp
+    val leadStart: Dp = 6.dp
+    val indent: Dp = 8.dp
+    val railStart: Dp = 9.dp
     val interaction = remember { MutableInteractionSource() }
     val chevronRotation by animateFloatAsState(
         targetValue = if (node.expanded) 90f else 0f,
@@ -703,54 +704,54 @@ private fun TreeRow(
     ) {
         if (isHint) {
             val isGrant = node.key.startsWith("hint-grant:")
-            Spacer(Modifier.width(8.dp + indent * node.depth + 26.dp))
+            Spacer(Modifier.width(leadStart + indent * node.depth + 18.dp))
             if (isGrant) {
-                FlatIcon(IconKind.Lock, Palette.Accent, Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
+                FlatIcon(IconKind.Lock, Palette.Accent, Modifier.size(11.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = "开启「所有文件访问」权限",
                     color = Palette.Accent,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    modifier = Modifier.padding(end = 14.dp),
+                    modifier = Modifier.padding(end = 10.dp),
                 )
             } else {
                 Text(
                     text = node.name,
                     color = Palette.TextLow,
-                    fontSize = 11.5.sp,
+                    fontSize = 10.5.sp,
                     fontStyle = FontStyle.Italic,
                     maxLines = 1,
-                    modifier = Modifier.padding(end = 14.dp),
+                    modifier = Modifier.padding(end = 10.dp),
                 )
             }
         } else {
-            Spacer(Modifier.width(8.dp + indent * node.depth))
+            Spacer(Modifier.width(leadStart + indent * node.depth))
             // chevron slot
-            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                 if (node.kind == TreeNodeKind.Root || node.kind == TreeNodeKind.Dir) {
                     FlatIcon(
                         kind = IconKind.ChevronRight,
                         tint = Palette.TextMid,
-                        modifier = Modifier.size(14.dp).rotate(chevronRotation),
+                        modifier = Modifier.size(11.dp).rotate(chevronRotation),
                     )
                 }
             }
-            Spacer(Modifier.width(2.dp))
+            Spacer(Modifier.width(1.dp))
             // badge
             when (node.kind) {
                 TreeNodeKind.Root, TreeNodeKind.Dir -> Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(ShapeMedium)
+                        .size(22.dp)
+                        .clip(ShapeSmall)
                         .background(if (node.kind == TreeNodeKind.Root) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     FlatIcon(
                         kind = IconKind.Folder,
                         tint = Palette.Accent,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
                 TreeNodeKind.File -> {
@@ -760,26 +761,28 @@ private fun TreeRow(
                             path = node.path,
                             name = node.name,
                             isVideo = mediaKind == "video",
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(22.dp),
                             refreshToken = mediaRefresh,
                         )
                     } else {
-                        FileTypeBadge(node.name, size = 32.dp, iconSize = 18.dp)
+                        FileTypeBadge(node.name, size = 22.dp, iconSize = 13.dp)
                     }
                 }
                 else -> {}
             }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = node.name,
-                    color = Palette.TextHi,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (node.kind == TreeNodeKind.Root) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.width(6.dp))
+            // single-line layout: name takes the free space, meta trails it.
+            Text(
+                text = node.name,
+                color = Palette.TextHi,
+                fontSize = 12.5.sp,
+                fontWeight = if (node.kind == TreeNodeKind.Root) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (node.meta.isNotEmpty()) {
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = node.meta,
                     color = when {
@@ -788,28 +791,29 @@ private fun TreeRow(
                         active -> Palette.TextMid
                         else -> Palette.TextLow
                     },
-                    fontSize = 11.sp,
+                    fontSize = 9.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.5f, fill = false),
                 )
             }
             if (active) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .clip(ShapeSmall)
                         .background(Palette.AccentSoft)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = "目标",
                         color = Palette.Accent,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
         }
     }
 }
