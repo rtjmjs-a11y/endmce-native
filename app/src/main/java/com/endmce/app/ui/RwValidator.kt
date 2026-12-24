@@ -39,18 +39,8 @@ object RwValidator {
     private val LOGIC_SAFE_RE = Regex("^[A-Za-z0-9_\\s.()+\\-*/%<>=!&|,:@$'\"\\[\\]{}`]+$")
     private val CJK_RE = Regex("[\\u3400-\\u9fff\\uf900-\\ufaff]")
 
-    /** Logic block keywords recognised by the structure/if checker. */
-    private val LOGIC_WORDS = setOf(
-        "if", "then", "elif", "else", "fi",
-        "for", "while", "do", "done",
-        "case", "in", "esac",
-    )
-
     /** Common action/logic keys used by RW templates that are not in the unit sheet. */
     private val EXTRA_LOGIC_KEYS = setOf("logic", "condition")
-
-    /** Logic expression / statement context (used to decide where if/else keywords are expected). */
-    private val LOGIC_KEY_WORDS = setOf("if", "then", "elif", "else", "fi", "for", "while", "do", "done", "case", "esac", "in", "function")
 
     private data class DupCandidate(
         val line: Int,
@@ -148,7 +138,7 @@ object RwValidator {
                 else -> -1
             }
             if (sep < 0) {
-                // Bare logic statements (if … then … fi / functions / closing braces) are valid lines.
+                // Bare `if …` logic lines (code-table logic) are valid lines without a colon.
                 if (!isLogicLineStart(trimmed)) {
                     val end = line.substring(0, codeLimit).trimEnd().length
                     issues.add(
@@ -276,42 +266,70 @@ object RwValidator {
     }
 
     private fun isLogicLineStart(trimmed: String): Boolean {
-        if (trimmed == "}" || trimmed == "{") return true
         var j = 0
         while (j < trimmed.length && (trimmed[j].isLetter() || trimmed[j].isDigit() || trimmed[j] == '_')) j++
         val first = trimmed.substring(0, j).lowercase()
-        return first in LOGIC_KEY_WORDS
+        return first == "if" && "if" in logicOperators()
     }
 
     // ---------------------------------------------------- structure checks
 
-    private data class StructToken(val word: String, val line: Int, val col: Int)
+    private enum class LogicKind { OPERAND, OP, LP, RP, OTHER }
 
-    private data class OpenBracket(val ch: Char, val line: Int, val col: Int, val logicContext: Boolean)
-
-    private data class LogicFrame(
-        val kind: String,
+    private data class LogicToken(
+        val kind: LogicKind,
+        val word: String,
         val line: Int,
         val col: Int,
-        var hasThen: Boolean = false,
-        var hasElse: Boolean = false,
-        var hasDo: Boolean = false,
+    )
+
+    private data class OpenBracket(
+        val ch: Char,
+        val line: Int,
+        val col: Int,
+        val logicOpen: Boolean,
     )
 
     /**
-     * Checks brackets / quotes across the whole document and validates the
-     * structure of boolean/control statements (`if … then … [elif … then …]
-     * [else …] fi`, `for/while … do … done`, `case … esac`).
+     * Logic operators come straight from the game code table (`rw_codes.tsv`
+     * kind `e` entries whose type is `IfEvent` / `connect`: currently
+     * if / and / or / not). Nothing outside the table is invented — there is
+     * no then / elif / fi / for / while grammar here.
+     */
+    private fun logicOperators(): Set<String> {
+        val out = HashSet<String>()
+        try {
+            for (item in RwCompletion.allItems()) {
+                if (item.kind != "e") continue
+                val type = item.type.trim().lowercase()
+                if (type == "ifevent" || type == "connect") {
+                    val code = item.code.trim().lowercase()
+                    if (code.isNotEmpty()) out.add(code)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    /**
+     * Checks:
+     *  - brackets `() [] {}` across lines and quote/backtick closure (single,
+     *    double, triple-quoted and backtick forms), ignoring comments and
+     *    quoted text;
+     *  - logic operator composition using ONLY the game code table operators
+     *    (if / and / or / not): `if` needs a following condition, `and` / `or`
+     *    need operands on both sides, `not` needs an operand. There is no
+     *    then/elif/else/fi/for/while/case grammar.
      *
-     * Logic keywords are only interpreted inside real logic contexts (values of
+     * Logic operators are recognised only inside real logic contexts (values of
      * logic/condition keys, `$(...)` / `%{...}` / backtick expressions, or bare
-     * `if …` statement lines) so ordinary prose in `name:` / `displayText:` is
-     * never mistaken for control flow.
+     * `if …` lines), so ordinary prose in `name:` / `displayText:` is untouched.
      */
     private fun validateStructure(lines: List<String>): List<RwIssue> {
         val out = ArrayList<RwIssue>()
         val brackets = ArrayList<OpenBracket>()
-        val tokens = ArrayList<StructToken>()
+        val ops = logicOperators()
         var triple: String? = null
         var tripleLine = 0
         var tripleCol = 0
@@ -323,104 +341,39 @@ object RwValidator {
             out.add(RwIssue(line, s, e, msg))
         }
 
-        fun runTokens(toks: List<StructToken>, frames: MutableList<LogicFrame>) {
-            for (tok in toks) {
-                val w = tok.word
-                when (w) {
-                    "if" -> frames.add(LogicFrame("if", tok.line, tok.col))
-                    "elif" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || top.kind != "if") {
-                            add(tok.line, tok.col, 4, "elif 没有对应的 if")
-                        } else {
-                            if (!top.hasThen) add(tok.line, tok.col, 4, "if 缺少 then")
-                            if (top.hasElse) add(tok.line, tok.col, 4, "elif 不能出现在 else 之后")
-                            top.hasThen = false
+        fun validateLogicTokens(toks: List<LogicToken>) {
+            fun canStart(t: LogicToken?): Boolean =
+                t != null && (t.kind == LogicKind.OPERAND || t.kind == LogicKind.LP ||
+                    (t.kind == LogicKind.OP && t.word == "not"))
+            fun canEnd(t: LogicToken?): Boolean =
+                t != null && (t.kind == LogicKind.OPERAND || t.kind == LogicKind.RP)
+            for ((idx, t) in toks.withIndex()) {
+                if (t.kind != LogicKind.OP) continue
+                when (t.word) {
+                    "if" -> {
+                        if (!canStart(toks.getOrNull(idx + 1))) {
+                            add(t.line, t.col, t.word.length, "if 缺少条件")
                         }
                     }
-                    "then" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || top.kind != "if") {
-                            add(tok.line, tok.col, 4, "then 没有对应的 if")
-                        } else if (top.hasThen) {
-                            add(tok.line, tok.col, 4, "重复的 then")
-                        } else {
-                            top.hasThen = true
+                    "not" -> {
+                        if (!canStart(toks.getOrNull(idx + 1))) {
+                            add(t.line, t.col, t.word.length, "not 缺少条件")
                         }
                     }
-                    "else" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || top.kind != "if") {
-                            add(tok.line, tok.col, 4, "else 没有对应的 if")
-                        } else {
-                            if (!top.hasThen) add(tok.line, tok.col, 4, "if 缺少 then")
-                            else if (top.hasElse) add(tok.line, tok.col, 4, "重复的 else")
-                            top.hasElse = true
+                    "and", "or" -> {
+                        if (!canEnd(toks.getOrNull(idx - 1))) {
+                            add(t.line, t.col, t.word.length, "${t.word} 缺少左侧条件")
                         }
-                    }
-                    "fi" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || top.kind != "if") {
-                            add(tok.line, tok.col, 2, "fi 没有对应的 if")
-                        } else {
-                            if (!top.hasThen) add(tok.line, tok.col, 2, "if 缺少 then")
-                            frames.removeAt(frames.size - 1)
-                        }
-                    }
-                    "for" -> frames.add(LogicFrame("for", tok.line, tok.col))
-                    "while" -> frames.add(LogicFrame("while", tok.line, tok.col))
-                    "do" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || (top.kind != "for" && top.kind != "while")) {
-                            add(tok.line, tok.col, 2, "do 没有对应的 for/while")
-                        } else {
-                            top.hasDo = true
-                        }
-                    }
-                    "done" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || (top.kind != "for" && top.kind != "while")) {
-                            add(tok.line, tok.col, 4, "done 没有对应的 for/while")
-                        } else {
-                            if (!top.hasDo) add(tok.line, tok.col, 4, "${top.kind} 缺少 do")
-                            frames.removeAt(frames.size - 1)
-                        }
-                    }
-                    "case" -> frames.add(LogicFrame("case", tok.line, tok.col))
-                    "esac" -> {
-                        val top = frames.lastOrNull()
-                        if (top == null || top.kind != "case") {
-                            add(tok.line, tok.col, 4, "esac 没有对应的 case")
-                        } else {
-                            frames.removeAt(frames.size - 1)
+                        if (!canStart(toks.getOrNull(idx + 1))) {
+                            add(t.line, t.col, t.word.length, "${t.word} 缺少右侧条件")
                         }
                     }
                 }
-            }
-        }
-
-        fun reportLeftovers(frames: List<LogicFrame>) {
-            for (f in frames) {
-                val msg = when (f.kind) {
-                    // RW expression form `$(if cond then a else b)` needs no trailing fi;
-                    // statement form without else still requires fi.
-                    "if" -> when {
-                        !f.hasThen -> "if 缺少 then"
-                        f.hasElse -> null
-                        else -> "if 缺少 else 或 fi"
-                    }
-                    "for" -> "for 缺少 done"
-                    "while" -> "while 缺少 done"
-                    "case" -> "case 缺少 esac"
-                    else -> "${f.kind} 未闭合"
-                }
-                if (msg != null) add(f.line, f.col, f.kind.length, msg)
             }
         }
 
         for ((lineNo, line) in lines.withIndex()) {
             val trimmed = line.trim()
-            // Determine whether this is a logic key value line / bare logic statement.
             var logicValueStart = -1
             var bareLogic = false
             if (triple == null) {
@@ -430,9 +383,7 @@ object RwValidator {
                     val codeTrim = (if (hash >= 0) line.substring(0, hash) else line).trim()
                     if (SECTION_RE.matchEntire(codeTrim) != null) continue
                 }
-                if (trimmed.startsWith("@define") || trimmed.startsWith("@global")) {
-                    // Macro lines: only check syntax inside $()/%{}/backtick, no bare keywords.
-                } else {
+                if (!trimmed.startsWith("@define") && !trimmed.startsWith("@global")) {
                     val firstNonSpace = line.indexOfFirst { !it.isWhitespace() }
                     val firstHash = line.indexOf('#', firstNonSpace)
                     val codeLimit = if (firstHash >= 0) firstHash else line.length
@@ -461,7 +412,10 @@ object RwValidator {
 
             var i = 0
             var logicNest = 0
-            val lineTokens = ArrayList<StructToken>()
+            val lineTokens = ArrayList<LogicToken>()
+            fun inLogic(pos: Int): Boolean =
+                logicNest > 0 || bareLogic || (logicValueStart >= 0 && pos >= logicValueStart)
+
             if (triple != null) {
                 val closeIdx = line.indexOf(triple, i)
                 if (closeIdx < 0) continue
@@ -472,12 +426,12 @@ object RwValidator {
             while (i < line.length) {
                 val c = line[i]
                 if (c == '#') break
-                // triple quotes / normal quotes
                 if (c == '"' || c == '\'') {
                     val tri = if (i + 2 < line.length && line[i + 1] == c && line[i + 2] == c) {
                         "$c$c$c"
                     } else null
                     if (tri != null) {
+                        if (inLogic(i)) lineTokens.add(LogicToken(LogicKind.OPERAND, tri, lineNo, i))
                         val close = line.indexOf(tri, i + 3)
                         if (close < 0) {
                             triple = tri
@@ -490,6 +444,7 @@ object RwValidator {
                         continue
                     }
                     val q = c
+                    if (inLogic(i)) lineTokens.add(LogicToken(LogicKind.OPERAND, q.toString(), lineNo, i))
                     var j = i + 1
                     var closed = false
                     while (j < line.length) {
@@ -514,6 +469,7 @@ object RwValidator {
                     continue
                 }
                 if (c == '`') {
+                    if (inLogic(i)) lineTokens.add(LogicToken(LogicKind.OPERAND, "`", lineNo, i))
                     var j = i + 1
                     var closed = false
                     while (j < line.length) {
@@ -533,14 +489,15 @@ object RwValidator {
                         i = line.length
                         break
                     }
-                    collectLogicWords(line, i + 1, j - 1, lineNo, lineTokens)
                     i = j
                     continue
                 }
-                // brackets
                 if (c == '(' || c == '[' || c == '{') {
                     val isLogicOpen = (c == '(' && i > 0 && line[i - 1] == '$') ||
                         (c == '{' && i > 0 && line[i - 1] == '%')
+                    if ((inLogic(i) || isLogicOpen) && c == '(') {
+                        lineTokens.add(LogicToken(LogicKind.LP, "(", lineNo, i))
+                    }
                     if (isLogicOpen) logicNest++
                     brackets.add(OpenBracket(c, lineNo, i, isLogicOpen))
                     i++
@@ -552,59 +509,52 @@ object RwValidator {
                         ']' -> '['
                         else -> '{'
                     }
+                    if (inLogic(i) && c == ')') {
+                        lineTokens.add(LogicToken(LogicKind.RP, ")", lineNo, i))
+                    }
                     if (brackets.isEmpty()) {
                         add(lineNo, i, 1, "多余的右括号：$c")
                     } else {
                         val top = brackets.removeAt(brackets.size - 1)
                         if (top.ch != want) {
-                            add(
-                                lineNo, i, 1,
-                                "括号不匹配：$c 对应应有 ${closeCharOf(top.ch)}",
-                            )
-                        } else if (top.logicContext && logicNest > 0) {
+                            add(lineNo, i, 1, "括号不匹配：$c 对应应有 ${closeCharOf(top.ch)}")
+                        } else if (top.logicOpen && logicNest > 0) {
                             logicNest--
                         }
                     }
                     i++
                     continue
                 }
+                if (c.isDigit()) {
+                    var j = i + 1
+                    while (j < line.length && (line[j].isDigit() || line[j] == '.')) j++
+                    if (inLogic(i)) {
+                        lineTokens.add(LogicToken(LogicKind.OPERAND, line.substring(i, j), lineNo, i))
+                    }
+                    i = j
+                    continue
+                }
                 if (c.isLetter() || c == '_') {
                     var j = i + 1
                     while (j < line.length && (line[j].isLetterOrDigit() || line[j] == '_')) j++
-                    if (logicNest > 0 || bareLogic || (logicValueStart >= 0 && i >= logicValueStart)) {
-                        val word = line.substring(i, j).lowercase()
-                        if (word in LOGIC_WORDS) {
-                            lineTokens.add(StructToken(word, lineNo, i))
-                            if (word == "if" || word == "elif" || word == "while") {
-                                var p = j
-                                while (p < line.length && line[p].isWhitespace()) p++
-                                var q = p
-                                while (q < line.length && (line[q].isLetterOrDigit() || line[q] == '_')) q++
-                                val nextW = if (q > p) line.substring(p, q).lowercase() else ""
-                                if (p < line.length && (
-                                        nextW in setOf("then", "else", "fi", "elif", "do", "done") ||
-                                            line[p] == ')'
-                                        )
-                                ) {
-                                    add(lineNo, i, word.length, "$word 缺少条件")
-                                }
-                            }
+                    if (inLogic(i)) {
+                        val raw = line.substring(i, j)
+                        val lower = raw.lowercase()
+                        if (lower in ops) {
+                            lineTokens.add(LogicToken(LogicKind.OP, lower, lineNo, i))
+                        } else {
+                            lineTokens.add(LogicToken(LogicKind.OPERAND, raw, lineNo, i))
                         }
                     }
                     i = j
                     continue
                 }
+                if (inLogic(i) && c in "+-*/%<>=!&|?,") {
+                    lineTokens.add(LogicToken(LogicKind.OTHER, c.toString(), lineNo, i))
+                }
                 i++
             }
-            if (bareLogic) {
-                tokens.addAll(lineTokens)
-            } else if (lineTokens.isNotEmpty()) {
-                // Key-value logic expressions / macros are single-line statements:
-                // validate each line's if/then/else structure independently.
-                val localFrames = ArrayList<LogicFrame>()
-                runTokens(lineTokens, localFrames)
-                reportLeftovers(localFrames)
-            }
+            if (lineTokens.isNotEmpty()) validateLogicTokens(lineTokens)
         }
 
         if (triple != null) {
@@ -613,11 +563,6 @@ object RwValidator {
         for (b in brackets) {
             add(b.line, b.col, 1, "括号未闭合：${b.ch}")
         }
-
-        // Bare logic statement lines may span multiple lines (if … then … fi across lines).
-        val frames = ArrayList<LogicFrame>()
-        runTokens(tokens, frames)
-        reportLeftovers(frames)
         return out
     }
 
@@ -625,28 +570,6 @@ object RwValidator {
         '(' -> ')'
         '[' -> ']'
         else -> '}'
-    }
-
-    private fun collectLogicWords(
-        line: String,
-        from: Int,
-        toExclusive: Int,
-        lineNo: Int,
-        out: MutableList<StructToken>,
-    ) {
-        var i = from
-        while (i < toExclusive) {
-            val c = line[i]
-            if (c.isLetter() || c == '_') {
-                var j = i + 1
-                while (j < toExclusive && (line[j].isLetterOrDigit() || line[j] == '_')) j++
-                val w = line.substring(i, j).lowercase()
-                if (w in LOGIC_WORDS) out.add(StructToken(w, lineNo, i))
-                i = j
-            } else {
-                i++
-            }
-        }
     }
 
     private fun isCommentLine(trimmed: String): Boolean =
