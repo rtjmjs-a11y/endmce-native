@@ -21,6 +21,7 @@ enum class IconKind {
     FileCode, FileText, FileMarkdown, FileBraces, FileConfig, FileTerminal,
     FileImage, FileVideo, FileAudio, FileApk, FileArchive, FileDoc,
     FileSheet, FileSlides, FileBinary, FileUnknown,
+    Menu, Sort, Storage, SdCard,
 }
 
 /**
@@ -293,6 +294,34 @@ fun FlatIcon(kind: IconKind, tint: Color, modifier: Modifier = Modifier) {
                 rect(5f, 11f, 14f, 9f, fill = false)
                 circle(12f, 15f, 1.3f, fill = true)
                 line(12f, 15f, 12f, 17.5f)
+            }
+            // ---- 浏览器顶栏 / 侧栏用到的扁平图标（同一套线宽与方头风格） ----
+            IconKind.Menu -> {
+                line(4f, 6.5f, 20f, 6.5f)
+                line(4f, 12f, 20f, 12f)
+                line(4f, 17.5f, 20f, 17.5f)
+            }
+            IconKind.Sort -> {
+                // 三条递减的条目 + 右侧降序箭头
+                line(4f, 6.5f, 13f, 6.5f)
+                line(4f, 12f, 10.5f, 12f)
+                line(4f, 17.5f, 8f, 17.5f)
+                line(18f, 4.5f, 18f, 19.5f)
+                poly(15f, 16f, 18f, 19.6f, 21f, 16f)
+            }
+            IconKind.Storage -> {
+                // 存储卷：机身 + 分隔线 + 指示灯
+                rect(3.5f, 5f, 17f, 14f)
+                line(3.5f, 13.2f, 20.5f, 13.2f, 1.8f)
+                circle(16.6f, 16.2f, 1.2f, fill = true)
+                line(6.5f, 16.2f, 11f, 16.2f, 1.8f)
+            }
+            IconKind.SdCard -> {
+                // 存储卡：切角卡片 + 触点
+                poly(6f, 3f, 15f, 3f, 19f, 7f, 19f, 21f, 6f, 21f, close = true)
+                line(9.2f, 7.2f, 9.2f, 11.2f, 1.8f)
+                line(12.2f, 7.2f, 12.2f, 11.2f, 1.8f)
+                line(15.2f, 8.6f, 15.2f, 11.2f, 1.8f)
             }
             // ---- file-type glyphs (flat line, 24x24 grid, same stroke language) ----
             IconKind.FileCode -> {

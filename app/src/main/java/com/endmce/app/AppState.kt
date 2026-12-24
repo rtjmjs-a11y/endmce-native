@@ -80,7 +80,18 @@ data class FsEntry(
 
 data class QuickFolder(val label: String, val path: String, val needsPrivilege: Boolean = false)
 
+/** A top-level storage location shown in the browser side drawer. */
+data class BrowserPlace(val label: String, val path: String, val storage: Boolean = false)
+
 data class Bookmark(val path: String, val name: String, val isDir: Boolean)
+
+/** File-browser sort field; folders always stay grouped before files. */
+enum class FileSortField(val label: String) {
+    NAME("名称"),
+    SIZE("大小"),
+    TIME("修改时间"),
+    TYPE("类型"),
+}
 
 /** Result of converting the currently open audio file (AppState.convertCurrentAudio). */
 data class AudioConvertOutcome(
@@ -238,6 +249,15 @@ class AppState(private val context: Context) {
     // ---- side bookmarks (persisted) ----
     val bookmarks = mutableStateListOf<Bookmark>()
 
+    // ---- file browser sorting (persisted) ----
+    var fileSortField by mutableStateOf(FileSortField.NAME)
+        private set
+    var fileSortAscending by mutableStateOf(true)
+        private set
+    // Snapshot-free mirrors read by background tree workers.
+    @Volatile private var sortFieldValue = FileSortField.NAME
+    @Volatile private var sortAscValue = true
+
     // ---- crash / background recovery: atomic draft snapshots + session metadata ----
     private val recoveryDir = File(context.filesDir, "recovery")
     private val draftsDir = File(recoveryDir, "drafts")
@@ -250,6 +270,7 @@ class AppState(private val context: Context) {
 
     init {
         loadBookmarks()
+        loadSortPrefs()
         loadShortcuts()
         // Probe Root/Shizuku and listen for Shizuku grants before anything runs on the UI thread.
         PrivilegedFs.prewarm()
@@ -894,12 +915,72 @@ class AppState(private val context: Context) {
         val listed = listEntries(key)
         if (listed == null) return null
         val filtered = listed.filter { it.name != ".seeded" }
-        val sorted = filtered.sortedWith(
-            compareBy<FsEntry> { !it.isDir }.thenBy { it.name.lowercase(Locale.ROOT) }
-        )
+        val sorted = filtered.sortedWith(entryComparator())
         synchronized(cacheLock) { childrenCache[key] = sorted }
         return sorted
     }
+
+    /** Folders first, then by the selected persisted field and direction. */
+    private fun entryComparator(): Comparator<FsEntry> {
+        val field = sortFieldValue
+        val ascending = sortAscValue
+        val primary = when (field) {
+            FileSortField.NAME -> compareBy<FsEntry> { it.name.lowercase(Locale.ROOT) }
+            FileSortField.SIZE -> compareBy<FsEntry> { it.size }
+            FileSortField.TIME -> compareBy<FsEntry> { it.modified }
+            FileSortField.TYPE -> compareBy<FsEntry> {
+                if (it.isDir) "" else {
+                    val dot = it.name.lastIndexOf('.')
+                    if (dot >= 0 && dot < it.name.length - 1) {
+                        it.name.substring(dot + 1).lowercase(Locale.ROOT)
+                    } else {
+                        ""
+                    }
+                }
+            }
+        }
+        val ordered = if (ascending) primary else primary.reversed()
+        return compareBy<FsEntry> { !it.isDir }
+            .then(ordered)
+            .thenBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    private fun loadSortPrefs() {
+        val storedField = prefs.getString("browserSortField", FileSortField.NAME.name)
+        val field = try {
+            FileSortField.valueOf(storedField ?: FileSortField.NAME.name)
+        } catch (_: Throwable) {
+            FileSortField.NAME
+        }
+        val ascending = prefs.getBoolean("browserSortAsc", true)
+        fileSortField = field
+        fileSortAscending = ascending
+        sortFieldValue = field
+        sortAscValue = ascending
+    }
+
+    @kotlin.jvm.JvmName("applyFileSortField")
+    fun setFileSortField(field: FileSortField) {
+        if (fileSortField == field) return
+        fileSortField = field
+        sortFieldValue = field
+        prefs.edit().putString("browserSortField", field.name).apply()
+        invalidateCaches()
+        rebuildTreeAsync()
+    }
+
+    @kotlin.jvm.JvmName("applyFileSortAscending")
+    fun setFileSortAscending(ascending: Boolean) {
+        if (fileSortAscending == ascending) return
+        fileSortAscending = ascending
+        sortAscValue = ascending
+        prefs.edit().putBoolean("browserSortAsc", ascending).apply()
+        invalidateCaches()
+        rebuildTreeAsync()
+    }
+
+    fun fileSortLabel(): String =
+        "${fileSortField.label} · ${if (fileSortAscending) "升序" else "降序"}"
 
     private fun appendChildren(
         out: MutableList<TreeNode>,
@@ -1169,6 +1250,191 @@ class AppState(private val context: Context) {
         } else {
             toast("目录不存在或无法访问")
         }
+    }
+
+    /**
+     * Storage locations for the browser's left side drawer: app workspace,
+     * phone storage (内部存储) and, when accessible, a mounted removable SD card.
+     */
+    fun browserPlaces(): List<BrowserPlace> {
+        val out = ArrayList<BrowserPlace>()
+        out.add(BrowserPlace("应用工作区", workspaceDir.absolutePath, false))
+        val primary = Environment.getExternalStorageDirectory()
+        if (primary != null) {
+            out.add(BrowserPlace("内部存储", primary.absolutePath, true))
+            if (allFilesGranted && Build.VERSION.SDK_INT >= 30) {
+                try {
+                    val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                    sm?.storageVolumes?.forEach { vol ->
+                        try {
+                            if (!vol.isPrimary && vol.state == Environment.MEDIA_MOUNTED) {
+                                val d = vol.directory
+                                if (d != null && d.absolutePath != primary.absolutePath &&
+                                    out.none { it.path == d.absolutePath }
+                                ) {
+                                    out.add(BrowserPlace("存储卡", d.absolutePath, true))
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return out
+    }
+
+    /** Open a drawer storage place; asks for all-files access first when needed. */
+    fun openBrowserPlace(place: BrowserPlace) {
+        if (place.storage && !allFilesGranted) {
+            toast("请先开启「所有文件访问」权限")
+            openAllFilesSettings()
+            return
+        }
+        selectDir(File(place.path))
+    }
+
+    /** True for paths on shared storage that need 「所有文件访问」 on modern Android. */
+    private fun isSharedStoragePath(path: String): Boolean {
+        val p = path.trimEnd('/')
+        return p == "/sdcard" || p.startsWith("/sdcard/") ||
+            p == "/storage" || p.startsWith("/storage/") ||
+            p == "/mnt/sdcard" || p.startsWith("/mnt/sdcard/")
+    }
+
+    /**
+     * Normalize a user typed path from the path bar: trims quotes, accepts
+     * `file://` URIs, `~` (workspace), relative paths (resolved against the
+     * current folder), archive `foo.zip!/entry` paths and `..` segments.
+     */
+    private fun normalizeInputPath(raw: String): String? {
+        var s = raw.trim().trim('"', '\'')
+        if (s.isEmpty()) return null
+        if (s.startsWith("content://") || s.startsWith("http://") || s.startsWith("https://")) return null
+        if (s.startsWith("file://")) {
+            s = try {
+                Uri.parse(s).path ?: return null
+            } catch (_: Throwable) {
+                return null
+            }
+        }
+        s = s.replace('\\', '/')
+        if (s == "~" || s.startsWith("~/")) {
+            s = workspaceDir.absolutePath + s.removePrefix("~")
+        }
+        if (!s.startsWith("/")) {
+            val base = activeDirTarget().absolutePath
+            s = when {
+                ArchiveFs.isArchiveFile(base) -> "$base${ArchiveFs.SEP}$s"
+                ArchiveFs.isVirtual(base) -> {
+                    val (archive, entry) = ArchiveFs.split(base)
+                    val prefix = if (entry.isEmpty()) "$archive${ArchiveFs.SEP}" else "$archive${ArchiveFs.SEP}$entry/"
+                    prefix + s
+                }
+                base.endsWith("/") -> base + s
+                else -> "$base/$s"
+            }
+        }
+        val sep = ArchiveFs.SEP
+        val bang = s.indexOf(sep)
+        val fsInput = if (bang >= 0) s.substring(0, bang) else s
+        val entryInput = if (bang >= 0) s.substring(bang + sep.length) else null
+        val fsPath = fsInput
+        if (fsPath.isEmpty()) return null
+        val segs = ArrayList<String>()
+        for (seg in fsPath.split('/')) {
+            when (seg) {
+                "", "." -> {}
+                ".." -> if (segs.isNotEmpty()) segs.removeAt(segs.size - 1)
+                else -> segs.add(seg)
+            }
+        }
+        var normalized = if (segs.isEmpty()) "/" else "/" + segs.joinToString("/")
+        // `/sdcard`, `/mnt/sdcard` and `/storage/self/primary` are aliases of the
+        // primary storage root; canonicalize them so the tree can expand/scroll.
+        val primary = Environment.getExternalStorageDirectory()?.absolutePath?.trimEnd('/')
+        if (primary != null) {
+            for (alias in listOf("/sdcard", "/mnt/sdcard", "/storage/self/primary")) {
+                if (normalized == alias || normalized.startsWith("$alias/")) {
+                    normalized = primary + normalized.substring(alias.length)
+                    break
+                }
+            }
+        }
+        if (entryInput != null) {
+            val entrySegs = ArrayList<String>()
+            for (seg in entryInput.split('/')) {
+                when (seg) {
+                    "", "." -> {}
+                    ".." -> if (entrySegs.isNotEmpty()) entrySegs.removeAt(entrySegs.size - 1)
+                    else -> entrySegs.add(seg)
+                }
+            }
+            normalized = if (entrySegs.isEmpty()) {
+                "$normalized$sep"
+            } else {
+                "$normalized$sep${entrySegs.joinToString("/")}"
+            }
+        }
+        return normalized
+    }
+
+    /**
+     * Jump to a path entered in the top path bar. Returns null on success or
+     * a user-facing error message (the dialog keeps open and shows it inline).
+     */
+    fun jumpToPath(raw: String): String? {
+        if (raw.isBlank()) return "请输入路径"
+        val normalized = normalizeInputPath(raw) ?: return "无法识别的路径（请输入本地路径）"
+        if (normalized == "/") return "请输入具体的文件夹或文件路径"
+        var targetPath = normalized
+        if (ArchiveFs.isVirtual(targetPath)) {
+            // java.io.File drops a trailing slash; represent the archive root
+            // by the archive file path itself (same as a tree click on it).
+            val (archive, entry) = ArchiveFs.split(targetPath)
+            if (entry.isEmpty()) targetPath = archive
+        }
+        if (isSharedStoragePath(targetPath) && !allFilesGranted) {
+            return "请先开启「所有文件访问」权限：$targetPath"
+        }
+        if (isDirectoryPath(targetPath)) {
+            val accessible = if (ArchiveFs.isVirtual(targetPath)) {
+                try {
+                    ArchiveFs.isDir(targetPath)
+                } catch (_: Throwable) {
+                    false
+                }
+            } else {
+                val direct = try {
+                    File(targetPath).isDirectory
+                } catch (_: Throwable) {
+                    false
+                }
+                val archiveFile = try {
+                    ArchiveFs.isArchiveFile(targetPath) && File(targetPath).isFile
+                } catch (_: Throwable) {
+                    false
+                }
+                direct || archiveFile || targetPath == workspaceDir.absolutePath ||
+                    (PrivilegedFs.isRestricted(targetPath) && PrivilegedFs.mode() != null)
+            }
+            if (!accessible) {
+                if (PrivilegedFs.isRestricted(targetPath)) {
+                    return "受系统限制，请先授予 Root / Shizuku 权限：$targetPath"
+                }
+                return "目录不存在或无法访问：$targetPath"
+            }
+            navigateToDir(File(targetPath))
+            return null
+        }
+        if (existsPath(targetPath)) {
+            return if (openFile(File(targetPath))) null else "无法打开文件：$targetPath"
+        }
+        if (PrivilegedFs.isRestricted(targetPath)) {
+            return "路径不存在或受系统限制：$targetPath"
+        }
+        return "路径不存在：$targetPath"
     }
 
     // ------------------------------------------------------ folder navigation (back / forward / up)
@@ -1942,7 +2208,13 @@ class AppState(private val context: Context) {
             d.isDirectory
         } catch (_: Throwable) {
             false
-        } || ArchiveFs.isVirtual(d.absolutePath) || PrivilegedFs.isRestricted(d.absolutePath)
+        } || ArchiveFs.isVirtual(d.absolutePath) ||
+            (ArchiveFs.isArchiveFile(d.absolutePath) && try {
+                d.isFile
+            } catch (_: Throwable) {
+                false
+            }) ||
+            PrivilegedFs.isRestricted(d.absolutePath)
         return if (ok) d else fallbackDir()
     }
 

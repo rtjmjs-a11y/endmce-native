@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.webkit.MimeTypeMap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -25,9 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.endmce.app.AppState
+import com.endmce.app.FileSortField
 import com.endmce.app.TreeNode
 import com.endmce.app.TreeNodeKind
 import java.io.File
@@ -90,7 +89,9 @@ fun FileBrowserScreen(state: AppState) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var target by remember { mutableStateOf<File?>(null) }
     var menuNode by remember { mutableStateOf<TreeNode?>(null) }
-    var bookmarkOpen by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var showPathJump by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<File?>(null) }
     var pickerMode by remember { mutableStateOf("copy") }
     var propertiesTarget by remember { mutableStateOf<File?>(null) }
@@ -125,9 +126,6 @@ fun FileBrowserScreen(state: AppState) {
     // (the scroll position and expansion state are preserved).
     LaunchedEffect(Unit) { state.refreshTree() }
 
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) state.importUri(uri)
-    }
     val legacyPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         state.refreshPermission()
     }
@@ -143,19 +141,16 @@ fun FileBrowserScreen(state: AppState) {
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Palette.Backdrop)) {
-        PathHeader(state)
+        PathHeader(
+            state = state,
+            onOpenDrawer = { drawerOpen = true },
+            onOpenPathJump = { showPathJump = true },
+            onOpenMenu = { showMenu = true },
+        )
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
         if (!state.allFilesGranted) {
             PermissionBanner(onGrant = { requestAccess() })
         }
-        BrowserToolbar(
-            onImport = { importLauncher.launch(arrayOf("*/*")) },
-            onRefresh = { state.refreshTree() },
-            onBookmarks = { bookmarkOpen = true },
-            onSettings = { showSettings = true },
-        )
-        QuickFolderBar(state)
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
 
         val nodes = state.visibleNodes
         if (nodes.isEmpty()) {
@@ -211,9 +206,10 @@ fun FileBrowserScreen(state: AppState) {
         )
     }
 
-    // ---- side bookmark system (slides in from the right) ----
+    // ---- 左侧抽屉：存储位置 / 快捷目录 / 书签（覆盖整个浏览器，含顶栏与底部栏） ----
+    BackHandler(enabled = drawerOpen) { drawerOpen = false }
     AnimatedVisibility(
-        visible = bookmarkOpen,
+        visible = drawerOpen,
         enter = fadeIn(tween(170)),
         exit = fadeOut(tween(130)),
     ) {
@@ -224,16 +220,16 @@ fun FileBrowserScreen(state: AppState) {
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { bookmarkOpen = false },
+                ) { drawerOpen = false },
         )
     }
     AnimatedVisibility(
-        visible = bookmarkOpen,
-        modifier = Modifier.align(Alignment.CenterEnd),
-        enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it },
-        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it },
+        visible = drawerOpen,
+        modifier = Modifier.align(Alignment.CenterStart),
+        enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it },
+        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it },
     ) {
-        BookmarkPanel(state = state, onClose = { bookmarkOpen = false })
+        BrowserSideDrawer(state = state, onClose = { drawerOpen = false })
     }
     }
 
@@ -470,13 +466,81 @@ fun FileBrowserScreen(state: AppState) {
     if (showSettings) {
         SettingsDialog(state = state, onDismiss = { showSettings = false })
     }
+    if (showPathJump) {
+        BrowserPathJumpDialog(state = state, onDismiss = { showPathJump = false })
+    }
+    // ---- 右上角子菜单：刷新 / 排序方式（二级页）/ 设置 ----
+    if (showMenu) {
+        FlatGroupMenuDialog(
+            title = "文件浏览",
+            groups = listOf(
+                MenuGroup(
+                    listOf(
+                        MenuEntry("刷新", IconKind.Refresh) { state.refreshTree() },
+                    ),
+                ),
+                MenuGroup(
+                    listOf(
+                        MenuEntry(
+                            label = "排序方式",
+                            icon = IconKind.Sort,
+                            trailing = state.fileSortLabel(),
+                            submenu = listOf(
+                                MenuGroup(
+                                    FileSortField.values().map { field ->
+                                        val current = state.fileSortField == field
+                                        MenuEntry(
+                                            label = field.label,
+                                            icon = if (current) IconKind.Check else null,
+                                            trailing = if (current) "当前" else null,
+                                            trailingAccent = current,
+                                        ) { state.setFileSortField(field) }
+                                    },
+                                ),
+                                MenuGroup(
+                                    listOf(
+                                        MenuEntry(
+                                            label = "升序",
+                                            icon = if (state.fileSortAscending) IconKind.Check else null,
+                                            trailing = if (state.fileSortAscending) "当前" else null,
+                                            trailingAccent = state.fileSortAscending,
+                                        ) { state.setFileSortAscending(true) },
+                                        MenuEntry(
+                                            label = "降序",
+                                            icon = if (!state.fileSortAscending) IconKind.Check else null,
+                                            trailing = if (!state.fileSortAscending) "当前" else null,
+                                            trailingAccent = !state.fileSortAscending,
+                                        ) { state.setFileSortAscending(false) },
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                MenuGroup(
+                    listOf(
+                        MenuEntry("设置", IconKind.Settings) { showSettings = true },
+                    ),
+                ),
+            ),
+            onDismiss = { showMenu = false },
+        )
+    }
 }
 
 // ------------------------------------------------------------------ header
 
+/**
+ * 顶栏：左上角打开侧栏 / 中间当前路径（点击跳转、长按复制）/ 右上角子菜单。
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PathHeader(state: AppState) {
+private fun PathHeader(
+    state: AppState,
+    onOpenDrawer: () -> Unit,
+    onOpenPathJump: () -> Unit,
+    onOpenMenu: () -> Unit,
+) {
     val context = LocalContext.current
     val path = state.activeDirLabel()
     Row(
@@ -484,29 +548,58 @@ private fun PathHeader(state: AppState) {
             .fillMaxWidth()
             .height(52.dp)
             .background(Palette.Panel)
-            .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-                onLongClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("path", path))
-                    state.toast("已复制路径")
-                },
-            )
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = path,
-            color = Palette.TextHi,
-            fontSize = 12.5.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+        FlatIconButton(
+            icon = IconKind.Menu,
+            description = "打开位置与书签侧栏",
+            tint = Palette.TextHi,
+            size = 44.dp,
+            iconSize = 20.dp,
+            onClick = onOpenDrawer,
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp)
+                .clip(ShapeMedium)
+                .background(Palette.PanelHi)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = Palette.TextHi.copy(alpha = 0.14f)),
+                    onClick = onOpenPathJump,
+                    onLongClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("path", path))
+                        state.toast("已复制路径")
+                    },
+                )
+                .padding(start = 10.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(15.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = path,
+                color = Palette.TextHi,
+                fontSize = 12.5.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            // 可点击提示：点按路径可直接输入其它路径并跳转。
+            FlatIcon(IconKind.Edit, Palette.TextLow, Modifier.size(13.dp))
+        }
+        FlatIconButton(
+            icon = IconKind.More,
+            description = "更多操作",
+            tint = Palette.TextHi,
+            size = 44.dp,
+            iconSize = 20.dp,
+            onClick = onOpenMenu,
         )
     }
 }
@@ -559,93 +652,6 @@ private fun PermissionBanner(onGrant: () -> Unit) {
                 color = Palette.Ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BrowserToolbar(
-    onImport: () -> Unit,
-    onRefresh: () -> Unit,
-    onBookmarks: () -> Unit,
-    onSettings: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ToolButton(IconKind.Import, "导入文件", onImport)
-        ToolButton(IconKind.Bookmark, "书签", onBookmarks)
-        ToolButton(IconKind.Refresh, "刷新", onRefresh)
-        ToolButton(IconKind.Settings, "设置", onSettings)
-    }
-}
-
-@Composable
-private fun ToolButton(icon: IconKind, label: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .clip(ShapeMedium)
-            .background(Palette.PanelHi)
-            .pressable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FlatIcon(icon, Palette.Accent, Modifier.size(14.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = Palette.TextHi, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
-private fun QuickFolderBar(state: AppState) {
-    val folders = state.quickFolders
-    if (folders.isEmpty()) return
-    val activePath = state.activeDirTarget().absolutePath
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        folders.forEach { q ->
-            val active = activePath == q.path
-            Row(
-                modifier = Modifier
-                    .clip(ShapeMedium)
-                    .background(if (active) Palette.AccentSoft else Palette.PanelHi)
-                    .border(1.dp, if (active) Palette.Accent.copy(alpha = 0.55f) else Palette.Line, ShapeMedium)
-                    .pressable { state.onQuickFolderClick(q) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FlatIcon(
-                    kind = IconKind.Folder,
-                    tint = if (active) Palette.Accent else Palette.TextMid,
-                    modifier = Modifier.size(13.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = q.label,
-                    color = if (active) Palette.Accent else Palette.TextHi,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                )
-            }
-        }
-        if (state.quickFolderBusy) {
-            Text(
-                text = "定位中…",
-                color = Palette.TextLow,
-                fontSize = 10.5.sp,
-                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
     }
