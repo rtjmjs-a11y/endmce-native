@@ -22,6 +22,9 @@ import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
 import com.endmce.app.ui.RwCompletion
+import com.endmce.app.ui.ShortcutBarDefaults
+import com.endmce.app.ui.ShortcutButton
+import com.endmce.app.ui.ShortcutCodec
 import com.endmce.app.ui.mediaKindOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +150,33 @@ class AppState(private val context: Context) {
         toast(if (rwCompletionEnabled) "模组代码补全已开启" else "模组代码补全已关闭")
     }
 
+    // ---- configurable bottom shortcut bar (persisted) ----
+    /** Buttons of the editor's bottom shortcut bar; edited in 设置 → 快捷功能栏. */
+    val shortcuts = mutableStateListOf<ShortcutButton>()
+
+    /** Replace the whole bar and persist it (the editor bar re-renders immediately). */
+    fun updateShortcuts(list: List<ShortcutButton>) {
+        shortcuts.clear()
+        shortcuts.addAll(list)
+        saveShortcuts()
+    }
+
+    /** Restore the built-in bar (Tab / 粘贴 / 方向键 / 括号与常用符号). */
+    fun resetShortcuts() {
+        updateShortcuts(ShortcutBarDefaults.defaults())
+        toast("已恢复默认快捷栏")
+    }
+
+    private fun saveShortcuts() {
+        prefs.edit().putString(ShortcutCodec.PREF_KEY, ShortcutCodec.encode(shortcuts)).apply()
+    }
+
+    /** No stored data or damaged JSON → default bar; an empty array stays empty. */
+    private fun loadShortcuts() {
+        val stored = ShortcutCodec.decode(prefs.getString(ShortcutCodec.PREF_KEY, null))
+        shortcuts.addAll(stored ?: ShortcutBarDefaults.defaults())
+    }
+
     // ---- all-files access ----
     var allFilesGranted by mutableStateOf(false)
         private set
@@ -184,6 +214,7 @@ class AppState(private val context: Context) {
 
     init {
         loadBookmarks()
+        loadShortcuts()
         coreVersion = try {
             NativeBridge.nativeVersion()
         } catch (e: Exception) {

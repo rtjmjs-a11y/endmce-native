@@ -125,6 +125,7 @@ fun EditorScreen(state: AppState) {
     var codeTableOpen by remember { mutableStateOf(false) }
     var rootLinkMenu by remember { mutableStateOf<Pair<String, String>?>(null) }
     var translateSource by remember { mutableStateOf<String?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
 
     fun openSelectedTranslation() {
         val text = editorRef.value?.selectedText().orEmpty()
@@ -248,6 +249,50 @@ fun EditorScreen(state: AppState) {
             state.toast(if (n == 0) "没有匹配项" else "已替换 $n 处")
         } catch (e: Exception) {
             state.toast(e.message ?: "替换失败")
+        }
+    }
+
+    // ------------------------------------------- configurable shortcut bar
+    // Ids must stay in sync with ShortcutActions (ui/ShortcutBar.kt).
+
+    fun runShortcutAction(id: String) {
+        val ed = editorRef.value
+        when (id) {
+            "tab" -> ed?.insertTab()
+            "newline" -> ed?.insertNewline()
+            "paste" -> ed?.paste()
+            "copy" -> if (ed?.copySelection() != true) state.toast("没有选中的文字")
+            "cut" -> if (ed?.cutSelection() != true) state.toast("没有选中的文字")
+            "select_all" -> ed?.selectAll()
+            "undo" -> ed?.undo()
+            "redo" -> ed?.redo()
+            "left" -> ed?.moveCursor(-1, 0)
+            "right" -> ed?.moveCursor(1, 0)
+            "up" -> ed?.moveCursor(0, -1)
+            "down" -> ed?.moveCursor(0, 1)
+            "line_start" -> ed?.moveToLineEdge(false)
+            "line_end" -> ed?.moveToLineEdge(true)
+            "backspace" -> ed?.deleteBackward()
+            "delete_forward" -> ed?.deleteForward()
+            "save" -> state.saveTab(tab)
+            "find" -> if (!searchOpen) searchOpen = true
+            "goto_line" -> showGoLine = true
+            "code_table" -> codeTableOpen = true
+            "font_size" -> showFont = true
+            "rw_completion" -> state.toggleRwCompletion()
+            else -> state.toast("未知的快捷行为")
+        }
+    }
+
+    fun runShortcutBinding(binding: ShortcutBinding) {
+        when {
+            binding.isNone -> Unit
+            binding.kind == ShortcutBinding.KIND_TEXT -> {
+                editorRef.value?.insertText(binding.value)
+                // Keep the historical behaviour for paired symbols: caret between the halves.
+                if (isPairToken(binding.value)) editorRef.value?.moveCursor(-1, 0)
+            }
+            else -> runShortcutAction(binding.value)
         }
     }
 
@@ -734,30 +779,32 @@ fun EditorScreen(state: AppState) {
                     editorRef.value?.clearSelectionPublic()
                 }
             } else {
-                AccessoryKey("Tab") { editorRef.value?.insertTab() }
-                AccessoryKey("粘贴") { editorRef.value?.paste() }
-                AccessoryIcon(IconKind.ArrowLeft, "光标左移") { editorRef.value?.moveCursor(-1, 0) }
-                AccessoryIcon(IconKind.ArrowRight, "光标右移") { editorRef.value?.moveCursor(1, 0) }
-                AccessoryIcon(IconKind.ArrowUp, "光标上移") { editorRef.value?.moveCursor(0, -1) }
-                AccessoryIcon(IconKind.ArrowDown, "光标下移") { editorRef.value?.moveCursor(0, 1) }
-                val keys = remember {
-                    listOf(
-                        "{}", "()", "[]", "<>", "\"\"", "''",
-                        ";", ":", "=", "+", "-", "/", "*", "#", "_", ".", ",", "!", "?", "@", "$", "&", "|", "%", "~",
+                // Configurable bar (设置 → 快捷功能栏): tap = short binding, long press = long binding.
+                val buttons = state.shortcuts
+                if (buttons.isEmpty()) {
+                    Text(
+                        text = "快捷栏为空 · 前往设置添加",
+                        color = Palette.TextLow,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(ShapeSmall)
+                            .pressable { showSettings = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
-                }
-                keys.forEach { s ->
-                    AccessoryKey(s) {
-                        val isPair = s.length == 2 && (
-                            (s[0] == '(' && s[1] == ')') ||
-                                (s[0] == '[' && s[1] == ']') ||
-                                (s[0] == '{' && s[1] == '}') ||
-                                (s[0] == '<' && s[1] == '>') ||
-                                (s[0] == '"' && s[1] == '"') ||
-                                (s[0] == '\'' && s[1] == '\'')
-                            )
-                        editorRef.value?.insertText(s)
-                        if (isPair) editorRef.value?.moveCursor(-1, 0)
+                } else {
+                    buttons.forEach { button ->
+                        val longBinding = button.long
+                        val onLong: (() -> Unit)? = if (longBinding.isNone) {
+                            null
+                        } else {
+                            val handler: () -> Unit = { runShortcutBinding(longBinding) }
+                            handler
+                        }
+                        ShortcutKey(
+                            label = displayLabel(button),
+                            onClick = { runShortcutBinding(button.short) },
+                            onLongClick = onLong,
+                        )
                     }
                 }
             }
@@ -990,6 +1037,10 @@ fun EditorScreen(state: AppState) {
         AboutDialog(coreVersion = state.coreVersion, onDismiss = { showAbout = false })
     }
 
+    if (showSettings) {
+        SettingsDialog(state = state, onDismiss = { showSettings = false })
+    }
+
     val translation = translateSource
     if (translation != null) {
         TranslateDialog(
@@ -1001,43 +1052,6 @@ fun EditorScreen(state: AppState) {
                 if (ok) state.toast("已替换为译文")
             },
         )
-    }
-}
-
-@Composable
-private fun AccessoryKey(label: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(ShapeSmall)
-            .background(Palette.PanelHi)
-            .pressable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = Palette.TextHi,
-            fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun AccessoryIcon(kind: IconKind, description: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(32.dp)
-            .width(38.dp)
-            .clip(ShapeSmall)
-            .background(Palette.PanelHi)
-            .pressable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        FlatIcon(kind, Palette.TextMid, Modifier.size(15.dp))
     }
 }
 

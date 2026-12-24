@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn1**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn6**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -34,6 +34,7 @@
 | 行下小字注释（旧说明） | 模组代码文件（`.ini` / `.txt` / `.template` / `mod-info.txt`）每行代码下方自动显示低对比度小字注释（不遮挡代码行）：① 代码表翻译——`[core]`→`节：核心`、`name:`→`名字`、`techLevel:`→`科技等级`、`maxAttackRange:`→`攻击距离`、`self.isMoving()`→`自身在移动`；② 布尔逻辑翻译——`if`→如果、`and`→和、`or`→或者、`not`→非、`then`→则、`else`→否则、`true/false`→真/假、`<=`/`>=`/`<`/`>`/`==`/`!=`/`&&`/`||`/`!` 与已知逻辑函数（如 `condition: $hp < 50 or $ammo >= 10` → `$hp 小于 50 或者 $ammo 大于等于 10`，`isLocked: true` → `锁定：真`） |
 | RW 单位代码实时检查 | `ui/RwValidator.kt`：每次编辑（revision 变化）后台重新校验整个 `.ini` / `.template` / `mod-info.txt`（普通 `.txt` 仅在含已知识别节时校验，避免把说明文本当代码）；检查项：① 节名格式/未知节；② `key:` 缺少冒号、缺少代码名、未知或未写完整的代码名（如 `maxHp` 拼错/截断）；③ 值缺失（`maxHp:`、`maxHp: #注释`）；④ 值类型按代码表 `type` 校验——integer / float / time / boolean / color(`#RRGGBB` / `#AARRGGBB`) / price(s) / 枚举（从代码表 desc 提取英文选项）/ 逻辑表达式等，支持列表；`${…}`、`%{…}`、`$var`、反引号动态值及 `@define/@global` 宏豁免（仅检查 `${`/`%{` 未闭合或为空）；`IGNORE` 豁免；⑤ 语义：代码不在任何节内、`strictLevel: 1` 同节重复代码、`strictLevel` 仅 0/1、`techLevel` 0–3；`#` 后到行尾一律视为注释（RW Shell 语法高亮为灰色），不参与校验（颜色值 `#RRGGBB` 除外）；⑥ 结构与输入检查：`()` / `[]` / `{}` 全文件跨行配对（多余右括号、错配、未闭合），`'…'` / `"…"` / `'''…'''` / `"""…"""` 引号及反引号闭合检查（三引号可跨行，**仅对可利用代码/逻辑表达式生效**；`name`/`displayText`/`description`/`title`/`text`/消息/标签/路径等字符串类型字段属于自由文本，不要求引号或括号闭合），**逻辑只使用游戏代码表 `e` 类条目里 type 为 `IfEvent`/`connect` 的逻辑运算符（当前即 `if` / `and` / `or` / `not`，完全从 `rw_codes.tsv` 动态读取，不发明 `then`/`else`/`fi`/`for`/`while` 语法）**：`if` 后必须有条件、`and`/`or` 两侧都要有操作数、`not` 后必须有操作数；仅在逻辑/条件键值、`$()`/`%{}`/反引号表达式及裸 `if …` 行内检查，普通字符串或 `name:` 里的英文 if 不会误报；额外 `logic`/`condition` 键按逻辑上下文校验，裸 `if …` 行不再误报缺少冒号。错误区间以红色文字覆盖显示（含行号变红），并在编辑区右下角悬浮 `ui/RwDiagnosticsPanel.kt` 列表（m4 设计：代码检查标题+红色计数徽标、可折叠胶囊、最多约 4 行滚动、点击错误跳转到对应行列；带 endpix 底部柔和阴影）实时更新 |
 | 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
+| 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 选区与剪贴板（MT 手感） | 长按选词 / 双击选词（震动反馈）、蓝色选区高亮 + 水滴形拖拽手柄（`CodeEditorView.handlePath`：尖端锚定选区边界、下方圆球 + 真实双层扁平投影 + 白色中心钉点，替换原先「线+圆圈」简版；可分别拖动锚点与焦点，28dp 命中半径）、选区下方快捷键条自动切换为「剪切 / 复制 / 翻译 / 粘贴 / 全选 / 取消」；输入、回车、退格、删除、粘贴均按「替换选区」语义处理（Rust 单步撤销）；无选区时也可用键条「粘贴」或菜单「全选」 |
 | 选中文字翻译 | 选区快捷条「翻译」→ 宽版 `TranslateDialog`：本地 detectLanguage 自动判断源语言（中/日/韩/英）并默认译为英文或简体中文，可切 简体中文 / English / 繁體中文 / 日本語 / 한국어；`TranslateHub` 后台线程调用**免密钥免费接口**并按序自动回退：① B站 Index-Translate（`index-translate.bilibili.com/v1/chat/completions`，模型 `Index-Translate-35B-A3B`，`enable_thinking=false`，中文 prompt，1800 码点分块）② 360 翻译（仅英→简中，`fanyi.so.com/index/search` `pro: fanyi`）③ MyMemory（`api.mymemory.translated.net/get`，440 字节分块）④ Google gtx（`translate.googleapis.com/translate_a/single`）。长文本按行/码点分块并保留换行与首尾空白；结果缓存 LRU 48 条；译文框可选中文本，提供「复制译文」与「替换选中」（写入编辑器，一步撤销）；加载/失败重试/来源徽标（如 B站翻译）状态齐全 |
 | 编辑页右上角菜单（精简） | `ui/EditorMenu.kt` `FlatGroupMenuDialog`（分组 + 二级页，沿用 16dp strong 底部柔和阴影）：一级 6 项——文件（另存为 / 导出…、全部保存）、跳转与显示（跳转到行…、字体大小、代码表）、更多…；二级「更多」收纳 全选、切换语言、模组代码补全、关于 endmce；查找/替换在顶栏放大镜、翻译在选区快捷条、关闭标签在标签栏 ✕、切换语言在状态栏语言行、代码表还支持右缘左滑手势；组间 1px 分隔线，二级页带返回行与返回键先回一级 |
@@ -261,6 +262,12 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 - **文件树缩略图**（`ui/MediaThumbnails.kt`）：图像/视频文件行左侧 32dp 圆角图标改为真实预览（图像 `BitmapFactory` 采样缩到 ≤192px；视频用 `MediaMetadataRetriever` 取首帧并叠加播放角标；加载中/失败回退 `TypeBadge`）；内存 LRU（240 张）+ 磁盘缓存 `cacheDir/thumbs`（按路径+大小/修改时间 MD5），后台 IO 解码不阻塞列表；支持普通文件、`.rwmod/.zip` 虚拟路径（`ArchiveFs.read`）与 Android/data 受限文件（`PrivilegedFs.readBytes`）；`AppState.mediaReload` 作为刷新 token，endpix 编辑写回后缩略图自动更新。
 - **媒体文件信息栏**（打开后底部）：图像显示 `尺寸 W × H px`（原始尺寸，不受显示缩放影响）、大小、格式、修改时间、完整路径；视频显示分辨率、时长、大小、格式、修改、路径；音频显示时长、大小、格式、修改、路径。真机验证：photo_640x360.png → `640 × 360 px / 2.8 KB / PNG`；clip.mp4 → `1080 × 1920 px / 00:01 / 2.5 MB / MP4`；tone.wav → `00:02 / 86.2 KB / WAV`；文件树图像与视频首帧缩略图均正确显示（测试媒体已清理）。
 - 顺带修复 `.ts` 扩展名冲突：此前 `mediaKindOf` 把 `.ts` 当 MPEG-TS 视频，导致 TypeScript 文件出现视频图标/角标；已从视频扩展名移除。
+
+### 可配置底部快捷功能栏（2026-12-24，pn6）
+
+- 新增 `ui/ShortcutBar.kt`（`ShortcutBinding` none/text/action、`ShortcutButton` id/name/short/long、`ShortcutActions` 22 项、默认 31 键 `ShortcutBarDefaults`、`displayLabel` 名称/输入兜底、`ShortcutCodec` JSON 编解码、`ShortcutKey` 32dp 扁平常驻键）与 `ui/ShortcutSettingsDialog.kt`（列表页/编辑页/恢复默认确认，m4 设计）。
+- 设置页「快捷功能栏」显示「共 N 个按钮」+「编辑快捷栏…」+「恢复默认」。
+- 真机（vivo V2314A / Android 15）验证：设置→快捷功能栏→编辑快捷栏显示默认 31 键与实时预览；添加按钮配置短按文本 `zz`、长按行为「换行」并保存（共 32 个）；编辑区底栏末尾出现 `zz`（无名称，默认显示按钮输入）；点击插入 `zz`（第 1 行 `zz# endmce`，光标列 3）；长按在光标处换行（第 1 行 `zz`、第 2 行 `# endmce`，26 行）；自定义名称输入 `NA` 时编辑页预览标签同步变为 `NA`；`am force-stop` 后重新启动，`zz` 键仍存在且草稿内容保留（`shortcutBar` prefs 中 `kind/text/zz` 与 `kind/action/newline` 已落盘）。默认编辑与删改逻辑、空列表提示、选区快捷条保持不变。
 
 ---
 

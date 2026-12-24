@@ -469,7 +469,7 @@ fun FileBrowserScreen(state: AppState) {
         }
     }
     if (showSettings) {
-        SettingsDialog(onDismiss = { showSettings = false })
+        SettingsDialog(state = state, onDismiss = { showSettings = false })
     }
 }
 
