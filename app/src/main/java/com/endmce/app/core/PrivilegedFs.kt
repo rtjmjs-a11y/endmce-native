@@ -1,0 +1,326 @@
+package com.endmce.app.core
+
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.util.Base64
+import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.TimeUnit
+
+data class RemoteEntry(
+    val path: String,
+    val name: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modified: Long,
+)
+
+/**
+ * Privileged file bridge for storage areas Android 11+ (and newer) hides from
+ * normal apps, especially `Android/data` and `Android/obb`.
+ *
+ * Resolution order:
+ *  1. Root (`su -c ...`) when the device is rooted.
+ *  2. Shizuku (shell UID 2000) when the user has Shizuku installed and granted
+ *     access to endmce.
+ *
+ * Commands run through a POSIX shell; file names are exchanged as base64 so
+ * spaces/newlines/unicode survive round-trips.
+ */
+object PrivilegedFs {
+    const val MODE_NONE = 0
+    const val MODE_ROOT = 1
+    const val MODE_SHIZUKU = 2
+
+    @Volatile var hostActivity: Activity? = null
+
+    @Volatile private var rootChecked = false
+    @Volatile private var rootAvailable = false
+    @Volatile private var cachedMode = MODE_NONE
+
+    private data class ShellResult(val code: Int, val out: ByteArray, val err: ByteArray)
+
+    /** Paths under Android/data or Android/obb (exact directory or below). */
+    fun isRestricted(path: String): Boolean {
+        val p = path.replace('\\', '/').trimEnd('/')
+        return p.endsWith("/Android/data") || p.contains("/Android/data/") ||
+            p.endsWith("/Android/obb") || p.contains("/Android/obb/")
+    }
+
+    fun isShizukuBinderAlive(): Boolean = try {
+        Shizuku.pingBinder()
+    } catch (t: Throwable) {
+        false
+    }
+
+    fun shizukuPermissionGranted(): Boolean = try {
+        isShizukuBinderAlive() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    } catch (t: Throwable) {
+        false
+    }
+
+    /** Ask Shizuku for permission (must be called on the main thread). */
+    fun requestShizukuPermission(): Boolean {
+        return try {
+            if (!isShizukuBinderAlive()) return false
+            if (shizukuPermissionGranted()) return false
+            val act = hostActivity
+            if (act != null) {
+                act.runOnUiThread {
+                    try {
+                        Shizuku.requestPermission(0)
+                    } catch (t: Throwable) {
+                        // Shizuku may have died between checks.
+                    }
+                }
+            } else {
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        Shizuku.requestPermission(0)
+                    } catch (t: Throwable) {
+                    }
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /** Current privileged backend (null when neither Root nor Shizuku is usable). */
+    fun mode(): Int? {
+        cachedMode = when {
+            shizukuPermissionGranted() -> MODE_SHIZUKU
+            rootAvailable || checkRoot() -> MODE_ROOT
+            else -> MODE_NONE
+        }
+        return if (cachedMode == MODE_NONE) null else cachedMode
+    }
+
+    fun modeLabel(): String = when (cachedMode) {
+        MODE_ROOT -> "Root"
+        MODE_SHIZUKU -> "Shizuku"
+        else -> "未授权"
+    }
+
+    private fun checkRoot(): Boolean {
+        if (rootChecked) return rootAvailable
+        synchronized(this) {
+            if (rootChecked) return rootAvailable
+            rootAvailable = try {
+                val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().use { it.readText() }
+                val done = p.waitFor(1500, TimeUnit.MILLISECONDS)
+                if (!done) {
+                    try {
+                        p.destroy()
+                    } catch (t: Throwable) {
+                    }
+                }
+                done && p.exitValue() == 0 && out.contains("uid=0")
+            } catch (t: Throwable) {
+                false
+            }
+            rootChecked = true
+            return rootAvailable
+        }
+    }
+
+    private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun joinPath(dir: String, name: String): String =
+        if (dir.endsWith("/")) dir + name else "$dir/$name"
+
+    private fun exec(mode: Int, cmd: String, stdin: ByteArray? = null): ShellResult? {
+        return try {
+            if (mode == MODE_ROOT) {
+                val proc = ProcessBuilder("su", "-c", cmd).start()
+                execStreams(proc.inputStream, proc.errorStream, proc.outputStream, stdin) {
+                    proc.waitFor()
+                }
+            } else {
+                if (!shizukuPermissionGranted()) return null
+                val binder = Shizuku.getBinder() ?: return null
+                val service = moe.shizuku.server.IShizukuService.Stub.asInterface(binder)
+                val rp = service.newProcess(arrayOf("sh", "-c", cmd), null, null)
+                val outStream = ParcelFileDescriptor.AutoCloseInputStream(rp.inputStream)
+                val errStream = ParcelFileDescriptor.AutoCloseInputStream(rp.errorStream)
+                val inStream = ParcelFileDescriptor.AutoCloseOutputStream(rp.outputStream)
+                execStreams(outStream, errStream, inStream, stdin) { rp.waitFor() }
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun execStreams(
+        out: InputStream,
+        err: InputStream,
+        inp: OutputStream,
+        stdin: ByteArray?,
+        wait: () -> Int,
+    ): ShellResult? {
+        val outBuf = ByteArrayOutputStream()
+        val errBuf = ByteArrayOutputStream()
+        val tOut = Thread {
+            try {
+                out.copyTo(outBuf)
+            } catch (t: Throwable) {
+            }
+        }.also { it.start() }
+        val tErr = Thread {
+            try {
+                err.copyTo(errBuf)
+            } catch (t: Throwable) {
+            }
+        }.also { it.start() }
+        val tIn = Thread {
+            try {
+                if (stdin != null) inp.write(stdin)
+            } catch (t: Throwable) {
+            }
+            try {
+                inp.close()
+            } catch (t: Throwable) {
+            }
+        }.also { it.start() }
+        val code = try {
+            wait()
+        } catch (t: Throwable) {
+            try {
+                out.close()
+            } catch (e: Throwable) {
+            }
+            return null
+        }
+        try {
+            tIn.join(2000)
+        } catch (t: Throwable) {
+        }
+        try {
+            tOut.join(5000)
+        } catch (t: Throwable) {
+        }
+        try {
+            tErr.join(5000)
+        } catch (t: Throwable) {
+        }
+        try {
+            out.close()
+        } catch (t: Throwable) {
+        }
+        try {
+            err.close()
+        } catch (t: Throwable) {
+        }
+        return ShellResult(code, outBuf.toByteArray(), errBuf.toByteArray())
+    }
+
+    // ------------------------------------------------------------- operations
+
+    fun list(path: String): List<RemoteEntry>? {
+        val m = mode() ?: return null
+        val script = buildString {
+            append("d=").append(shQuote(path)).append('\n')
+            append("if [ ! -d \"\$d\" ]; then exit 2; fi\n")
+            append("for f in \"\$d\"/* \"\$d\"/.[!.]* \"\$d\"/..?*; do\n")
+            append("  [ -e \"\$f\" ] || continue\n")
+            append("  if [ -d \"\$f\" ]; then t=d; elif [ -f \"\$f\" ]; then t=f; else t=o; fi\n")
+            append("  s=\$(stat -c %s \"\$f\" 2>/dev/null || echo 0)\n")
+            append("  m=\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\n")
+            append("  b=\$(basename \"\$f\" | base64 | tr -d '\\n')\n")
+            append("  printf '%s\\t%s\\t%s\\t%s\\n' \"\$t\" \"\$s\" \"\$m\" \"\$b\"\n")
+            append("done")
+        }
+        val res = exec(m, script) ?: return null
+        if (res.code != 0) return null
+        val text = String(res.out, Charsets.UTF_8)
+        val out = ArrayList<RemoteEntry>()
+        for (line in text.lineSequence()) {
+            if (line.isEmpty()) continue
+            val parts = line.split('\t')
+            if (parts.size < 4) continue
+            val name = try {
+                String(Base64.decode(parts[3], Base64.DEFAULT), Charsets.UTF_8)
+            } catch (t: Throwable) {
+                continue
+            }
+            if (name.isEmpty() || name == "." || name == "..") continue
+            val isDir = parts[0] == "d"
+            val size = parts[1].toLongOrNull() ?: 0L
+            val mtime = (parts[2].toLongOrNull() ?: 0L) * 1000L
+            out.add(RemoteEntry(joinPath(path, name), name, isDir, size, mtime))
+        }
+        out.sortWith(compareBy<RemoteEntry> { !it.isDir }.thenBy { it.name.lowercase() })
+        return out
+    }
+
+    fun stat(path: String): RemoteEntry? {
+        val m = mode() ?: return null
+        val script = buildString {
+            append("p=").append(shQuote(path)).append('\n')
+            append("if [ -d \"\$p\" ]; then printf 'd\\t'; elif [ -e \"\$p\" ]; then printf 'f\\t'; else exit 3; fi\n")
+            append("stat -c '%s\\t%Y' \"\$p\" 2>/dev/null || printf '0\\t0\\n'")
+        }
+        val res = exec(m, script) ?: return null
+        if (res.code != 0) return null
+        val text = String(res.out, Charsets.UTF_8).trim()
+        val parts = text.split('\t')
+        if (parts.size < 3) return null
+        val isDir = parts[0] == "d"
+        val size = parts[1].toLongOrNull() ?: 0L
+        val modified = (parts[2].toLongOrNull() ?: 0L) * 1000L
+        val name = FileUtilName.of(path)
+        return RemoteEntry(path, name, isDir, size, modified)
+    }
+
+    fun readBytes(path: String): ByteArray? {
+        val m = mode() ?: return null
+        val res = exec(m, "cat -- " + shQuote(path)) ?: return null
+        return if (res.code == 0) res.out else null
+    }
+
+    fun writeBytes(path: String, data: ByteArray): Boolean {
+        val m = mode() ?: return false
+        val res = exec(m, "cat > " + shQuote(path), data) ?: return false
+        return res.code == 0
+    }
+
+    fun delete(path: String): Boolean {
+        val m = mode() ?: return false
+        val res = exec(m, "rm -rf -- " + shQuote(path)) ?: return false
+        return res.code == 0
+    }
+
+    fun mkdirs(path: String): Boolean {
+        val m = mode() ?: return false
+        val res = exec(m, "mkdir -p -- " + shQuote(path)) ?: return false
+        return res.code == 0
+    }
+
+    fun move(src: String, dst: String): Boolean {
+        val m = mode() ?: return false
+        val res = exec(m, "mv -- " + shQuote(src) + " " + shQuote(dst)) ?: return false
+        return res.code == 0
+    }
+
+    fun copy(src: String, dst: String): Boolean {
+        val m = mode() ?: return false
+        val res = exec(m, "cp -r -- " + shQuote(src) + " " + shQuote(dst)) ?: return false
+        return res.code == 0
+    }
+}
+
+/** Tiny path-name helper (kept separate from java.io.File which needs read access). */
+private object FileUtilName {
+    fun of(path: String): String {
+        val p = path.trimEnd('/')
+        val idx = p.lastIndexOf('/')
+        return if (idx >= 0) p.substring(idx + 1) else p
+    }
+}

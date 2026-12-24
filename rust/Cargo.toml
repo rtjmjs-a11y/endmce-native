@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["endmce-core", "endmce-jni"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+# Keep unwind: the JNI layer catches panics and turns them into Java exceptions.
+panic = "unwind"

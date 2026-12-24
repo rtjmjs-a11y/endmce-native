@@ -1,0 +1,106 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+// ---------------------------------------------------------------------------
+// Rust core (endmce-core + endmce-jni) is cross-compiled by cargo-ndk and its
+// output is copied into app/src/main/jniLibs. `assembleDebug` / `assembleRelease`
+// therefore always ship a fresh libendmce.so.
+// ---------------------------------------------------------------------------
+def userHome = System.getProperty('user.home')
+def cargoExe = new File(userHome, '.cargo/bin/cargo.exe')
+def cargoCmd = cargoExe.exists() ? cargoExe.absolutePath : 'cargo'
+def sdkDir = {
+    def props = new Properties()
+    def f = rootProject.file('local.properties')
+    if (f.exists()) {
+        f.withInputStream { props.load(it) }
+    }
+    return props.getProperty('sdk.dir') ?: System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+}()
+def ndkDir = new File(sdkDir, 'ndk/27.2.12479018')
+
+tasks.register('cargoBuild', Exec) {
+    description = 'Build the Rust editor core for Android (arm64-v8a + x86_64)'
+    group = 'build'
+    workingDir rootProject.file('rust')
+    doFirst {
+        def path = System.getenv('PATH') ?: ''
+        environment 'PATH', "${userHome}\\.cargo\\bin;${path}"
+        if (ndkDir.exists()) {
+            environment 'ANDROID_NDK_HOME', ndkDir.absolutePath
+        }
+    }
+    commandLine cargoCmd, 'ndk',
+            '-t', 'arm64-v8a', '-t', 'x86_64',
+            '-P', '26',
+            '-o', rootProject.file('app/src/main/jniLibs').absolutePath,
+            'build', '--release', '-p', 'endmce-jni'
+}
+
+tasks.named('preBuild') {
+    dependsOn 'cargoBuild'
+}
+
+android {
+    namespace 'com.endmce.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'com.endmce.app'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName 'pn1'
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            ndk { debugSymbolLevel 'none' }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2024.09.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.animation:animation'
+    implementation 'androidx.compose.material:material-ripple'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.activity:activity-compose:1.9.2'
+    implementation 'androidx.core:core:1.13.1'
+    // Privileged shell bridge for Android/data on Android 11+ (when Shizuku is installed & activated).
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+}

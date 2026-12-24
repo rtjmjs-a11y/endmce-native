@@ -1,0 +1,1111 @@
+package com.endmce.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.endmce.app.AppState
+import com.endmce.app.core.NativeBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+@Composable
+fun EditorScreen(state: AppState) {
+    val tab = state.tabs.getOrNull(state.activeTab)
+    if (tab == null) {
+        LaunchedEffect(Unit) { state.screen = "browser" }
+        return
+    }
+
+    var meta by remember { mutableStateOf<EditorMeta?>(null) }
+    val editorRef = remember { mutableStateOf<CodeEditorView?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    var searchEdit by remember { mutableStateOf<EditText?>(null) }
+
+    // Leaving the editor (back to browser / activity destroyed) must not leave the
+    // soft keyboard floating over the file list.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
+    }
+
+    var languageId by remember { mutableStateOf(tab.language) }
+    var languageName by remember { mutableStateOf(tab.language) }
+    var encoding by remember { mutableStateOf("UTF-8") }
+    var eol by remember { mutableStateOf("LF") }
+
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var caseSensitive by remember { mutableStateOf(false) }
+    var matches by remember { mutableStateOf(IntArray(0)) }
+    var matchIndex by remember { mutableStateOf(0) }
+    var replaceEdit by remember { mutableStateOf<EditText?>(null) }
+    val searchFocus = remember { FocusRequester() }
+
+    var showMenu by remember { mutableStateOf(false) }
+    var showLang by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
+    var closeRequest by remember { mutableStateOf(false) }
+    var showGoLine by remember { mutableStateOf(false) }
+    var showFont by remember { mutableStateOf(false) }
+    var exportDocId by remember { mutableStateOf(-1L) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var codeTableOpen by remember { mutableStateOf(false) }
+    var rootLinkMenu by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var translateSource by remember { mutableStateOf<String?>(null) }
+
+    fun openSelectedTranslation() {
+        val text = editorRef.value?.selectedText().orEmpty()
+        if (text.isBlank()) {
+            state.toast("请先选中要翻译的文字")
+            return
+        }
+        translateSource = text
+    }
+    val languages = remember { state.languages() }
+    val rwFile = isModCodeFile(tab.path.ifEmpty { tab.title })
+    val completionOn = state.rwCompletionEnabled && rwFile
+    var diagnostics by remember { mutableStateOf<List<RwIssue>>(emptyList()) }
+
+    // Re-validate the whole RW document after every edit (revision change) and
+    // hand the ranges to the editor (red text) + bottom-right diagnostics panel.
+    LaunchedEffect(tab.docId, meta?.revision, rwFile) {
+        val rev = meta?.revision
+        if (!rwFile || rev == null) {
+            diagnostics = emptyList()
+            editorRef.value?.setDiagnostics(emptyList())
+            return@LaunchedEffect
+        }
+        val docId = tab.docId
+        val fileName = tab.path.ifEmpty { tab.title }
+        val issues = withContext(Dispatchers.Default) {
+            try {
+                val count = NativeBridge.nativeDocCharCount(docId)
+                if (count <= 0 || count > 600_000) {
+                    emptyList()
+                } else {
+                    val text = NativeBridge.nativeGetText(docId, 0, count)
+                    RwValidator.validate(fileName, text)
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+        diagnostics = issues
+        editorRef.value?.setDiagnostics(issues)
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null && exportDocId >= 0) state.exportDocToUri(uri, exportDocId)
+    }
+
+    fun refreshDocInfo() {
+        try {
+            languageId = NativeBridge.nativeDocLanguage(tab.docId)
+            languageName = NativeBridge.nativeDocLanguageName(tab.docId)
+            encoding = NativeBridge.nativeDocEncoding(tab.docId)
+            eol = NativeBridge.nativeDocEol(tab.docId)
+            tab.language = languageId
+            // Files opened through archive/privileged temp copies keep their original name.
+            tab.title = if (tab.tempPath != null) {
+                File(tab.path).name.ifBlank { NativeBridge.nativeDocTitle(tab.docId) }
+            } else {
+                NativeBridge.nativeDocTitle(tab.docId)
+            }
+        } catch (e: Exception) {
+            // Keep previous metadata if the core call fails.
+        }
+    }
+
+    val listener = remember {
+        object : CodeEditorView.Listener {
+            override fun onMetaChanged(m: EditorMeta) {
+                meta = m
+                state.onDocumentMeta(m.docId, m.dirty)
+            }
+
+            override fun onError(message: String) {
+                state.toast(message)
+            }
+
+            override fun onEditorTapped() {
+                // Native view focus switches automatically from the search EditText.
+            }
+
+            override fun onMessage(message: String) {
+                state.toast(message)
+            }
+
+            override fun onFontSizeChanged(sp: Float) {
+                state.updateEditorFontSize(sp)
+                state.toast(String.format(Locale.ROOT, "字号 %.1f sp", sp))
+            }
+
+            override fun onEdgeSwipeRight() {
+                if (!drawerOpen) drawerOpen = true
+            }
+
+            override fun onEdgeSwipeLeft() {
+                if (!codeTableOpen) codeTableOpen = true
+            }
+
+            override fun onRootLinkLongPress(rawLink: String, relative: String) {
+                rootLinkMenu = Pair(rawLink, relative)
+            }
+        }
+    }
+
+    fun doReplaceOne() {
+        val count = matches.size / 2
+        if (count == 0) return
+        val i = matchIndex.coerceIn(0, count - 1)
+        try {
+            NativeBridge.nativeReplace(tab.docId, matches[i * 2], matches[i * 2 + 1], replaceText)
+            editorRef.value?.refreshNow()
+            state.toast("已替换")
+        } catch (e: Exception) {
+            state.toast(e.message ?: "替换失败")
+        }
+    }
+
+    fun doReplaceAll() {
+        if (query.isEmpty()) return
+        try {
+            val n = NativeBridge.nativeReplaceAll(tab.docId, query, replaceText, caseSensitive)
+            editorRef.value?.refreshNow()
+            state.toast(if (n == 0) "没有匹配项" else "已替换 $n 处")
+        } catch (e: Exception) {
+            state.toast(e.message ?: "替换失败")
+        }
+    }
+
+    // Refresh language / encoding info whenever the active doc (or its path) changes.
+    LaunchedEffect(tab.docId, tab.path) {
+        drawerOpen = false
+        codeTableOpen = false
+        rootLinkMenu = null
+        refreshDocInfo()
+        editorRef.value?.onLanguageChanged()
+        editorRef.value?.refreshNow()
+    }
+
+    fun closeSearch() {
+        searchEdit?.let { edit ->
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(edit.windowToken, 0)
+            edit.clearFocus()
+        }
+        searchOpen = false
+        query = ""
+        matches = IntArray(0)
+        matchIndex = 0
+        editorRef.value?.setHighlights(null, -1)
+    }
+
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    BackHandler(enabled = drawerOpen) { drawerOpen = false }
+    BackHandler(enabled = codeTableOpen) { codeTableOpen = false }
+
+    // Live search: recompute matches when query, case flag, document or revision changes.
+    LaunchedEffect(searchOpen, query, caseSensitive, meta?.revision, tab.docId) {
+        if (!searchOpen || query.isEmpty() || meta?.docId != tab.docId) {
+            matches = IntArray(0)
+            matchIndex = 0
+            editorRef.value?.setHighlights(null, -1)
+            return@LaunchedEffect
+        }
+        val found = try {
+            NativeBridge.nativeSearchAll(tab.docId, query, caseSensitive, 2000)
+        } catch (e: Exception) {
+            IntArray(0)
+        }
+        matches = found
+        val count = found.size / 2
+        if (count == 0) {
+            matchIndex = 0
+            editorRef.value?.setHighlights(null, -1)
+        } else {
+            val cursor = meta?.cursorPos ?: 0
+            var idx = 0
+            for (i in 0 until count) {
+                if (found[i * 2] >= cursor) {
+                    idx = i
+                    break
+                }
+            }
+            matchIndex = idx
+            editorRef.value?.setHighlights(found, found[idx * 2])
+            editorRef.value?.revealPosition(found[idx * 2])
+        }
+    }
+
+    fun jumpTo(targetIndex: Int) {
+        val count = matches.size / 2
+        if (count == 0) return
+        val i = ((targetIndex % count) + count) % count
+        matchIndex = i
+        val start = matches[i * 2]
+        editorRef.value?.setHighlights(matches, start)
+        editorRef.value?.revealPosition(start)
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            delay(80)
+            searchEdit?.let { edit ->
+                edit.requestFocus()
+                edit.setSelection(edit.text.length)
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
+    val searchTint by animateColorAsState(
+        targetValue = if (searchOpen) Palette.Accent else Palette.TextHi,
+        animationSpec = tween(180),
+        label = "searchTint",
+    )
+    val saveTint by animateColorAsState(
+        targetValue = if (meta?.dirty == true) Palette.Warning else Palette.TextHi,
+        animationSpec = tween(180),
+        label = "saveTint",
+    )
+    val savedDotColor by animateColorAsState(
+        targetValue = if (tab.dirty) Palette.Warning else Palette.Success,
+        animationSpec = tween(180),
+        label = "savedDot",
+    )
+
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(Palette.Ink)) {
+        // ------------------------------------------------------- top bar
+        Row(
+            modifier = Modifier.fillMaxWidth().height(50.dp).background(Palette.Panel).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatIconButton(IconKind.Back, "返回文件列表", size = 40.dp, iconSize = 20.dp) {
+                state.screen = "browser"
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 2.dp)) {
+                Text(
+                    text = tab.title,
+                    color = Palette.TextHi,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(savedDotColor)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (tab.dirty) "未保存" else "已保存",
+                        color = if (tab.dirty) Palette.Warning else Palette.TextLow,
+                        fontSize = 10.5.sp,
+                    )
+                }
+            }
+            FlatIconButton(IconKind.Undo, "撤销", enabled = meta?.canUndo == true, size = 38.dp, iconSize = 19.dp) {
+                editorRef.value?.undo()
+            }
+            FlatIconButton(IconKind.Redo, "重做", enabled = meta?.canRedo == true, size = 38.dp, iconSize = 19.dp) {
+                editorRef.value?.redo()
+            }
+            FlatIconButton(
+                icon = IconKind.Search,
+                description = "查找",
+                tint = searchTint,
+                size = 38.dp,
+                iconSize = 19.dp,
+            ) {
+                if (searchOpen) closeSearch() else searchOpen = true
+            }
+            FlatIconButton(
+                icon = IconKind.Save,
+                description = "保存",
+                tint = saveTint,
+                size = 38.dp,
+                iconSize = 19.dp,
+            ) {
+                state.saveTab(tab)
+            }
+            FlatIconButton(IconKind.More, "更多", size = 38.dp, iconSize = 19.dp) {
+                showMenu = true
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+
+        // ----------------------------------------------------- tab strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(Palette.Ink)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            state.tabs.forEachIndexed { idx, t ->
+                val active = idx == state.activeTab
+                val tabBg by animateColorAsState(
+                    targetValue = if (active) Palette.PanelHi else Color.Transparent,
+                    animationSpec = tween(160),
+                    label = "tabBg",
+                )
+                val tabFg by animateColorAsState(
+                    targetValue = if (active) Palette.TextHi else Palette.TextMid,
+                    animationSpec = tween(160),
+                    label = "tabFg",
+                )
+                val tabBorder by animateColorAsState(
+                    targetValue = if (active) Palette.Line else Color.Transparent,
+                    animationSpec = tween(160),
+                    label = "tabBorder",
+                )
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(ShapeMedium)
+                        .background(tabBg)
+                        .border(1.dp, tabBorder, ShapeMedium)
+                        .pressable { state.activeTab = idx }
+                        .padding(start = 10.dp, end = if (active) 4.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(languageColor(t.language)))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = t.title,
+                        color = tabFg,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                    if (t.dirty) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Palette.Warning))
+                    }
+                    if (active) {
+                        Spacer(Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(ShapeSmall)
+                                .pressable {
+                                    if (t.dirty) closeRequest = true else state.closeTab(idx)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FlatIcon(IconKind.Close, Palette.TextMid, Modifier.size(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+
+        // ------------------------------------------------------ search bar
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
+                fadeIn(tween(220)),
+            exit = shrinkVertically(tween(190, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) +
+                fadeOut(tween(130)),
+        ) {
+            Column {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Palette.Panel).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AndroidView(
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    factory = { ctx ->
+                        EditText(ctx).apply {
+                            val d = resources.displayMetrics.density
+                            background = GradientDrawable().apply {
+                                setColor(Palette.Ink.toArgb())
+                                cornerRadius = 8f * d
+                                setStroke((1f * d).toInt().coerceAtLeast(1), Palette.Line.toArgb())
+                            }
+                            setTextColor(Palette.TextHi.toArgb())
+                            setHintTextColor(Palette.TextLow.toArgb())
+                            hint = "查找…"
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                            typeface = Typeface.MONOSPACE
+                            isSingleLine = true
+                            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                            setPadding(
+                                (8 * resources.displayMetrics.density).toInt(), 0,
+                                (8 * resources.displayMetrics.density).toInt(), 0
+                            )
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            addTextChangedListener(object : TextWatcher {
+                                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                                override fun afterTextChanged(s: Editable?) {
+                                    val text = s?.toString() ?: ""
+                                    if (text != query) query = text
+                                }
+                            })
+                            setOnEditorActionListener { _, actionId, _ ->
+                                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                                    jumpTo(matchIndex + 1)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            searchEdit = this
+                        }
+                    },
+                    update = { edit ->
+                        searchEdit = edit
+                        val current = edit.text?.toString() ?: ""
+                        if (current != query) {
+                            edit.setText(query)
+                            edit.setSelection(query.length)
+                        }
+                    },
+                )
+                Spacer(Modifier.width(4.dp))
+                FlatChip("Aa", selected = caseSensitive, onClick = { caseSensitive = !caseSensitive })
+                val count = matches.size / 2
+                val countText = when {
+                    query.isEmpty() -> ""
+                    count == 0 -> "0"
+                    else -> "${matchIndex + 1}/$count${if (count >= 2000) "+" else ""}"
+                }
+                Text(
+                    text = countText,
+                    color = if (count == 0 && query.isNotEmpty()) Palette.Danger else Palette.TextMid,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    maxLines = 1,
+                )
+                FlatIconButton(IconKind.ArrowUp, "上一个匹配", enabled = count > 0, size = 32.dp, iconSize = 15.dp) {
+                    jumpTo(matchIndex - 1)
+                }
+                FlatIconButton(IconKind.ArrowDown, "下一个匹配", enabled = count > 0, size = 32.dp, iconSize = 15.dp) {
+                    jumpTo(matchIndex + 1)
+                }
+                FlatIconButton(IconKind.Close, "关闭查找", size = 32.dp, iconSize = 15.dp) {
+                    closeSearch()
+                }
+            }
+            // replace row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Palette.Panel)
+                    .padding(horizontal = 10.dp)
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AndroidView(
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    factory = { ctx ->
+                        EditText(ctx).apply {
+                            val d = resources.displayMetrics.density
+                            background = GradientDrawable().apply {
+                                setColor(Palette.Ink.toArgb())
+                                cornerRadius = 8f * d
+                                setStroke((1f * d).toInt().coerceAtLeast(1), Palette.Line.toArgb())
+                            }
+                            setTextColor(Palette.TextHi.toArgb())
+                            setHintTextColor(Palette.TextLow.toArgb())
+                            hint = "替换为…"
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                            typeface = Typeface.MONOSPACE
+                            isSingleLine = true
+                            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                            setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            addTextChangedListener(object : TextWatcher {
+                                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                                override fun afterTextChanged(s: Editable?) {
+                                    val text = s?.toString() ?: ""
+                                    if (text != replaceText) replaceText = text
+                                }
+                            })
+                            replaceEdit = this
+                        }
+                    },
+                    update = { edit ->
+                        replaceEdit = edit
+                        val current = edit.text?.toString() ?: ""
+                        if (current != replaceText) {
+                            edit.setText(replaceText)
+                            edit.setSelection(replaceText.length)
+                        }
+                    },
+                )
+                Spacer(Modifier.width(6.dp))
+                FlatTextButton(
+                    text = "替换",
+                    onClick = { doReplaceOne() },
+                    color = Palette.TextHi,
+                    enabled = matches.isNotEmpty(),
+                    container = Palette.PanelHi,
+                )
+                Spacer(Modifier.width(6.dp))
+                FlatTextButton(
+                    text = "全部替换",
+                    onClick = { doReplaceAll() },
+                    color = Palette.Accent,
+                    enabled = query.isNotEmpty() && matches.isNotEmpty(),
+                    filled = true,
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+            }
+        }
+
+        // ---------------------------------------------------------- editor
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    CodeEditorView(ctx).also { v ->
+                        v.listener = listener
+                        v.setFontSize(state.editorFontSize)
+                        v.setCompletionEnabled(completionOn)
+                        v.setAnnotationsEnabled(rwFile)
+                        v.setDiagnostics(diagnostics)
+                        editorRef.value = v
+                    }
+                },
+                update = { v ->
+                    v.listener = listener
+                    if (kotlin.math.abs(v.currentFontSize() - state.editorFontSize) > 0.01f) {
+                        v.setFontSize(state.editorFontSize)
+                    }
+                    v.setCompletionEnabled(completionOn)
+                    v.setAnnotationsEnabled(rwFile)
+                    if (v.boundDocId != tab.docId) v.bind(tab.docId)
+                    v.setDiagnostics(diagnostics)
+                },
+            )
+            RwDiagnosticsPanel(
+                issues = diagnostics,
+                onIssueClick = { issue ->
+                    try {
+                        val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
+                        editorRef.value?.revealPosition(pos)
+                    } catch (e: Exception) {
+                        // Ignore stale diagnostics against a closing document.
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
+
+        // ------------------------------------------------------ status bar
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(26.dp).background(Palette.Ink).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val m = meta
+            Row(
+                modifier = Modifier.pressable { showLang = true },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(languageColor(languageId)))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "$languageName · $encoding · $eol · 行 ${(m?.cursorLine ?: 0) + 1}, 列 ${(m?.cursorCol ?: 0) + 1}",
+                    color = Palette.TextMid,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${m?.lineCount ?: 0} 行 · ${m?.charCount ?: 0} 字符",
+                color = Palette.TextLow,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+            )
+        }
+
+        // --------------------------------------------------- accessory bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(Palette.Panel)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (meta?.hasSelection == true) {
+                // Contextual bar while text is selected (MT-style clipboard actions).
+                SelectionAction("剪切", Palette.Danger) { editorRef.value?.cutSelection() }
+                SelectionAction("复制", Palette.Accent) { editorRef.value?.copySelection() }
+                SelectionAction("翻译", Palette.Cyan) { openSelectedTranslation() }
+                SelectionAction("粘贴", Palette.TextHi) { editorRef.value?.paste() }
+                SelectionAction("全选", Palette.TextHi) { editorRef.value?.selectAll() }
+                SelectionAction("取消", Palette.TextMid) {
+                    editorRef.value?.clearSelectionPublic()
+                }
+            } else {
+                AccessoryKey("Tab") { editorRef.value?.insertTab() }
+                AccessoryKey("粘贴") { editorRef.value?.paste() }
+                AccessoryIcon(IconKind.ArrowLeft, "光标左移") { editorRef.value?.moveCursor(-1, 0) }
+                AccessoryIcon(IconKind.ArrowRight, "光标右移") { editorRef.value?.moveCursor(1, 0) }
+                AccessoryIcon(IconKind.ArrowUp, "光标上移") { editorRef.value?.moveCursor(0, -1) }
+                AccessoryIcon(IconKind.ArrowDown, "光标下移") { editorRef.value?.moveCursor(0, 1) }
+                val keys = remember {
+                    listOf(
+                        "{}", "()", "[]", "<>", "\"\"", "''",
+                        ";", ":", "=", "+", "-", "/", "*", "#", "_", ".", ",", "!", "?", "@", "$", "&", "|", "%", "~",
+                    )
+                }
+                keys.forEach { s ->
+                    AccessoryKey(s) {
+                        val isPair = s.length == 2 && (
+                            (s[0] == '(' && s[1] == ')') ||
+                                (s[0] == '[' && s[1] == ']') ||
+                                (s[0] == '{' && s[1] == '}') ||
+                                (s[0] == '<' && s[1] == '>') ||
+                                (s[0] == '"' && s[1] == '"') ||
+                                (s[0] == '\'' && s[1] == '\'')
+                            )
+                        editorRef.value?.insertText(s)
+                        if (isPair) editorRef.value?.moveCursor(-1, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- simplified folder side drawer (opened by swiping right from the left edge) ----
+    AnimatedVisibility(
+        visible = drawerOpen,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(150)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { drawerOpen = false },
+        )
+    }
+    AnimatedVisibility(
+        visible = drawerOpen,
+        modifier = Modifier.align(Alignment.CenterStart),
+        enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it },
+        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it },
+    ) {
+        EditorFileDrawer(
+            state = state,
+            currentPath = tab.path,
+            onClose = { drawerOpen = false },
+        )
+    }
+
+    // ---- built-in code table quick panel (opened by swiping left from the right edge) ----
+    AnimatedVisibility(
+        visible = codeTableOpen,
+        enter = fadeIn(tween(170)),
+        exit = fadeOut(tween(140)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { codeTableOpen = false },
+        )
+    }
+    AnimatedVisibility(
+        visible = codeTableOpen,
+        modifier = Modifier.align(Alignment.CenterEnd),
+        enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it },
+        exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it },
+    ) {
+        CodeTablePanel(onClose = { codeTableOpen = false })
+    }
+    }
+
+    // ------------------------------------------------------------ dialogs
+    if (showMenu) {
+        val dirtyCount = state.tabs.count { it.dirty }
+        FlatMenuDialog(
+            title = tab.title,
+            items = listOf(
+                MenuItem("另存为 / 导出…", IconKind.Export) {
+                    exportDocId = tab.docId
+                    exportLauncher.launch(tab.title)
+                },
+                MenuItem("查找 / 替换", IconKind.Search) { searchOpen = true },
+                MenuItem("跳转到行…", IconKind.GotoLine) { showGoLine = true },
+                MenuItem("全选", IconKind.Check) { editorRef.value?.selectAll() },
+                MenuItem(
+                    "翻译选中文字",
+                    IconKind.Language,
+                    enabled = meta?.hasSelection == true,
+                ) { openSelectedTranslation() },
+                MenuItem("字体大小", IconKind.Font, trailing = "${state.editorFontSize} sp") { showFont = true },
+                MenuItem("切换语言", IconKind.Language, trailing = languageName) { showLang = true },
+                MenuItem(
+                    "模组代码补全",
+                    IconKind.Check,
+                    trailing = if (state.rwCompletionEnabled) "开" else "关",
+                ) { state.toggleRwCompletion() },
+                MenuItem("代码表", IconKind.Language) { codeTableOpen = true },
+                MenuItem("全部保存", IconKind.Save, trailing = "$dirtyCount 个未保存", enabled = dirtyCount > 0) {
+                    state.saveAll()
+                },
+                MenuItem("关闭标签", IconKind.Close) {
+                    if (tab.dirty) closeRequest = true else state.closeTab(state.activeTab)
+                },
+                MenuItem("关于 endmce", IconKind.Info) { showAbout = true },
+            ),
+            onDismiss = { showMenu = false },
+        )
+    }
+
+    val rootLink = rootLinkMenu
+    if (rootLink != null) {
+        val rawLink = rootLink.first
+        val relative = rootLink.second
+        val resolved = remember(rawLink, relative, tab.path) {
+            state.resolveRootLink(tab.path, relative)
+        }
+        FlatMenuDialog(
+            title = rawLink,
+            items = listOf(
+                MenuItem(
+                    "跳转至相应文件",
+                    IconKind.ArrowRight,
+                    enabled = resolved != null,
+                ) {
+                    rootLinkMenu = null
+                    val rp = resolved
+                    if (rp != null) {
+                        val target = File(rp)
+                        if (state.isDirectoryPath(rp)) {
+                            state.selectDir(target)
+                            state.screen = "browser"
+                        } else {
+                            state.openFile(target)
+                        }
+                    }
+                },
+                MenuItem("复制路径", IconKind.Copy) {
+                    rootLinkMenu = null
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("path", resolved ?: rawLink))
+                    state.toast("已复制路径")
+                },
+            ),
+            onDismiss = { rootLinkMenu = null },
+        )
+    }
+
+    if (showGoLine) {
+        val maxLine = meta?.lineCount ?: 1
+        FlatInputDialog(
+            title = "跳转到行",
+            hint = "行号 1 – $maxLine",
+            confirmLabel = "跳转",
+            onDismiss = { showGoLine = false },
+        ) { input ->
+            showGoLine = false
+            val n = input.trim().toIntOrNull()
+            if (n == null) {
+                state.toast("请输入行号")
+            } else {
+                val line = (n - 1).coerceIn(0, (maxLine - 1).coerceAtLeast(0))
+                try {
+                    val pos = NativeBridge.nativeLineColToPos(tab.docId, line, 0)
+                    editorRef.value?.revealPosition(pos)
+                } catch (e: Exception) {
+                    state.toast(e.message ?: "跳转失败")
+                }
+            }
+        }
+    }
+
+    if (showFont) {
+        FontSizeDialog(
+            sizeSp = state.editorFontSize,
+            onChange = { state.updateEditorFontSize(it) },
+            onDismiss = { showFont = false },
+        )
+    }
+
+    if (showLang) {
+        LanguageDialog(
+            languages = languages,
+            current = languageId,
+            onPick = { id ->
+                showLang = false
+                try {
+                    NativeBridge.nativeSetLanguage(tab.docId, id)
+                    refreshDocInfo()
+                    editorRef.value?.onLanguageChanged()
+                    state.toast("语言：$languageName")
+                } catch (e: Exception) {
+                    state.toast(e.message ?: "切换语言失败")
+                }
+            },
+            onDismiss = { showLang = false },
+        )
+    }
+
+    if (closeRequest) {
+        FlatConfirmDialog(
+            title = "关闭标签",
+            message = "「${tab.title}」有未保存的修改，关闭将丢失这些修改。",
+            confirmLabel = "放弃并关闭",
+            danger = true,
+            onDismiss = { closeRequest = false },
+        ) {
+            closeRequest = false
+            state.closeTab(state.activeTab, force = true)
+        }
+    }
+
+    if (showAbout) {
+        AboutDialog(coreVersion = state.coreVersion, onDismiss = { showAbout = false })
+    }
+
+    val translation = translateSource
+    if (translation != null) {
+        TranslateDialog(
+            source = translation,
+            onDismiss = { translateSource = null },
+            onReplace = { translated ->
+                val ok = editorRef.value?.replaceSelectionWith(translated) == true
+                translateSource = null
+                if (ok) state.toast("已替换为译文")
+            },
+        )
+    }
+}
+
+@Composable
+private fun AccessoryKey(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(ShapeSmall)
+            .background(Palette.PanelHi)
+            .pressable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Palette.TextHi,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AccessoryIcon(kind: IconKind, description: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .width(38.dp)
+            .clip(ShapeSmall)
+            .background(Palette.PanelHi)
+            .pressable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        FlatIcon(kind, Palette.TextMid, Modifier.size(15.dp))
+    }
+}
+
+@Composable
+private fun SelectionAction(label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(ShapeSmall)
+            .background(Palette.PanelHi)
+            .pressable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun FontSizeDialog(sizeSp: Float, onChange: (Float) -> Unit, onDismiss: () -> Unit) {
+    FlatDialog(onDismiss) {
+        DialogTitle("字体大小")
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ShapeMedium)
+                .background(Palette.Ink)
+                .border(1.dp, Palette.Line, ShapeMedium)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = "fn main() { let x = 42; }",
+                color = Palette.TextHi,
+                fontSize = sizeSp.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FontStepButton("A−", enabled = sizeSp > 10f) { onChange(sizeSp - 1f) }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = String.format(Locale.ROOT, "%.1f sp", sizeSp),
+                color = Palette.TextHi,
+                fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.weight(1f))
+            FontStepButton("A+", enabled = sizeSp < 28f) { onChange(sizeSp + 1f) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            FlatTextButton("完成", onDismiss, Palette.Accent, filled = true)
+        }
+    }
+}
+
+@Composable
+private fun FontStepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(ShapeMedium)
+            .background(Palette.PanelHi)
+            .pressable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) Palette.TextHi else Palette.TextLow,
+            fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+/** Rusted Warfare mod files: unit/mod `.ini` and `mod-info.txt`. */
+private fun isModCodeFile(name: String): Boolean {
+    val base = name.substringAfterLast('/').substringAfterLast('\\').lowercase()
+    return base.endsWith(".ini") || base.endsWith(".txt") ||
+        base.endsWith(".template") || base == "mod-info.txt"
+}

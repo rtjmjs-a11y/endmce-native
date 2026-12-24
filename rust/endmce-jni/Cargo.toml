@@ -1,0 +1,13 @@
+[package]
+name = "endmce-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "endmce"
+crate-type = ["cdylib"]
+
+[dependencies]
+endmce-core = { path = "../endmce-core" }
+jni = "0.21"

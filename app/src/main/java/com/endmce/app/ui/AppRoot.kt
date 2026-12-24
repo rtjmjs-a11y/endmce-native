@@ -1,0 +1,102 @@
+package com.endmce.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.endmce.app.AppState
+import kotlinx.coroutines.delay
+
+@Composable
+fun EndmceRoot(state: AppState) {
+    BackHandler(enabled = state.screen == "editor" || state.screen == "media") {
+        state.screen = "browser"
+    }
+    Box(Modifier.fillMaxSize().background(Palette.Ink)) {
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+            AnimatedContent(
+                targetState = state.screen,
+                transitionSpec = {
+                    if (targetState == "editor" || targetState == "media") {
+                        (slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { -it / 5 } +
+                                fadeOut(tween(220)))
+                    } else {
+                        (slideInHorizontally(tween(360, easing = FastOutSlowInEasing)) { -it / 3 } +
+                            fadeIn(tween(280, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 3 } +
+                                fadeOut(tween(220)))
+                    }
+                },
+                label = "screenTransition",
+            ) { screen ->
+                when (screen) {
+                    "editor" -> EditorScreen(state)
+                    "media" -> MediaScreen(state)
+                    else -> FileBrowserScreen(state)
+                }
+            }
+        }
+        val msg = state.message
+        if (msg != null) {
+            LaunchedEffect(msg) {
+                delay(2200)
+                if (state.message == msg) state.message = null
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 64.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        // 悬浮提示条：与子菜单同款外部柔和投影（写 clip 之前；外层已留 16/64dp 空隙）。
+                        .softBottomShadow(ShapeLarge, elevation = 16.dp, strong = true)
+                        .clip(ShapeLarge)
+                        .background(Palette.PanelHi)
+                        .border(1.dp, Palette.Line, ShapeLarge)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Palette.Accent))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = msg,
+                        color = Palette.TextHi,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            }
+        }
+    }
+}

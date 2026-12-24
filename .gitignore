@@ -1,0 +1,38 @@
+# Build outputs
+/build/
+/app/build/
+/.gradle/
+/.cxx/
+**/.cxx/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Rust build outputs (the .so files are rebuilt by cargoBuild)
+/rust/target/
+/app/src/main/jniLibs/
+
+# Local SDK / signing / secrets
+local.properties
+*.jks
+*.keystore
+keystore.properties
+*.pem
+*.p12
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Screenshots / logs / scratch
+/_shots/
+/*.png
+/*.jpg
+/*.log
+/*.txt
+/*.xml

@@ -1,0 +1,326 @@
+# endmce — end Modular code editor
+
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn1**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+
+> 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
+> **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
+> UI 只负责渲染与输入。
+
+---
+
+## 一、pn1 已实现功能
+
+| 模块 | 功能 |
+| --- | --- |
+| 主界面路径栏 | 主界面上方**只显示当前文件夹路径**（等宽单行省略），**长按复制完整路径**（提示「已复制路径」）；原品牌头部与「操作目录」栏移除 |
+| 快捷文件夹 | 文件树上方横向快捷条：`RW mods`（Rusted Warfare 模组目录）、`TIM 下载`（优先 `Tencent/TIMfile_recv`，保证可直接读取；缺失时回退 `Android/data/com.tencent.tim/...`）、`QQ 目录`（优先 `Tencent/QQfile_recv` → `Tencent/MobileQQ`，回退 `Android/data/com.tencent.mobileqq/...`）；点击即设为操作目录并展开定位 |
+| rwmod / ZIP 文件夹 | `.rwmod`（及 `.zip`）在文件树中作为可展开的「RW 模组包 / 压缩包」虚拟文件夹：逐层浏览内部目录/文件；`.ini`/`.txt` 等文本可直接打开编辑（缓存副本，标题保留原名），保存时原子重打包写回压缩包；内部文件支持新建、重命名、删除、属性查看、图片/音频/视频预览与 endpix 编辑；每次保存自动在包内保留 `<entry>.bak` |
+| `.bak` 自动备份与复原 | 保存被编辑的文件时自动生成 `<文件名>.bak`（普通文件保存前快照、Android/data 经高权限桥先写备份、压缩包内保存时写入 `<entry>.bak` 条目、endpix 编辑返回写回时同样备份）；备份文件在文件树中正常显示，**单击 `.bak` 弹出「复原备份」确认框**（长按菜单也有「复原备份」），确认后把备份内容写回原文件并关闭旧标签/刷新列表 |
+| 文件冲突处理 | 复制 / 移动到已有同名项目的目录、或重命名到已存在的名字时，不再直接失败：弹出冲突对话框展示目标路径与说明，提供 **取消 / 保留两者（自动改名 `name (1)`）/ 覆盖（替换已有项目）** 三种处理；覆盖前会关闭目标下已打开标签；压缩包内条目冲突同样适用 |
+| 文件管理操作 | 文件/文件夹长按菜单：打开、**复制到… / 移动到…**（内置文件夹选择器：上一级/进目录/确认）、重命名、**分享**（FileProvider + 系统分享面板，受限文件自动复制到缓存）、**添加/移除书签**、**属性与详细**（名称/路径可点击复制/类型/大小/修改时间/权限/隐藏/状态/子项数）、删除（确认，含已打开标签提示） |
+| 侧面书签系统 | 主界面工具栏「书签」从右侧滑出书签侧栏（304dp + 遮罩）：显示书签文件/文件夹（类型徽标/路径），点击跳转（文件夹设为操作目录，文件直接打开）；**左滑露出红色删除按钮**；**长按上下拖动调整顺序**（拖动中高亮/放大）；书签持久化到 SharedPreferences（Base64 编码） |
+| Android/data 强制读取（Android 11–17+） | `core/PrivilegedFs` 高权限桥：优先 Root（`su -c`），否则 Shizuku（`Shizuku.getBinder()` + `IShizukuService.newProcess`，shell UID 2000）；`Android/data`、`Android/obb` 的列表/读取/写入/建删/改名/复制/移动/stat 全部可走该桥；文件树受限目录显示「受系统限制 · 点击授权 Root / Shizuku 访问」，点击尝试申请 Shizuku 授权并提示；受限文本/媒体文件打开时经桥读入缓存副本进入编辑器/播放器，保存时写回原路径（复制/移动/分享/属性同样支持） |
+| 展开式文件树 | 「应用工作区」+「内部存储」（`/storage/emulated/0`，有存储卡时自动追加）双根；点文件夹展开 / 收起并同时设为「操作目录」；层级参考线、旋转箭头、当前目标高亮；从编辑页返回时保留滚动位置与展开状态（已授权时工作区默认折叠，内部存储展开） |
+| 全盘管理 | 申请「所有文件访问」权限（Android 11+ 跳系统「管理所有文件」页，Android 8–10 走运行时存储权限）；授权后可浏览 / 新建 / 重命名 / 删除 / 编辑共享存储上的全部文件（`Android/data`、`Android/obb` 等系统受限目录除外）；新建文件 / 新建文件夹 / 导入（SAF）都落在当前「操作目录」；长按目录可就地新建 / 重命名 / 删除 |
+| 多标签编辑 | 点亮文件打开为新标签，标签栏切换 / 关闭；已打开文件再次点击直接切换；未保存修改有醒目指示与关闭确认 |
+| 编辑页文件夹侧栏 | 在代码区**从屏幕左边缘向右滑动**滑出简化文件夹树（304dp 侧栏 + 半透明遮罩，260ms 滑入动画）：只显示文件夹/文件/类型色点，目录可点开展开/收起，当前文件高亮并自动滚动定位，已打开标签带蓝点；点文件直接切换编辑（未打开则新开标签），点击遮罩 / 右上角 ✕ / 返回键收起 |
+| 语法高亮 | 增量（逐行状态机 + 行缓存）：Rust、Kotlin、Java、JavaScript、TypeScript、JSON、Python、C、C++、C#、Go、Shell、TOML、YAML、HTML、XML、Markdown、**Rusted Warfare Shell（默认装配 `.Rw_Shell.mtsx`，`.ini` / `.txt` / `.template`）**、纯文本；编辑只重算受影响行及之后的状态 |
+| 模组代码补全 | 读取 NDT-CT 代码表「单位代码」生成 `assets/rw_codes.tsv`（1113 条：23 节 / 940 键 / 144 表达式 / 6 特殊值）。在 `.ini` / `.txt` / `.template` / `mod-info.txt` 中输入 ≥2 字符（中文 1 字符起）或 `[` 弹出补全候选：**支持中文补全**（输入「价格」→ `price 价格`、`reclaimPrice 回收价格`…，按代码表翻译/描述匹配，选中后替换为对应代码）；单行极简列表（代码 + 中文译名，紧凑行高 20dp、上下内边距 2dp、圆角 8dp、字号 12/10sp、与光标行间距 2dp），默认显示在光标下方（下方不足才翻到上方）、6 行可视 + 拖动/Fling 滚动 + 滚动条；**输入容错**——非编辑刷新（键盘/候选栏高度变化触发 `onSizeChanged`、字号变化、元数据同步等）不再关闭弹窗，持续输入/退格/前删都会刷新候选，只有明确移动光标、点击、选区、撤销/重做、双指缩放、切标签或失去焦点才收起；点按候选或回车插入（键插入 `key: `，函数插入 `foo()` 且光标进括号，节插入 `[section]`）；菜单「模组代码补全」可开关并持久化 |
+| 设置 / 在线更新 | 主界面工具栏「设置」对话框：显示版本、**GitHub Releases 在线更新**（检查更新 → 发现新版本 → 下载更新 → 立即安装，同 endpix 流程）、「自动检查更新」开关（默认开，启动时静默检查）；**全程不弹窗**，检查/下载/安装状态只在设置页内显示；更新包下载到 `files/update/endmce_update.apk` 并校验包名后经 FileProvider 交给系统安装器；更新源候选仓 `rtjmjs-a11y/endmce-native`、`rtjmjs-a11y/endmce` |
+| 应用内媒体打开 | 点文件树里的**图像 / 音频 / 视频**直接在 app 内打开（不再走文本内核报二进制错误）：图像查看器（`ImageDecoder`/BitmapFactory，超大图自动降到 ≤4096px，GIF/动图可播放，双指捏合缩放、单指拖动、双击 2.5×/还原）；**图像查看器右上角「endpix 编辑」**：把图片复制到 `Download/endmce_bridge/` 暂存文件并以新任务窗口启动 endpix 编辑；endpix 设置→导出与保存里出现「保存返回到 endmce」，保存后自动写回原文件（含 Android/data 经高权限桥/工作区私有文件）、回到 endmce 并刷新查看器；音频播放器（`MediaPlayer`，播放/暂停、进度条拖动、时长/位置显示、播完重播）；视频播放器（`TextureView + MediaPlayer`，保持原比例居中、播放/暂停、进度条拖动、点击画面切换、时长显示）；顶部统一媒体栏（类型徽标 + 文件名 + 类型/大小/目录）；硬件返回键回到文件列表 |
+| 行下小字注释（整行结果 + 宏） | 每行下方小字综合显示**整行代码含义/结果**：属性翻译（冒号前）+ 值/逻辑/函数翻译（冒号后）+ 代码表描述摘要（首句，≤34 字，如 `isLocked: true` → `锁定：真 · 禁止建造该单位`）；支持 `@define`/`@global` 局部/全局宏定义行（`局部变量 localEffect = boom` / `全局变量 targetEffect = pop`）、`${NAME}` 展开与变量引用说明、`${section.key}` 值引用（`核心.价格` + 已填值）、`${a + b * c}` 算术/函数表达式翻译、`%{…}` 动态表达式翻译（`动态表达式：自身最大血量 减 自身血量`）；文档级宏/节键值上下文按 revision 缓存（≤600K 字符） |
+| ROOT: 文件引用 | 代码中的 `ROOT:相对路径` 显示**蓝色下划线**；**长按该路径**弹出菜单：「跳转至相应文件」（按当前文件目录→逐级上级目录解析并打开/切换标签）与「复制路径」；菜单也支持未找到时禁用 |
+| 右侧快捷代码表 | 在代码区**从屏幕右边缘向左滑动**滑出右侧「代码表」侧栏（328dp + 遮罩，260ms 动画；菜单「代码表」亦可打开）：展示**内置默认装配代码表**（`assets/rw_codes.tsv`，1113 条，节/键/表达式/特殊值，含翻译/类型/描述），顶部搜索框可按代码/翻译/描述/类型实时过滤 |
+| 行下小字注释（旧说明） | 模组代码文件（`.ini` / `.txt` / `.template` / `mod-info.txt`）每行代码下方自动显示低对比度小字注释（不遮挡代码行）：① 代码表翻译——`[core]`→`节：核心`、`name:`→`名字`、`techLevel:`→`科技等级`、`maxAttackRange:`→`攻击距离`、`self.isMoving()`→`自身在移动`；② 布尔逻辑翻译——`if`→如果、`and`→和、`or`→或者、`not`→非、`then`→则、`else`→否则、`true/false`→真/假、`<=`/`>=`/`<`/`>`/`==`/`!=`/`&&`/`||`/`!` 与已知逻辑函数（如 `condition: $hp < 50 or $ammo >= 10` → `$hp 小于 50 或者 $ammo 大于等于 10`，`isLocked: true` → `锁定：真`） |
+| RW 单位代码实时检查 | `ui/RwValidator.kt`：每次编辑（revision 变化）后台重新校验整个 `.ini` / `.template` / `mod-info.txt`（普通 `.txt` 仅在含已知识别节时校验，避免把说明文本当代码）；检查项：① 节名格式/未知节；② `key:` 缺少冒号、缺少代码名、未知或未写完整的代码名（如 `maxHp` 拼错/截断）；③ 值缺失（`maxHp:`、`maxHp: #注释`）；④ 值类型按代码表 `type` 校验——integer / float / time / boolean / color(`#RRGGBB` / `#AARRGGBB`) / price(s) / 枚举（从代码表 desc 提取英文选项）/ 逻辑表达式等，支持列表；`${…}`、`%{…}`、`$var`、反引号动态值及 `@define/@global` 宏豁免（仅检查 `${`/`%{` 未闭合或为空）；`IGNORE` 豁免；⑤ 语义：代码不在任何节内、`strictLevel: 1` 同节重复代码、`strictLevel` 仅 0/1、`techLevel` 0–3；`#` 后到行尾一律视为注释（RW Shell 语法高亮为灰色），不参与校验（颜色值 `#RRGGBB` 除外）；⑥ 结构与输入检查：`()` / `[]` / `{}` 全文件跨行配对（多余右括号、错配、未闭合），`'…'` / `"…"` / `'''…'''` / `"""…"""` 引号及反引号闭合检查（三引号可跨行），逻辑/条件键值与 `${}` 之外的 `$()`/`%{}`/反引号表达式中的 `if … then … [elif … then …] [else …] fi`、`for/while … do … done`、`case … esac` 结构（`if` 缺少 then、表达式 `if/then/else` 可无 fi、语句缺 else/fi、孤立 else/elif/then/fi/do/done、空条件、重复 then/else 等；普通字符串或 `name:` 里的英文 if 不会误报），额外的 `logic` / `condition` 键按逻辑上下文校验；裸 `if …` 逻辑行不再误报缺少冒号。错误区间以红色文字覆盖显示（含行号变红），并在编辑区右下角悬浮 `ui/RwDiagnosticsPanel.kt` 列表（m4 设计：代码检查标题+红色计数徽标、可折叠胶囊、最多约 4 行滚动、点击错误跳转到对应行列；带 endpix 底部柔和阴影）实时更新 |
+| 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
+| 选区与剪贴板（MT 手感） | 长按选词 / 双击选词（震动反馈）、蓝色选区高亮 + 水滴形拖拽手柄（`CodeEditorView.handlePath`：尖端锚定选区边界、下方圆球 + 真实双层扁平投影 + 白色中心钉点，替换原先「线+圆圈」简版；可分别拖动锚点与焦点，28dp 命中半径）、选区下方快捷键条自动切换为「剪切 / 复制 / 翻译 / 粘贴 / 全选 / 取消」；输入、回车、退格、删除、粘贴均按「替换选区」语义处理（Rust 单步撤销）；无选区时也可用键条「粘贴」或菜单「全选」 |
+| 选中文字翻译 | 选区快捷条「翻译」或菜单「翻译选中文字」→ 宽版 `TranslateDialog`：本地 detectLanguage 自动判断源语言（中/日/韩/英）并默认译为英文或简体中文，可切 简体中文 / English / 繁體中文 / 日本語 / 한국어；`TranslateHub` 后台线程调用**免密钥免费接口**并按序自动回退：① B站 Index-Translate（`index-translate.bilibili.com/v1/chat/completions`，模型 `Index-Translate-35B-A3B`，`enable_thinking=false`，中文 prompt，1800 码点分块）② 360 翻译（仅英→简中，`fanyi.so.com/index/search` `pro: fanyi`）③ MyMemory（`api.mymemory.translated.net/get`，440 字节分块）④ Google gtx（`translate.googleapis.com/translate_a/single`）。长文本按行/码点分块并保留换行与首尾空白；结果缓存 LRU 48 条；译文框可选中文本，提供「复制译文」与「替换选中」（写入编辑器，一步撤销）；加载/失败重试/来源徽标（如 B站翻译）状态齐全 |
+| 查找与替换 | 实时查找、大小写敏感开关、全部匹配高亮 + 当前匹配强调、上一个 / 下一个、匹配计数、输入法「搜索」键跳下一个；**替换** 单处替换 + **全部替换**（后者一次编辑、一步撤销）；查找栏高度展开 / 收起动画 |
+| 跳转与显示 | 「跳转到行…」（输入行号平滑滑行到目标行）、「字体大小」对话框（A− / A+，10–28sp，实时预览，SharedPreferences 持久化）、**双指捏合缩放字号**（10–28sp，以两指中点为锚点缩放，松手 toast 显示字号并持久化） |
+| 编码与换行 | 自动识别 UTF-8（含 BOM）/ UTF-16LE / UTF-16BE / GB18030，保存时保留原编码与 BOM；保留 LF / CRLF；NUL 二进制文件拒绝并提示；单文件上限 256 MB |
+| 长文档 | `samples/long_demo.rs` 为 15000+ 行（约 1.5 M 字符）的演示文件：只高亮 / 只渲染视口行，打开与滚动不卡顿 |
+| 崩溃/后台防丢恢复 | **草稿自动保护**：`AppState` 维护 `filesDir/recovery/session.json` + `drafts/<md5(path)>.draft`（UTF-8 文本 + 光标位置 + 标签顺序/活动标签/界面状态）；所有写入走「同目录 `.tmp` + `fd.sync()` + 原子 rename」；编辑停顿 600ms 即防抖快照，连续输入由 2s 看门狗兜底（按 revision 去重），`MainActivity.onPause/onStop` 同步等待最多 650ms 立即刷盘；保存/撤销回干净/关闭标签自动删除对应草稿；进程被杀或崩溃后重启 `restoreRecovery()` 自动恢复所有标签页，未保存内容以草稿覆盖原文件（保持脏标记、光标位置，可直接继续编辑或保存），支持普通文件、`rwmod/zip` 虚拟条目与 Android/data 缓存副本，并通过 toast「已恢复 N 个未保存修改（崩溃/后台保护）」提示；原文件本身的保存仍由 Rust 核心 `io::write_atomic`（tmp + fsync + rename）与 `.bak` 备份保障 |
+| 其他 | 14 种语言的菜单手动切换、另存为 / 导出（SAF）、全部保存、关于对话框；首次启动自动写入多语言示例文件 |
+
+### 界面风格：ZCode 风格（zai-dark 设计令牌）
+
+界面直接采用 ZCode 的 `theme-zai-dark` 设计语言（配色与层级取自 ZCode 桌面端样式）：
+
+- **中性锌灰表面**：背景 `#161616`、顶栏/面板 `#202020`、卡片/输入/弹层 `#2B2B2B`、悬浮 `#363636`；
+- **白色透明描边与状态层**：边框 `white 10%`、悬停 `white 5%`、选中 `white 10%`，1px 分隔线；
+- **单一蓝色强调** `#4099FF`（选中、焦点、链接、光标、目标行左侧条），语义色：成功 `#46BF72`、警告 `#FF8A30`、危险 `#FF5C5C`、紫色 `#A888F2`、青色 `#42C8C8`；未保存 / 已保存状态点分别用警告橙与成功绿，搜索命中用 ZCode 的 find 配色 `#542500` / `#FF8A30`；
+- **圆角体系** 6 / 8 / 12 dp（对齐 ZCode `--radius-sm/md/lg/xl`）：工具栏按钮、徽标、标签页 chip、输入框、对话框、提示条均为圆角卡片；
+- **字体**：界面文案用系统无衬线（标题 SemiBold、正文 Medium），代码 / 路径 / 状态读数 / 快捷键用等宽；
+- **文件类型徽标（扁平图标版）**：16% 彩色底 + 同色扁平线稿图标（`FileTypes.kt` 的 `FileTypeInfo(icon)` + `Theme.kt` 的 `IconBadge` / `FileTypeBadge`；文件树、书签侧栏、媒体顶栏统一使用）：
+  - 源码 `</>`（语言配色：Rust 橙 / Kotlin 紫 / JS 金 / TS 蓝 / Python 青…）、JSON `{}`、Markdown 文档下箭头、Shell 终端 `>_`、配置/INI 滑杆、文本文档横线；
+  - 图像山景画框、视频播放框（缩略图加载中/解码失败时仍显示对应类别图标，不再显示 IMG/VID 文字）、音频双八分音符（`Music` 图标同步重绘，音频播放器共用）、APK 安装包（箱体+盖子+下载箭头）、压缩包带拉链文件夹、PDF/DOC 文档、表格网格、PPT 投影仪、二进制芯片、未知文件（文件+问号，不再误显示 TXT）；
+  - 媒体查看失败占位改为 56dp 红色 `IconBadge`（图像/视频类别图标）+「无法打开图像/视频」说明。
+- 文件树用 1px 缩进参考线 + 旋转箭头（180ms 动画）+ 目标行左侧蓝条与「目标」圆角标；未授权时顶部显示圆角权限卡片，授权后自动消失。
+- **行号栏自适应宽度**：`CodeEditorView.updateGutter` 按当前行号字符串实际宽度计算——位数 `max(2, lineCount 位数)` × `gutterPaint.measureText("0")`（行号字号 0.82×，随字号/双指缩放实时变化）+ 左右各 5dp 内边距；不再使用主字号字符宽度 + 8dp×2 固定内边距，行号栏明显收窄且随文件行数增减/缩放自动伸缩。
+- **水平滑动范围 = 全文最长行**（不再受当前屏幕行限制）：Rust 内核新增 `Document::max_line_cells(tab_spaces)`（按编辑器同款等宽网格：tab 展开 4 格、CJK/全角/emoji 占 2 格，跳过换行符；按 `(revision, tab_spaces)` 缓存，滚动/绘制 O(1)，编辑后仅重算一次），JNI `nativeDocMaxLineCells` 暴露给 `CodeEditorView.docMaxCells`；`maxScrollX()` / `longestLineCells()` 与搜索跳转 `revealPosition` 均改用全文最长行与当前窗口最大值的较大者，因此即使最长行在屏幕外，也能左右滑到该行最右端。
+- **应用图标**：自适应图标（`mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_foreground.xml` + `ic_launcher_monochrome.xml`）：深灰背景 `#202020`，主体为粗圆头扁平 `</>` 代码标记——左括号强调蓝 `#4099FF`、右括号米白 `#F2F2F2`、斜杠紫色 `#A888F2`；同时提供 Android 13+ monochrome 单色层（主题图标）。
+
+### 动效与手感（用户反馈「不够明显」后全面加强）
+
+- **按压反馈**：所有按钮 / 键帽 / 菜单项 / 标签页 / 对话框按钮 / 语言行统一 `Modifier.pressable`：按压缩放 1 → 0.93（弹簧回弹 `dampingRatio 0.42`）+ 白色 24% ripple；文件树行保留 ripple + 长按震动；
+- **文件树展开 / 收起**：`LazyColumn` 条目 `Modifier.animateItem`：子项淡入 260ms、位移改用 `spring(DampingRatioMediumBouncy, StiffnessMediumLow)` 带回弹、淡出 150ms；箭头旋转用 `spring(DampingRatioMediumBouncy, StiffnessLow)` 带回弹；
+- **页面切换**：浏览器 ⇄ 编辑器 `AnimatedContent` 整屏 1/3 宽度滑入 + 淡入（进入 380ms / 返回 360ms，`FastOutSlowInEasing`），编辑器文档绑定 / 切标签时自定义 View 240ms 淡入 + 14dp 上浮；
+- **子菜单 / 悬浮 UI 底部柔和阴影**（`ui/SoftShadow.kt`，与 endpix `EpEffects.epSoftShadow` 同算法同数值）：12 层外扩轮廓叠加模拟 `maxAlpha*(1-t)^2` 衰减，外扩半径 4.5dp、向下偏移 2.16dp，纯黑外部下方投影（无内阴影/渐变）；`strong=false` maxAlpha 0.58、`strong=true` 0.70；`elevation<=0` 关闭。应用于：`FlatDialog` 所有对话框（默认 8dp；非 wide 外层留 `SoftShadowRoom=8dp` 防 Dialog 窗口裁剪，wide 已有 14/24dp 余量）、`FlatMenuDialog` 与侧栏（16dp strong）、书签面板 / 代码表 / 编辑页文件抽屉（`RectangleShape` 朝内侧投影）、底部 toast 提示条（16dp strong）、以及 `CodeEditorView` 补全弹窗 Canvas 版 `drawSoftBottomShadow`。
+- **对话框 / 菜单**：`FlatDialog` 从 0.84 缩放 + 上浮 28dp + 淡入，弹簧回弹（`dampingRatio 0.62 / 0.7`）；
+- **编辑页**：标签 chip 背景 / 描边 / 文字颜色、保存与查找图标着色、已保存 / 未保存状态点均 `animateColorAsState`（160–180ms）；查找面板 `expandVertically + fadeIn` / `shrinkVertically + fadeOut`（190–240ms）；
+- **查找跳转**：`revealPosition` 用 `OverScroller.startScroll` 平滑滑行（260–680ms 随距离自适应），并配合目标窗口预载保证水平落点准确；光标 530ms 呼吸闪烁。
+
+---
+
+## 二、架构
+
+```
+┌──────────────────────── Android 应用层（Kotlin + Jetpack Compose）────────────────────────┐
+│ MainActivity → AppState（工作区 / 标签 / 导航 / 提示条）                                   │
+│   ├─ FileBrowserScreen   展开式文件树（后台线程构建）、权限横幅、工具栏、目标目录栏、对话框  │
+│   └─ EditorScreen        顶栏（撤销/重做/查找/保存/更多）、标签栏、状态栏、快捷键条、          │
+│                          原生 EditText 查找框                                              │
+│        └─ AndroidView → CodeEditorView（自定义 View）                                      │
+│             只绘制可见行 + 可见列；处理触摸 / 惯性滚动 / 输入法 / 光标闪烁 / 搜索高亮         │
+└───────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                        │ JNI：NativeBridge（36 个函数）
+                                        │ 统一异常映射 + catch_unwind 兜底（panic → Java 异常）
+┌───────────────────────────────────────┴──────────────────────────────────────────────────┐
+│ Rust：endmce-jni（cdylib，libendmce.so）                                                   │
+│   └─ endmce-core（纯 Rust，无 Android 依赖，可独立测试 / 复用到桌面 / CLI）                  │
+│        ├─ buffer.rs     ropey 文本缓冲，所有位置 / 长度统一为 UTF-16 偏移                    │
+│        ├─ languages.rs  14+ 语言定义（关键字 / 类型 / 注释 / 字符串 / 特殊规则）              │
+│        ├─ syntax.rs     逐行词法状态机 + 增量 Highlighter（行 token 缓存）                   │
+│        ├─ search.rs     基于 rope chunk 的流式搜索（不整篇拷贝）                             │
+│        ├─ io.rs         编码 / BOM / 换行识别，原子保存（临时文件 + fsync + rename）          │
+│        └─ document.rs   文档、撤销 / 重做栈、修订号与脏状态、光标、token 打包                  │
+└────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 目录结构
+
+```
+endmce/
+├─ rust/
+│  ├─ Cargo.toml                 workspace
+│  ├─ endmce-core/               Rust 内核 + 测试（tests/engine_tests.rs）
+│  └─ endmce-jni/                JNI 桥接（libendmce.so）
+├─ app/
+│  ├─ build.gradle               cargoBuild 任务（cargo-ndk）→ jniLibs → APK
+│  └─ src/main/
+│     ├─ java/com/endmce/app/
+│     │  ├─ MainActivity.kt
+│     │  ├─ AppState.kt          UI 状态与文件操作
+│     │  ├─ core/NativeBridge.kt JNI 声明
+│     │  └─ ui/                  Theme / Icons / FileTypes / CodeEditorView /
+│     │                          FileBrowserScreen / EditorScreen / MediaScreen /
+│     │                          RwCompletion / RwAnnotations / Dialogs / AppRoot
+│     ├─ jniLibs/                cargoBuild 输出（gitignore）
+│     └─ res/                    自适应图标、主题
+├─ tools/gen_rw_completion.py    NDT-CT「单位代码」→ assets/rw_codes.tsv
+├─ README.md
+└─ LICENSE                       PolyForm Noncommercial 1.0.0
+```
+
+素材与语料：`app/src/main/assets/syntax/.Rw_Shell.mtsx` 为用户提供的默认装配语法定义文件（`.ini` / `.txt` / `.template`），Rust 内核 `LexMode::RwShell` 按其规则原生实现（避免运行时正则与回溯，保证确定性性能）；`app/src/main/assets/rw_codes.tsv` 由 `tools/gen_rw_completion.py` 从 NDT-CT 代码表生成（仅「单位代码」工作表）。
+
+---
+
+## 三、性能设计（为「最高性能」打底）
+
+1. **文本存储**：`ropey::Rope`，插入 / 删除 O(log n)，永远不会出现「大字符串反复拼接」。
+2. **增量语法高亮**：每行缓存 `(起始词法状态, token 列表)`；编辑只从改动行开始失效并惰性重算；
+   只请求视口附近的行。打开 15000 行文件时**不会**先词法分析全文。
+3. **按窗口取数**：`CodeEditorView` 只向 Rust 请求「视口前 10 行 ~ 视口后 12 行」的文本、token、
+   行起始偏移（3 次 JNI 调用），滚动在窗口内不触发任何 JNI。
+4. **渲染 O(可见行)**：固定行高；每行缓存 `DisplayLine`（tab 展开、宽字符列宽、UTF-16↔显示列映射）；
+   超长行只截取可见列区间绘制；单帧只重绘 View 自身，不触发 Compose 重组。
+5. **流式搜索**：按 rope chunk 扫描带重叠 carry，不把整篇文档拼成一个 String；高亮只取前 2000 个匹配。
+6. **撤销内存有界**：`VecDeque` + 32 MB / 4000 步上限，超出丢弃最旧记录。
+7. **实测（vivo V2314A / Android 15 / 120Hz，debug 包）**：
+   - 15017 行 / 1,570,466 字符文件：打开即渲染，PSS ≈ 105 MB；
+   - 长文快速滑动 fling 惯性滚动正常；调试包整会话 Janky frames ≈ 3.8%（含启动首帧），90 分位 24 ms；
+   - release 构建（Rust `opt-level=3` + thin LTO）尚未单独打点，预计更好。
+
+## 四、低错误率设计
+
+| 手段 | 说明 |
+| --- | --- |
+| 单一偏移单位 | 内核、JNI、Kotlin 全部使用 **UTF-16 偏移**（与 Java/Kotlin String 一致），杜绝 CJK / emoji 的字节-字符-UTF-16 混用 bug |
+| 范围严格校验 | 每个编辑 / 查询入口校验范围，错误带中文可读信息；越界 → `IllegalArgumentException` 等 Java 异常，不会静默破坏文档 |
+| panic 边界 | 每个 JNI 导出函数包在 `catch_unwind` 中；Rust 侧任何 panic 都转成 Java 异常，不 abort 进程 |
+| 文档注册表 | 文档以 `i64` id 存放于全局表，不向 Kotlin 暴露裸指针；过期 id 只会抛异常 |
+| 词法总函数 | `lex_line` 对任意输入（未闭合注释 / 字符串 / 代理对 / 单字符等）都保证推进、不 panic、token 有序不重叠且不越过行尾 |
+| 原子保存 | 写同目录临时文件 → `sync_all` → `rename`；失败回退直接写并上报错误 |
+| 编码往返 | GB18030 / UTF-16LE / UTF-16BE / UTF-8 BOM 读写往返测试；保存保留原编码与 BOM |
+| 精确脏状态 | 修订号标记唯一文档状态；撤销 / 重做回到保存点自动变「已保存」；保存会切断撤销合并组 |
+| 测试 | `cargo test -p endmce-core`：**30 个测试全过**，含 600 步随机编辑 / 撤销 / 重做对照参考模型、编辑后增量高亮与全量重算逐行一致、跨 rope chunk 搜索、emoji/UTF-16 偏移、CRLF/GBK/UTF-16 往返、二进制拒绝、长文档 2 万行、Rusted Warfare Shell 语法规则、以及语法高亮绝对上限强制测试 |
+
+### 语法高亮文件的绝对上限（已强制并由测试/基准证明）
+
+为避免「恶意/极端文件把高亮器拖垮」，高亮器在代码层设置了不可突破的硬上限（`endmce-core/src/syntax.rs` 顶部常量）：
+
+| 维度 | 绝对上限 | 超限行为 | 证明方式 |
+| --- | --- | --- | --- |
+| 单文件大小 | **256 MiB**（`io::MAX_FILE_BYTES`） | 打开前检查元数据，直接返回 `TooLarge`，不分配文本 | 单测创建稀疏 >256 MiB 文件断言 `TooLarge` |
+| 单行长度 | **64 KiB UTF-8**（`MAX_HIGHLIGHT_LINE_UTF8_BYTES`） | `lex_line` 以 `line.len()` O(1) 拒绝，整行不高亮（纯文本） | 单测 128 KiB 行 → 0 token / 2.5 µs（release） |
+| 单行 token 数 | **4096**（`MAX_TOKENS_PER_LINE`） | `Ctx::push` 丢弃后续 token，该行剩余部分按纯文本显示 | 单测 64 KiB 最密行恰好停在 4096 token |
+| 高亮缓存行数 | **200 000 行**（`MAX_HIGHLIGHT_LINES`） | `Highlighter::ensure` 不再缓存更多行，后续行纯文本 | 单测 200 010 行文档 `valid_lines() == 200 000` |
+| 高亮缓存 token 总数 | **2 000 000**（`MAX_HIGHLIGHT_TOKENS`） | 到达预算后停止继续缓存 | 单测密集 1000 token/行文档缓存恰好 2 000 000 token |
+| 高亮缓存内存上限 | **≤ 51.1 MiB**（结构性上界） | `Token` 12 B×2M×2（Vec 容量冗余）+ `Vec<Token>`+`LexState` 28 B×200k | 例程 `highlight_limit_proof` 输出 `size_of` 推导 |
+
+release 基准（`cargo run --release -p endmce-core --example highlight_limit_proof`，Windows x64）：
+
+```
+[1] line > 65536 bytes: 131072 bytes -> 0 tokens, 2500 ns
+[2] worst-case line 65535 bytes: 4096 tokens (cap 4096), avg 1.041 ms/line
+[3] token budget: 2000000 tokens cached over 2000 lines, fill 92.3 ms (6.0 MB input)
+[4] line budget: 200000 lines cached (cap 200000), fill 261.5 ms
+[5] cache <= 51.1 MB; document text itself <= 256.0 MB (MAX_FILE_BYTES)
+```
+
+结论：高亮器任意输入下的最坏时间/内存都有确定上界——单行 ≤ 1.05 ms、整个缓存填充 ≤ 0.27 s、缓存 ≤ 51.1 MiB、文本 ≤ 256 MiB；超过上限的部分安全降级为纯文本，不会 OOM、不会 panic。`rw_shell` 是原生 Rust 词法器（非运行时正则），不存在正则回溯爆炸。
+| 实测修复记录 | 真机验证中修掉：自定义 View 在 Compose 互操作画布未裁剪导致的顶部栏覆盖、fling 速度方向取反、搜索框与编辑器输入法焦点切换（改用原生 EditText）、离开编辑器未收起输入法、从编辑页返回文件树丢滚动位置（LazyListState 提升到 AppState）、保存后文件树大小/时间不刷新（回到文件页自动重建缓存）、**代码字迹重影**（原先先画整行原色再按 cell 网格叠画彩色 token，Skia 文本 run 的字形步进与网格有亚像素偏差 → 二次叠画出现双影；改为按 token 边界分段只画一次 `drawRun`，同时减少绘制调用） |
+
+### 文件树与全盘管理真机验证（2026-12-24，vivo V2314A / Android 15）
+
+- 首次启动显示「所有文件访问未开启」横幅 → 点「去授权」进入系统「管理所有文件」页 → 打开开关返回，横幅消失、`内部存储` 自动展开并列出 `/storage/emulated/0` 全部目录与文件；
+- 展开/收起嵌套目录（含空目录显示「（空文件夹）」、受限目录显示「无法访问此目录」）；隐藏文件、图片 / 视频 / 音频 / APK / XML 等文件类型徽标颜色正确；
+- 从 `/sdcard` 打开 Python / Markdown 文件进入编辑器高亮正确；编辑并保存写回外置存储（校验文件字节变化）；重命名后文件在存储上改名且文件树与已打开标签同步更新；
+- 在操作目录下「新建文件」`fresh.rs` → 自动打开编辑器 → 输入并保存到 `/sdcard/...`；长按「删除」`notes.txt` 确认后文件从存储与文件树移除；
+- 从编辑页返回文件页：树滚动位置、展开状态保留，文件大小/时间已刷新。
+
+### 动效验证（2026-12-24）
+
+- 快速截图抓到树行按压时的白色 ripple 高亮；展开目录时子项淡入、下方节点位移动画正常；
+- 浏览器 → 编辑器切换动画结束后状态完整（标签、状态栏、内容正确）；长按/菜单/对话框缩放淡入正常；
+- 在 15017 行的 `long_demo.rs` 中查找 `record_14999`：计数 `1/1`，平滑滚到第 15014 行第 41 列并橙色高亮，无错位、无黑屏。
+
+### MT 式编辑功能验证（2026-12-24 深夜）
+
+- 长按 `mut` → 蓝色选区 + 两个圆形拖拽手柄 + 底部切换为「剪切 / 复制 / 粘贴 / 全选 / 取消」；复制 toast「已复制 4 个字符」；再长按 `value` 点「粘贴」→ 原文 `pub value: f64,` 变为 `pub name: f64,`（576 字符，单步可撤销）；
+- 查找 `value` → `1/1` 橙色高亮；替换为 `amount` → 「全部替换」后第 7 行变 `pub amount: f64,`、计数归 0；点一次撤销即恢复 `pub value: f64,` 且回到「已保存」（证明全部替换是单个 undo 单元）；
+- 菜单「跳转到行…」输入 20 → 光标与高亮落到第 20 行（状态栏 `行 20, 列 1`）；
+- 菜单「字体大小」A+ 两次 → 编辑器字号 16.5sp 明显变大、行高同步；A− 两次恢复 14.5sp；prefs 持久化；
+- `cargo test -p endmce-core`：27/27 通过（新增 replace 单步撤销 / replace_all 单步撤销并验证高亮缓存一致性）。
+
+### 字迹重影修复与双指缩放验证（2026-12-24）
+
+- 重影：2x 放大截图确认旧实现每个 token 字形有第二层错位描边；改为 run 分段单次绘制后同样 2x 放大截图，`use std::collections::HashMap;`、`pub struct Sample<'a> {` 等所有 token 均为单层锐利字形，无重影；
+- 双指缩放：用 uiautomator 注入真实双指手势（`UiDevice.getAutomatorBridge().injectInputEvent`，见 `uiautomator-multitouch-injection` 记录的设备端注法）在编辑区捏合张开：字号从 14.5 sp 放大到约 22 sp，行高/列宽/滚动位置同步按两指中点锚定缩放；反向捏合回到 15.5 sp（toast「字号 15.5 sp」），文字恢复左对齐；字号已写入 SharedPreferences。
+
+### 模组语法高亮 + 代码补全 + RW mods 工作区（2026-12-24 凌晨）
+
+- 文件树新增固定根 **「Rusted Warfare mods」**，默认展开，自动定位设备上的 RW 模组目录（候选 `rustedWarfare/mods` → `rustedWarfare/units` → `Android/data/com.corrodinggames.rts/files/mods|units`；本机命中 `/storage/emulated/0/rustedWarfare/units`）；`应用工作区` 仍位于首位（该根在 pn1 之前的文件中已加入）；
+- 默认装配语法文件 `.Rw_Shell.mtsx` 已打入 `assets/syntax/` 并在 Rust 内核实现 `rw_shell`（`.ini`/`.txt`/`.template` 默认启用，状态栏显示 `Rusted Warfare Shell`）：`#` 注释 / `#RRGGBB` 行尾颜色字面量 / `#!` 错误行 / `[section]` 标题 / 行首与 `;{|` 后函数名 / `function name(` 定义 / `$var` `${…}` `$(func …)` `` `func …` `` / 双引号内嵌表达式 / 三引号跨行字符串 / `if then else elif fi for while in do done case esac` 关键字 / 数字；真机打开包含全部构造的 `rw_demo.ini` 截图确认各 token 配色正确；
+- 模组代码补全（数据表 1113 条）真机验证：在 `.ini` 输入 `pri` 弹出极简候选（`price 价格`、`priority 优先级`…），**默认显示在光标行下方**、不遮挡正在编辑的行；候选 5 行可视，向上拖动列表滚动、出现右侧滚动条并带惯性；点按 `buildPriority` 插入 `buildPriority: `（修正了生成器把 `key: ` 尾部空格 strip 掉的问题，现在带空格且光标落在空格后）；菜单「模组代码补全」可开关；
+- 语法高亮绝对上限由 30 个 Rust 单测 + release 例程 `highlight_limit_proof` 证明（见上表）；
+- **中文补全 + 行下小字注释**：真机在空行输入拼音候选「价格」→ 弹窗出现 `price 价格`、`reclaimPrice 回收价格`、`self.priceCredits() 自身资源价格` 等，点 `reclaimPrice` 后文本替换为 `reclaimPrice: `（光标在空格后）且下方自动出现小字 `回收价格`；含 `[core]`/`[attack]`/`maxAttackRange`/`isLocked: true`/`condition: $hp < 50 or $ammo >= 10`/`logic: $(if self.isMoving() and not $shielded then 1 else 0)` 的示例逐行显示注解（节：核心 / 攻击距离 / 锁定：真 / `$hp 小于 50 或者 $ammo 大于等于 10` / `$(如果 自身在移动 和 非 $shielded 则 1 否则 0)`），行高随注解条自动增加，点击/光标/滚动仍准确。
+
+### rwmod 文件夹 / .bak 复原 / 文件冲突处理（2026-12-24）
+
+- `core/ArchiveFs.kt`：`.rwmod`/`.zip` 虚拟文件系统（虚拟路径 `<archive>!/<entry>`）；`list/readEntry/stat/writeEntry(backup)/createEntry/deleteEntry/renameEntry`，重打包用同目录临时文件 + rename 原子替换，保存时自动把旧内容写为 `<entry>.bak` 条目；`AppState` 的 `existsPath/isDirectoryPath/listEntries/appendChildren` 支持归档展开为「RW 模组包 / 压缩包」文件夹；`openVirtualFile` 缓存副本打开文本/媒体，`flushRemoteTab` 写回压缩包并生成 `.bak`；虚拟目录支持新建/重命名/删除/属性；`EditorScreen` 修复 tempPath 标签标题被临时文件名覆盖的问题（显示原名）。
+- `.bak`：`backupDirectBeforeSave`（普通文件 nativeSaveDoc 前快照）、`flushRemoteTab`（Android/data 写回前先备份、压缩包内由 ArchiveFs 备份）、`onEndmceBridgeReturn` 写回前备份；`restoreBackup` 支持普通/受限/压缩包条目，复原后关闭旧标签并刷新；`FileBrowserScreen` 单击 `.bak`（或长按「复原备份」）→ FlatConfirmDialog「复原备份」→ 写回原文件。
+- 冲突：`existingTargetFor` / `copyOrMoveResolved(file,dest,isMove,overwrite,keepBoth)` / `renameConflict` / `renameFileResolved` + `ui/FileOpsDialogs.kt` 的 `FileConflictDialog`（取消 / 保留两者 / 覆盖 + 说明与目标路径）；复制/移动选择目标目录后若有同名先弹冲突框，重命名同名也弹；覆盖会先关闭目标相关标签再替换。
+- 真机验证：文件树展开真实 `LineOfSight-LoS.rwmod` → 逐层进入 → 打开 `mod-info.txt`（标题显示原名）→ 编辑保存 → zip 内出现 `mod-info.txt`（改后）与 `mod-info.txt.bak`（原 2480B）→ 返回文件树单击 `.bak` 弹「复原备份」→ 复原后 zip 内 `mod-info.txt` 回到 2480B → 长按删除测试 `.bak` 条目恢复原包；普通文件 `samples/tank.ini` 编辑保存生成 `tank.ini.bak`（405B vs 改后 408B），单击 `.bak` 复原回 405B；`notes.txt` 复制到 workspace 再次复制触发「复制冲突」对话框，点「保留两者」生成 `notes (1).txt`。测试文件与 .bak 均已清理，真实 rwmod 已恢复原状。
+
+### 设置在线更新 + endpix 图像编辑联动（2026-12-24）
+
+- endmce 新增 `UpdateHub`（GitHub Releases 检查 tag → 解析 APK 资产 → 下载到 `files/update/endmce_update.apk` → 校验包名 → FileProvider/ACTION_VIEW 安装）与「设置」对话框（工具栏新增齿轮按钮）；启动自动检查为静默模式，任何情况都不弹窗。真机打开设置确认版本/更新区/自动检查开关显示正常；手动检查返回「检查失败：未找到发布信息」（尚未在 GitHub 发布 endmce release）。
+- endpix 联动：endmce 图像查看器新增「endpix 编辑」按钮 → `AppState.launchEndpixEdit()` 把图片复制到 `/storage/emulated/0/Download/endmce_bridge/<ts>_<name>`，带 `loadPath/endmceReturn/endmceTarget/endmceOriginal/endmceName` 以 `NEW_TASK|MULTIPLE_TASK` 启动 endpix；endpix 侧新增 `ui/EndmceBridge.kt`、`MainActivity.parseEndmceBridgeIntent()/saveAndReturnToEndmce()`，在「设置 → 导出与保存」底部显示「endmce 联动 → 保存返回到 endmce」行（仅从 endmce 打开时显示）；点击后用 `nativeExportPng` 导出当前画布回 staging（png 直拷、其他后缀转对应格式），再显式 `com.endmce.app/.MainActivity` + `NEW_TASK|SINGLE_TOP|CLEAR_TOP` 携 `endmceBridgeFile/endmceBridgeOriginal` 返回；endmce `onNewIntent/onCreate` 调 `AppState.onEndmceBridgeReturn()` 写回原文件并 `mediaReload++` 刷新查看器。
+- 真机验证完整往返：endmce 打开 `bridge_test.png`（1745B）→ 点「endpix 编辑」→ endpix 新窗口加载图片→导入新画布→设置→调整设置（导出与保存）看到「保存返回到 endmce」→ 点保存返回→自动回到 endmce 图片查看器并重新加载，工作区文件变为 2237B、时间更新。测试文件与 staging 已清理。endpix 改动已重新构建 release（pn608）并安装到设备（endpix 源码 `D:/tools/android-native/endpix` 同步修改：EndmceBridge.kt、AdjustSettings.kt、MainActivity.kt、AndroidManifest.xml queries）。
+
+### 整行注解 + 宏展开 / ROOT 链接 / 右侧代码表（2026-12-24）
+
+- 真机用含 `@global targetEffect: pop`、`@define localEffect: boom`、`price: 100`、`copyFrom: ROOT:effects/explodeEffects.template`、`spawnEffects: effect_${localEffect}`、`calc: credits=${core.price * 2 + 10}`、`dynamic: missing hp %{self.maxHp - self.hp}`、`displayText: "Demo ${localEffect}"`、`isLocked: true` 的测试文件验证：注解逐行显示 `全局变量 targetEffect = pop`、`局部变量 localEffect = boom`、`价格：100 · 设定单位造价…`、`产生效果：effect_boom · 局部变量 localEffect = boom`、`全局变量` 展开 `effect_pop`、`值引用：核心.价格 乘 2 加 10`、`动态表达式：自身最大血量 减 自身血量`、`界面显示名称："Demo boom" · 局部变量 localEffect = boom`、`锁定：真 · 禁止建造该单位`；
+- `ROOT:...` 在代码行带蓝色下划线；长按弹出「跳转至相应文件 / 复制路径」，点击跳转成功打开 `effects/explodeEffects.template` 标签；
+- 编辑页右边缘向左滑 → 右侧「代码表」面板（1113 条，搜索框 + 列表）滑出；测试文件已清理。
+
+### 主界面改版 / 文件管理 / 书签 / 高权限 Android/data（2026-12-24 凌晨）
+
+- 主界面顶部只保留路径栏：真机长按 → 提示「已复制路径」；快捷文件夹条显示 `RW mods` / `TIM 下载` / `QQ 目录`，点击 `TIM 下载` 后路径栏变为 `/storage/emulated/0/Tencent/TIMfile_recv`；
+- 长按文件菜单确认包含：打开、复制到…、移动到…、重命名、分享、添加书签、属性与详细、删除；「属性与详细」对话框显示名称/路径/类型/大小/修改时间/权限/隐藏/状态（路径行点击复制）；「复制到…」选择器可上一级并复制到目标目录（真机在 workspace 根生成 `tank.ini` 副本，已清理）；「分享」成功拉起系统分享面板（tank.ini）；
+- 书签：添加 `LineOfSight-LoS.rwmod`、`tank.ini`、`welcome.md` 后打开右侧书签侧栏；左滑卡片露出红色「删除」按钮并删除成功；长按拖动第一项到第二项位置，顺序由 tank→welcome 变为 welcome→tank（`input draganddrop` 验证）；测试书签已清除；
+- Android/data：真机展开 `Android/data` 显示「受系统限制 · 点击授权 Root / Shizuku 访问」，点击提示安装/激活 Shizuku（或 Root）。本机无 Root/Shizuku，高权限桥的实际读写未在该机实测（代码路径：Root `su -c` / Shizuku `IShizukuService.newProcess`，编译通过，回退与提示已真机验证）。
+
+### 编辑页文件夹侧栏（2026-12-24）
+
+- `CodeEditorView` 监听左边缘（≤28dp）单指向右滑动（超过 touchSlop×1.4 且横向为主）→ `Listener.onEdgeSwipeRight()`，不干扰正常点按/长按选词/双指缩放（长按、双指、纵向滚动/左滑会取消边缘候选）；
+- `EditorScreen` 用 `AnimatedVisibility` 滑入 `EditorFileDrawer`（`ui/EditorFileDrawer.kt`，304dp、Panel 背景、遮罩点击/关闭按钮/返回键关闭）；数据复用 `AppState.visibleNodes` 与 `refreshTree()`，打开时后台刷新并自动滚到当前文件附近；点目录调用 `state.onNodeClick` 展开/收起，点文件调用 `state.openFile` 切换/新开标签并关闭侧栏；
+- 真机验证：tank.ini 编辑页左边缘右滑 → 侧栏滑出并定位到 samples 附近（tank.ini 高亮+蓝点）；点 `main.rs` → 立即切换为 main.rs 编辑、tank.ini 保留在标签栏；再次滑出点文件夹「二十五式」→ 子项 `.nomedia` 展开显示；按系统返回键 → 只关闭侧栏，仍停留在 main.rs 编辑页。
+
+### 应用内媒体查看（2026-12-24）
+
+- 新增 `ui/MediaScreen.kt`（`mediaKindOf` 按扩展名分流 image/audio/video），`AppState.openFile` 对媒体文件直接进入 `"media"` 屏，`AppRoot` 增加媒体路由与返回键处理，不占用文本标签页；
+- 图像：PNG 打开居中显示；双击放大 2.5× 截图确认居中缩放；支持捏合/拖动/双击还原、GIF/动图（`AnimatedImageDrawable`）、超大图自动缩到 ≤4096px、API 26–27 走 `BitmapFactory` 采样兜底；
+- 音频：WAV 显示时长 00:03，播放后进度推进（00:02），支持暂停/继续、拖动进度条、播完重播；
+- 视频：3 秒 16:9 测试 MP4 播放时画面正常（渐变背景 + 移动圆 + 计数文字），等比居中、播放/暂停、进度条拖动、时间显示；**注意** `VideoView`（SurfaceView）在 Compose `AndroidView` 中画面黑屏（仅进度/声音），改用 `TextureView + MediaPlayer` 后正常；
+- 支持格式：图像 png/jpg/jpeg/webp/gif/bmp/heic/heif/ico/tif/tiff；音频 mp3/flac/wav/m4a/ogg/aac/ape/opus/mid/midi/amr；视频 mp4/mkv/mov/avi/webm/3gp/flv/m4v/mpg/mpeg（`.ts` 归为 TypeScript 文本，不作视频）。
+- **文件树缩略图**（`ui/MediaThumbnails.kt`）：图像/视频文件行左侧 32dp 圆角图标改为真实预览（图像 `BitmapFactory` 采样缩到 ≤192px；视频用 `MediaMetadataRetriever` 取首帧并叠加播放角标；加载中/失败回退 `TypeBadge`）；内存 LRU（240 张）+ 磁盘缓存 `cacheDir/thumbs`（按路径+大小/修改时间 MD5），后台 IO 解码不阻塞列表；支持普通文件、`.rwmod/.zip` 虚拟路径（`ArchiveFs.read`）与 Android/data 受限文件（`PrivilegedFs.readBytes`）；`AppState.mediaReload` 作为刷新 token，endpix 编辑写回后缩略图自动更新。
+- **媒体文件信息栏**（打开后底部）：图像显示 `尺寸 W × H px`（原始尺寸，不受显示缩放影响）、大小、格式、修改时间、完整路径；视频显示分辨率、时长、大小、格式、修改、路径；音频显示时长、大小、格式、修改、路径。真机验证：photo_640x360.png → `640 × 360 px / 2.8 KB / PNG`；clip.mp4 → `1080 × 1920 px / 00:01 / 2.5 MB / MP4`；tone.wav → `00:02 / 86.2 KB / WAV`；文件树图像与视频首帧缩略图均正确显示（测试媒体已清理）。
+- 顺带修复 `.ts` 扩展名冲突：此前 `mediaKindOf` 把 `.ts` 当 MPEG-TS 视频，导致 TypeScript 文件出现视频图标/角标；已从视频扩展名移除。
+
+---
+
+## 五、构建与运行
+
+### 依赖
+
+- JDK 17、Android SDK Platform 36 / Build-Tools 36.0.0、NDK `27.2.12479018`
+- Rust stable（已验证 1.100.0）+ 目标 `aarch64-linux-android`、`x86_64-linux-android`：
+  `rustup target add aarch64-linux-android x86_64-linux-android`
+- `cargo-ndk`：`cargo install cargo-ndk --locked`
+
+### 命令
+
+```bash
+# 1) 内核单元测试（宿主 Windows/Linux/macOS 直接跑）
+cd rust && cargo test -p endmce-core
+
+# 2) 构建 APK（Gradle 的 cargoBuild 任务自动调用 cargo-ndk 生成 jniLibs）
+cd ..
+./gradlew assembleDebug          # Windows: gradlew.bat assembleDebug
+# 输出：app/build/outputs/apk/debug/app-debug.apk
+```
+
+`app/build.gradle` 里 `cargoBuild` 会用 `cargo ndk -t arm64-v8a -t x86_64 -P 26 build --release -p endmce-jni`
+编译 Rust 并输出 `app/src/main/jniLibs/<abi>/libendmce.so`；`preBuild` 自动依赖它。
+Release 构建需在 `keystore.properties` 配置签名（未配置时 `assembleRelease` 生成未签名包）。
+
+### 真机安装备注（vivo）
+
+`adb install -r -t app-debug.apk` 后系统会弹 `PackageInterceptActivity`，点「继续安装」（1080×2388 屏幕约 (540, 2128)）。
+
+---
+
+## 六、路线图（接近 MT 管理器 · 最高性能 · 最低错误率）
+
+**编辑能力**
+- 选区 / 复制 / 剪切 / 粘贴 / 全选；多光标；行操作（移动 / 复制 / 删除）；正则查找替换
+- 自动缩进增强（回车后括号层级）、自动补全括号、编码转换与换行切换 UI、只读模式 / 超大文件模式
+
+**文件管理（向 MT 管理器看齐）**
+- ~~全部文件访问~~（已完成 `MANAGE_EXTERNAL_STORAGE` + 展开式文件树）；继续做：双栏 / 多窗口、书签与最近文件、隐藏文件过滤开关、多选与批量操作
+- 压缩包 / APK 浏览与直接编辑（ZIP / APK / JAR / DEX 基础查看）、十六进制编辑器、批量重命名 / 批量搜索替换
+- 文本 diff、编码修复（乱码恢复）、文件属性与校验和
+
+**性能上限**
+- token 缓存改为按窗口 LRU 释放（支持数百万行文件常驻低内存）、后台线程预热高亮、行索引分块
+- 文本渲染评估 GPU 路径（Skia / wgpu）与超长行分块；release 构建在真机跑基准并记录在 `docs/bench.md`
+- JNI 批量接口合并、启动路径懒加载、内存与帧时间自动基准回归
+
+**错误率下限**
+- `cargo-fuzz` 对词法 / 编辑 / 搜索 / 编码解析做持续模糊测试，语料入库
+- JNI 契约测试（Kotlin 侧 instrumentation 测试覆盖每个 native 接口与异常路径）
+- 崩溃恢复草稿、自动保存、操作日志；CI 跑 `cargo test` + `cargo clippy -D warnings` + Gradle + 模拟器 smoke
+- 语言定义 DSL 化并带一致性校验；Markdown / HTML 内嵌语言高亮
+
+**模块化扩展**
+- 插件 / 语言包热加载（WASM 沙箱）、LSP / DAP 客户端；`endmce-core` 复用于桌面端与 CLI
+
+---
+
+## 许可
+
+PolyForm Noncommercial License 1.0.0（见 [LICENSE](LICENSE)）。免费仅限非商业用途，禁止商用。
