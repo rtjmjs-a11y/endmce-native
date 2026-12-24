@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn8**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn9**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -37,6 +37,7 @@
 | 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 文件管理底栏（pn7，m4 设计） | 文件树下方固定操作栏：**后退 / 前进 / 上一级 / 新建文件 / 新建文件夹**。后退/前进基于目录历史栈（任意新导航会截断前进历史），`上一级` 按工作区/存储根/压缩包虚拟路径边界自动禁用；新建文件支持**任意文件名 / 任意扩展名 / 多后缀 / 无后缀**（不自动补 `.txt`），创建后文本类自动进编辑器，媒体/压缩包容器仅刷新列表并提示「已创建」；新建对话框实时显示位置且空名禁用「创建」；底栏按钮弹簧按压、禁用态渐变、窄屏单行省略 |
 | 紧凑文件树（pn8，m4 调整） | 文件/文件夹/root 行高 54→34dp、hint 36→26dp；由两行改单行（名称 12.5sp + meta 9.5sp 右侧单行省略）；文件夹/文件徽标与缩略图 32→22dp、chevron 槽 24→16dp；每级展开缩进 15→8dp、参考线起点 13→9dp、行首 8→6dp、footer 28→14dp。一屏可显示约两倍条目、层级展开更紧 |
+| endpix 图像编辑桥修复（pn9） | 「endpix 编辑」改为**内容 URI 优先的双通道传输**：图像先复制到 endmce 私有缓存 `cache/endpix_bridge/`，通过 `FileProvider` 生成 `content://` URI 并随 Intent 授予 endpix 读写权限（同时用 `ClipData` + `<queries>` 保证授权送达），附带 `loadUri` / `endmceTargetUri` 及旧版兼容的 `loadPath` / `endmceTarget` Download 暂存路径（直写失败时回退 MediaStore Downloads）；文件名清洗并截断，避免特殊字符/过长路径。endpix 侧（pn624+ 工作树）同步支持 `loadUri` 内容 URI 加载与 `endmceTargetUri` 写回（不再需要端侧共享存储权限），保存返回后 endmce 可通过内容 URI/缓存文件读取并写回原图。解决 Android 16/17 或未授予 endpix「所有文件访问」时 endpix 报「加载失败」的问题 |
 | 快速目录 QQ/TIM（Android 16/17 修复） | 「RW mods / TIM 下载 / QQ 目录」快捷目录改为**后台线程异步解析与跳转**：不再在界面线程执行 `su` / Shizuku（根探测先 `waitFor` 再读输出、Shizuku `waitForTimeout` 8s 保护、模式缓存 2.5s），杜绝点击卡死；候选路径覆盖公有 `Tencent/TIMfile_recv|QQfile_recv`、`Android/media/...`、`Download/QQ|TIM` 与 Android 11+/16/17 实际使用的 `Android/data/com.tencent.mobileqq|tim/.../Tencent/...`（含 `files/` 变体，并支持浅层自动查找）；Shizuku 权限弹窗返回后自动重试定位，Android/data 无 Shizuku/Root 时给出明确提示不卡死；跳转后自动展开祖先目录并把文件树滚动到目标行（多次重试直至可见）。注：Android 16/17 上 QQ/TIM 下载位于系统受限的 Android/data，按系统规则仍需 Shizuku 或 Root 才能读取 |
 | 媒体查看界面（pn7 重做，m4 设计） | 图像/视频/音效打开界面全面重做：统一顶栏 + 舞台区 + 底部可收起信息卡（折叠/展开保留尺寸/分辨率/时长/大小/格式/修改/完整路径；折叠时仍显示摘要）。图像：全区域查看、双指缩放/拖动/双击 2.5× 动画、适应窗口按钮、缩放百分比胶囊、2.8s 手势提示、GIF/WebP 动图、endpix 编辑。视频：TextureView+MediaPlayer 保持比例、点击画面播放/暂停、中央大播放键淡出、底部自绘进度条+时间、播完重播、亮屏、错误卡片。音频：扁平旋转唱片（播放时才转）+律动声波条、标题、真实格式探测（实际容器/编码/采样率/声道/时长/码率）、扩展名不符 Warning 胶囊、Seek/±5 秒/重播，顶栏与播放器内均有「音效转换」入口 |
 | 内置纠正化音效转换（pn7） | 音效查看器内「音效转换」：按文件头+轨道探测真实格式（扩展名不符时提示并纠正，如 `.mp3` 实际 WAV → OGG/WAV）；输出 **OGG（Opus 48kHz）** 或 **WAV（无损 PCM16 保留源采样率/声道）**；OGG 五档：最强压缩 24kbps 单声道（默认）、高压缩 64、均衡 128、高音质 192、极致 320（非最强保持源声道），显示规格/预计大小；转换在同目录生成不重名文件（重名自动 `(1)`，支持普通目录、Android/data 高权限目录与压缩包虚拟路径），进度条、成功卡片（输出名/路径/打开转换结果）、失败提示；`AudioConvert` 用 MediaExtractor/MediaCodec/MediaMuxer 本地文件路径实现。真机验证：2s 44.1k 立体声 WAV 假 `.mp3` → OGG 最强压缩 24kbps 单声道 9,184B（Opus 48kHz 单声道 00:02，可播放），OGG→WAV 得到 RIFF PCM16 单声道 48kHz 193,340B |
@@ -282,6 +283,11 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 - **媒体界面 / 音效转换**（m4 设计）：`ui/MediaScreen.kt` 重写 + `ui/MediaWidgets.kt` + `ui/AudioConvertDialog.kt` + `audio/AudioConvert.kt` + `AppState.convertCurrentAudio`。真机（Android 15）验证：PNG 打开显示 794×461 / 283.1KB / 图像信息卡；MP4 打开显示 742×480 / 00:04 / 1.1MB / 播放控件；`tone_wrong.mp3`（实际 WAV 2s 44.1k 立体声）打开显示「实际格式 WAV · PCM / 44100Hz · 立体声 · 00:02 · 1411kbps」与橙色扩展名不符提示；音效转换弹窗显示源信息/不符纠正提示/OGG 五档默认最强压缩 24kbps 单声道/预计 5.9KB/同目录建议名；转换成功生成 `tone_wrong (1).ogg`（9,184B），点「打开转换结果」显示 OGG · Opus / 48000Hz · 单声道 · 00:02，播放到 00:02 结束；对 OGG 转 WAV 生成 `tone_wrong (1).wav`（193,340B，RIFF/WAVE PCM16 单声道 48000Hz）。音频信息卡默认折叠，避免遮挡播放控制。未验证项：真实 MP3/FLAC/AAC 源文件转码、视频播放画面（仅打开界面/控件/时长已验证，测试时被设备上其他应用切走）。
 - **笔尖光标 + 待填入**：`CodeEditorView` 选区手柄改为笔尖形；`RwFieldFill.kt` 根据当前行 `key: value` 与代码表生成允许值。真机验证：长按 `isBio` 选中出现两个蓝色笔尖手柄，助手卡片预览 `6 isBio: true` 并高亮选区、待填入行「是生物 · 布尔值」；长按 `blendOut: abc` 行显示「融出时间 · 时间（秒）」，展开列出 `0 / 0s / 0.5 / 1 / 1s`（展开时右下角代码检查面板暂时隐藏）；选择 `0s` 后行变为 `blendOut: 0s`，错误消失并提示「已填入 0s」；拖动 focus 笔尖手柄把选区从 `isBio` 扩展到 `isBio: true`（行 6 列 6 → 列 12），预览选区高亮同步更新。未验证项：锚点手柄交叉拖拽/边缘自动滚动的真机手感（逻辑已实现，仅 focus 拖动实测）。
 - **时间类校验**：`RwValidator.TIME_RE` 允许数字或带 `s`/`S` 后缀的秒数。真机验证 `time_test.ini`：`buildSpeed: 0s`、`warmup: 1.5s`、`blendIn: 0` 均通过，仅 `blendOut: abc` 报 1 个 time 类型错误。
+
+### pn9：endpix 图像编辑加载失败修复
+
+- 根因：旧桥把暂存图写到公共 `Download/endmce_bridge` 后传文件路径给 endpix；当 endpix 未获得「所有文件访问」（Android 16/17 常见）时，endpix `openInputStream(Uri.fromFile(...))` 抛权限异常，被捕获后仅弹「加载失败: ...」。
+- 修复：endmce 增加私有缓存暂存 + FileProvider `content://` URI + `ClipData`/`grantUriPermission` 读写授权 + `loadUri`/`endmceTargetUri` 额外参数（旧 `loadPath`/`endmceTarget` 仍保留，直写 Download 失败回退 MediaStore）；endpix 侧支持 `loadUri`/`endmceTargetUri`，保存返回通过内容 URI 写回。测试：真机暂时撤销 endpix 的 `MANAGE_EXTERNAL_STORAGE`（改为 default）后，从 endmce 对 `ws_test.png` 点击「endpix 编辑」→ endpix 日志 `doLoadFile ... copied=true size=289938` 成功并弹出导入对话框；导入后「调整设置 → 导出与保存 → 保存返回」成功写回工作区 `ws_test.png`（289,938B 原图→315,675B 导出图），自动返回 endmce 图片查看器并重新加载（794×461 / 308.3KB）。
 
 ---
 

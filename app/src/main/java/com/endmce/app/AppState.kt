@@ -1,6 +1,8 @@
 package com.endmce.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,15 +12,18 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.storage.StorageManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.core.content.FileProvider
 import com.endmce.app.audio.AudioConvert
 import com.endmce.app.core.ArchiveFs
 import com.endmce.app.core.NativeBridge
@@ -1360,9 +1365,12 @@ class AppState(private val context: Context) {
     }
 
     /**
-     * Copy the current image to a shared staging file in Download/endmce_bridge
-     * and launch endpix in a new task/window to edit it. endpix saves back to
-     * the staging file and returns via [onEndmceBridgeReturn].
+     * Copy the current image to a staging file and launch endpix in a new
+     * task/window to edit it. Two delivery channels are provided:
+     *  - a FileProvider content URI (`loadUri` / `endmceTargetUri`) which works
+     *    without any shared-storage permission on either app;
+     *  - the legacy Download/endmce_bridge file path (`loadPath`) for older
+     *    endpix builds (falling back to MediaStore if raw Download writes fail).
      */
     fun launchEndpixEdit(): Boolean {
         val local = mediaPath
@@ -1377,45 +1385,96 @@ class AppState(private val context: Context) {
             return false
         }
         val primary = Environment.getExternalStorageDirectory()
+        val name = File(source).name.ifBlank { "image.png" }
+        val safeName = sanitizeBridgeName(name)
+        val stagingName = "${System.currentTimeMillis()}_$safeName"
+
+        // Always stage into app-private cache (no storage permission needed) and
+        // share it through our FileProvider content URI for new endpix builds.
+        val cacheDir = File(context.cacheDir, "endpix_bridge").apply { mkdirs() }
+        val cacheStaging = File(cacheDir, stagingName)
+        try {
+            srcFile.copyTo(cacheStaging, overwrite = true)
+        } catch (e: Exception) {
+            toast("准备图像失败：${e.message}")
+            return false
+        }
+        var contentUri: Uri? = null
+        try {
+            contentUri = FileProvider.getUriForFile(
+                context, context.packageName + ".fileprovider", cacheStaging
+            )
+        } catch (_: Throwable) {
+        }
+
+        // Legacy file-path staging in shared Download (works when endmce has
+        // shared storage access; MediaStore fallback covers Android 10+ without it).
         val bridgeDir = if (primary != null) {
             File(primary, "Download/endmce_bridge")
         } else {
             File(context.filesDir, "endmce_bridge")
         }
+        var legacyPath: String? = null
         try {
             bridgeDir.mkdirs()
-        } catch (e: Exception) {
+            val legacy = File(bridgeDir, stagingName)
+            srcFile.copyTo(legacy, overwrite = true)
+            if (legacy.exists() && legacy.length() > 0L) legacyPath = legacy.absolutePath
+        } catch (_: Throwable) {
         }
-        val name = File(source).name.ifBlank { "image.png" }
-        val safeName = name.replace('/', '_').replace('\\', '_')
-        val staging = File(bridgeDir, "${System.currentTimeMillis()}_$safeName")
-        try {
-            srcFile.copyTo(staging, overwrite = true)
-        } catch (e: Exception) {
-            toast("准备图像失败：${e.message}")
-            return false
+        if (legacyPath == null && Build.VERSION.SDK_INT >= 29 && primary != null) {
+            legacyPath = stageViaMediaStore(stagingName, safeName, srcFile, primary)
         }
+        val sharedPath = legacyPath ?: cacheStaging.absolutePath
+
         // Cleanup old staging files (>3 days) on each launch.
         try {
             val cutoff = System.currentTimeMillis() - 3L * 24 * 3600 * 1000
             bridgeDir.listFiles()?.forEach {
-                if (it.absolutePath != staging.absolutePath && it.lastModified() < cutoff) it.delete()
+                if (it.absolutePath != sharedPath && it.lastModified() < cutoff) it.delete()
             }
-        } catch (e: Exception) {
+            cacheDir.listFiles()?.forEach {
+                if (it.absolutePath != cacheStaging.absolutePath && it.lastModified() < cutoff) it.delete()
+            }
+        } catch (_: Throwable) {
         }
+
         prefs.edit()
-            .putString("bridgeStaging", encPref(staging.absolutePath))
+            .putString("bridgeStaging", encPref(sharedPath))
+            .putString("bridgeCacheStaging", encPref(cacheStaging.absolutePath))
+            .putString("bridgeStagingUri", encPref(contentUri?.toString() ?: ""))
             .putString("bridgeOriginal", encPref(source))
             .putString("bridgeMedia", encPref(local))
             .apply()
+
+        val endpixPkg = "com.endpix.nativeapp"
+        if (contentUri != null) {
+            try {
+                context.grantUriPermission(
+                    endpixPkg, contentUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            } catch (_: Throwable) {
+            }
+        }
         val intent = Intent().apply {
-            setClassName("com.endpix.nativeapp", "com.endpix.nativeapp.MainActivity")
-            putExtra("loadPath", staging.absolutePath)
+            setClassName(endpixPkg, "com.endpix.nativeapp.MainActivity")
+            putExtra("loadPath", sharedPath)
+            contentUri?.let { putExtra("loadUri", it.toString()) }
             putExtra("endmceReturn", true)
-            putExtra("endmceTarget", staging.absolutePath)
+            putExtra("endmceTarget", sharedPath)
+            contentUri?.let { putExtra("endmceTargetUri", it.toString()) }
             putExtra("endmceOriginal", source)
             putExtra("endmceName", name)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            if (contentUri != null) {
+                // ClipData carries the URI grant to the target activity on all API levels.
+                clipData = ClipData.newUri(context.contentResolver, "endmce_image", contentUri)
+                data = contentUri
+            }
         }
         return try {
             context.startActivity(intent)
@@ -1426,19 +1485,79 @@ class AppState(private val context: Context) {
         }
     }
 
+    private fun sanitizeBridgeName(name: String): String {
+        val cleaned = name.map { ch ->
+            if (ch.code < 32 || ch in "/\\:*?\"<>|") '_' else ch
+        }.joinToString("")
+        val dot = cleaned.lastIndexOf('.')
+        val base = (if (dot > 0) cleaned.substring(0, dot) else cleaned).ifBlank { "image" }
+        val ext = (if (dot > 0) cleaned.substring(dot) else "").take(12)
+        return base.take(60) + ext
+    }
+
+    /** Fallback staging via MediaStore Downloads (works on Android 10+ without MANAGE_EXTERNAL_STORAGE). */
+    private fun stageViaMediaStore(fileName: String, safeName: String, srcFile: File, primary: File): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        var uri: Uri? = null
+        try {
+            val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/*"
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/endmce_bridge")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                srcFile.inputStream().use { ins -> ins.copyTo(out) }
+                out.flush()
+            } ?: return null
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            return File(File(primary, "Download/endmce_bridge"), fileName).absolutePath
+        } catch (_: Throwable) {
+            try {
+                uri?.let { context.contentResolver.delete(it, null, null) }
+            } catch (_: Throwable) {
+            }
+            return null
+        }
+    }
+
+    private fun readBridgeBytes(arg: String): ByteArray? {
+        if (arg.startsWith("content://")) {
+            return try {
+                context.contentResolver.openInputStream(Uri.parse(arg))?.use { it.readBytes() }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val f = File(arg)
+        if (f.isFile) {
+            try {
+                return f.readBytes()
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
     /** Called when endpix saves the edited image and returns to endmce. */
     fun onEndmceBridgeReturn(stagingArg: String?, originalArg: String?) {
         val stagingPath = stagingArg?.takeIf { it.isNotBlank() } ?: decPref("bridgeStaging")
         val originalPath = originalArg?.takeIf { it.isNotBlank() } ?: decPref("bridgeOriginal")
         if (stagingPath.isNullOrBlank() || originalPath.isNullOrBlank()) return
-        val stagingFile = File(stagingPath)
-        if (!stagingFile.isFile) {
-            toast("endpix 返回的图像不存在")
-            return
+        val cachePath = decPref("bridgeCacheStaging")
+        val prefsUri = decPref("bridgeStagingUri")
+        var data = readBridgeBytes(stagingPath)
+        // Only fall back to the prefs content URI when the returned target is the
+        // private cache copy (never use it when old endpix wrote a different file).
+        if (data == null && cachePath != null && stagingPath == cachePath && !prefsUri.isNullOrBlank()) {
+            data = readBridgeBytes(prefsUri)
         }
-        val data = try {
-            stagingFile.readBytes()
-        } catch (e: Exception) {
+        if (data == null || data.isEmpty()) {
             toast("读取返回图像失败")
             return
         }
