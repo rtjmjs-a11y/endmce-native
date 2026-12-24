@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ink">#161616</color>
-    <!-- Deep-grey launcher background (slightly lifted from the app ink). -->
-    <color name="launcher_bg">#202020</color>
+    <!-- The launcher background is now a bitmap layer: mipmap/ic_launcher_background.png
+         (warm ink + low-contrast astrolabe limb). -->
 </resources>
