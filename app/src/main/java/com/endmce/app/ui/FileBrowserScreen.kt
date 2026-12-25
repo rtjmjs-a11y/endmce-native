@@ -19,6 +19,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -39,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +71,7 @@ import com.endmce.app.AppState
 import com.endmce.app.FileSortField
 import com.endmce.app.TreeNode
 import com.endmce.app.TreeNodeKind
+import com.endmce.app.UpdateHub
 import java.io.File
 
 private data class CopyMoveConflict(
@@ -601,13 +605,38 @@ private fun PathHeader(
             // 可点击提示：点按路径可直接输入其它路径并跳转。
             FlatIcon(IconKind.Edit, Palette.TextLow, Modifier.size(13.dp))
         }
-        FlatIconButton(
-            icon = IconKind.More,
-            description = "更多操作",
-            tint = Palette.TextHi,
-            size = 44.dp,
-            iconSize = 20.dp,
-            onClick = onOpenMenu,
+        // 右上角「更多操作」：有新版本时在按钮右上角叠一个扁平绿色小圆点。
+        // 圆点完全落在 44dp 按钮范围内，不改变顶栏布局，也不会被裁掉。
+        val hasUpdate = UpdateHub.hasUpdate
+        Box(contentAlignment = Alignment.TopEnd) {
+            FlatIconButton(
+                icon = IconKind.More,
+                description = if (hasUpdate) "更多操作（有可用更新）" else "更多操作",
+                tint = Palette.TextHi,
+                size = 44.dp,
+                iconSize = 20.dp,
+                onClick = onOpenMenu,
+            )
+            UpdateDot(visible = hasUpdate)
+        }
+    }
+}
+
+/** 右上角更新提示：扁平绿色小圆点 + 1dp 面板色描边，出现/消失带轻微缩放淡入。 */
+@Composable
+private fun UpdateDot(visible: Boolean) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.6f),
+        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.6f),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp, end = 6.dp)
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(Palette.Success)
+                .border(1.dp, Palette.Panel, CircleShape),
         )
     }
 }

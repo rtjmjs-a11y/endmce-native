@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn26**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn27**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -47,6 +47,7 @@
 | 全新黑底白 logo 应用图标（pn24，m4 设计） | 与 endpix 当前图标同族的兄弟款：背景 `#060606` 近纯黑 + `#202020` 细蓝图网格（沿用 endpix 的 8×8 legacy / 10dp adaptive 网格几何），logo 纯白 `#FFFFFF` 扁平「`</>` + 底部虚线代码行 + 方块光标」；保留 endpix 同款圆角方形/圆形轮廓与白色粗圆头线条语言。全部 5 档密度 25 个 PNG（legacy/round 48–192、background/foreground/monochrome 108–432）替换；foreground/monochrome 仅纯白+透明，自适应安全区适配无裁剪；`mipmap-anydpi-v26` XML 不变 |
 | 内存定义支持 + 选区浮条 + 快捷键入口迁移 + 灰白主题回退（pn25，m4 设计） | ① **单位内存定义**（`RwMemory.kt`）：`@memory 变量名: 类型`（`[core]` 节，支持 `:`/`=`，每行一个变量）与 `defineUnitMemory: 类型 变量名, …` 按游戏 1.15 解析器规则识别；允许类型 boolean/bool、float/number、unit、string/text 及 number[]/float[]/boolean[]/bool[]/unit[]；校验变量名保留字/非法符号/空格、类型错误、缺变量名/类型/冒号、逗号多变量、非 core 节、同文件重复定义类型冲突；待填入对 `@memory` 给出「内存定义 · 内存类型」芯片（12 种类型）并可一键填入，对 `defineUnitMemory`/`updateUnitMemory`/`setUnitMemory` 提供格式提示与模板芯片；行内注解显示「内存定义 name：布尔（boolean）」等；② **选中文字浮条**：选区底部栏只保留「翻译」，剪切/复制/粘贴/全选/取消移到光标/选区上方浮条（避让待填入面板、拖手柄/双指缩放时隐藏、松手恢复，浮条操作直接走编辑器剪贴板/选区 API）；选中时隐藏待填入面板让浮条紧贴选区；③ **快捷键设置入口迁移**：移除文件管理器「设置」里的快捷功能栏区块，在编辑器（ini/代码）右上角 ⋮ 菜单新增「快捷功能栏…」直接打开 `ShortcutSettingsDialog`，空快捷栏提示也直接打开它；④ **灰白主题回退**：UI 调色板恢复 pn11 前 ZCode zai-dark 中性灰白（灰表面/白 alpha 描边/白灰文字/ZCode 蓝强调色/原语法与文件类型色），移除 `BrowserSideDrawer` 等硬编码暖棕金；**仅背景界面（全局星盘 + 文件管理器星盘背景）保持原金色不动** |
 | 图片查看器轻量单图层编辑器 + 编辑模式菜单（pn26，m4 设计） | ① **编辑模式**：图片查看器右上角原「endpix 编辑」改为编辑模式入口——检测到 `com.endpix.nativeapp` 时显示「编辑」下拉，展开为「轻量编辑」与「endpix 编辑」两项；未安装 endpix 时不显示菜单/endpix 项，仅显示「轻量编辑」按钮直接进入。② **轻量图片编辑器**（`LightImageEditorScreen.kt`，只编辑单图层；方案沿用 endpix 画布交互但无小地图/图层/时间轴/帧/选区/裁剪/导出）：左侧竖排工具列（移动/画笔/橡皮/油漆桶/取色器），右侧 endpix 默认 32 色调色板 + 60 色/HEX 调色板弹窗，画布双指捏合缩放+平移、移动工具单指平移、双击放大、最近邻锐利像素渲染与透明棋盘格；底栏画笔尺寸 1/2/4/8/16/32 与 −/+ 缩放步进、右上角适应窗口/百分比；撤销/重做（脏矩形像素补丁，上限 20 条且 ≤64MB）、油漆桶扫描线洪泛（超 1200 万像素取消）、取色后回画笔；顶栏返回/文件名/尺寸/未保存状态/撤销/重做/保存（异步编码 PNG 无损、JPG 白底 q95、WebP 无损 API30+，写回原文件/压缩包条目并保留 `.bak`，更新 mediaReload）；未保存返回弹确认，放弃回图片查看器。③ **坑修复**：AndroidView interop 不裁剪子 View，`PixelCanvasView.onDraw` 的 `drawColor(STAGE_COLOR)` 曾铺满整窗盖住顶栏（顶栏可点但不可见）；已在 onDraw 显式 `clipRect(0,0,width,height)` 并对 AndroidView 加 `clipToBounds()`，顶栏恢复显示。 |
+| 文件管理器右上角更新绿点（pn27，m4 设计） | 文件浏览器顶栏右上角「更多操作」按钮在 `UpdateHub.hasUpdate == true`（静默/手动检查发现新版本、已下载或下载中断待继续）时，右上角叠加一枚 9dp 扁平绿色圆点（`Palette.Success` 填充 + 1dp `Palette.Panel` 描边，6dp 内缩，带 180/220ms 淡入缩放、140ms 淡出；无更新时不占位）；按钮语义描述同步为「更多操作（有可用更新）」；不弹窗，沿用 UpdateHub 静默更新约定 |
 | 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
 | 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 文件管理底栏（pn7，m4 设计） | 文件树下方固定操作栏：**后退 / 前进 / 上一级 / 新建文件 / 新建文件夹**。后退/前进基于目录历史栈（任意新导航会截断前进历史），`上一级` 按工作区/存储根/压缩包虚拟路径边界自动禁用；新建文件支持**任意文件名 / 任意扩展名 / 多后缀 / 无后缀**（不自动补 `.txt`），创建后文本类自动进编辑器，媒体/压缩包容器仅刷新列表并提示「已创建」；新建对话框实时显示位置且空名禁用「创建」；底栏按钮弹簧按压、禁用态渐变、窄屏单行省略 |
@@ -417,6 +418,12 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 - m4 UI：`MediaScreen.kt` 新增 `ImageEditAction`/`EditModeItem`：装了 endpix 显示「编辑 ▾」下拉（轻量编辑 / endpix 编辑），未装只显示「轻量编辑」按钮；新 `LightImageEditorScreen.kt`（约 1580 行）：顶栏返回/文件名/尺寸与未保存状态/撤销/重做/保存；`PixelCanvasView` 单图层 ARGB_8888 位图、透明棋盘格、最近邻渲染、双指缩放+双指平移/移动工具单指平移/双击 2.5x；左侧移动/画笔/橡皮/油漆桶/取色器；右侧 endpix `EP_SIDE_EXT32` 色板与 `EP_SIDE_EXT60`+HEX 调色板弹窗；底栏尺寸 1–32 与缩放步进；撤销/重做采用脏矩形像素补丁（≤20 条且≤64MB）；保存异步编码并禁用交互，脏返回弹「放弃修改？」确认回查看器；超 8192px/4000 万像素/堆水位阈值拒绝解码防 OOM。
 - 真机验证（vivo V2314A / Android 15，pn26 release）：`pn26_test/test.png`（64×64 四色+透明洞）：图片查看器右上角「编辑 ▾」→ 菜单「轻量编辑 / endpix 编辑」→ 轻量编辑打开单图层编辑器；顶栏返回/文件名/64×64·已保存/撤销/重做/保存可见可点；右侧选红色、底栏选 8 号笔在绿色区绘出锐利像素红色笔画，未保存变橙色、撤销可用；撤销后笔画消失；油漆桶点击绿色区整片填成红色；取色器点黄色自动回画笔并在蓝色区绘出黄色笔画；调色板弹窗显示 60 色与 #FFFF00 HEX 输入；保存后 toast「已保存 test.png」，设备 `test.png` 223B→334B 且生成 `test.png.bak`（原 223B）；返回弹「放弃修改？」确认后回到查看器显示已保存版本（黑斜线保留）；缩放 + 到 150% 出现「适应窗口」按钮并恢复 100%。测试目录/临时文件已清理。
 - 坑：Compose AndroidView interop 不裁剪子 View（`DrawChildContainer`/`AndroidViewsHandler` clipChildren=false），`PixelCanvasView.onDraw` 的 `drawColor(STAGE_COLOR)` 会铺满整窗覆盖同一帧先画的顶栏；已在 onDraw 首部 `clipRect(0,0,width,height)` 并对 AndroidView 加 `clipToBounds()`，顶栏正常显示。
+
+### pn27：文件管理器右上角更新绿点（2026-12-25，m4 设计）
+
+- 用户需求：如果有更新，文件夹右上角设置会显示绿色点表示存在更新。
+- 实现（`FileBrowserScreen.kt` PathHeader）：右上角「更多操作」按钮外包 `Box(contentAlignment = TopEnd)`（仍为 44dp，顶栏布局零位移），读取 `UpdateHub.hasUpdate` Compose 状态；为 true 时显示 `UpdateDot`（9dp 绿圆 `Palette.Success` + 1dp `Palette.Panel` 描边、6dp 内缩，`fadeIn(180)+scaleIn(220)` 出现，`fadeOut(140)+scaleOut(140)` 消失）；为 false 不发射节点；contentDescription 在更新时变为「更多操作（有可用更新）」。无更新时不占位、不弹窗。
+- 验证：构建 pn27 release；先在真机安装 pn27 发布后回装 pn26（模拟旧版本），启动静默检查发现 pn27 后右上角按钮右上出现绿色小圆点；再覆盖安装 pn27 后重启为最新版，绿点消失且顶栏布局不变。
 
 ---
 
