@@ -423,7 +423,7 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 
 - 用户需求：如果有更新，文件夹右上角设置会显示绿色点表示存在更新。
 - 实现（`FileBrowserScreen.kt` PathHeader）：右上角「更多操作」按钮外包 `Box(contentAlignment = TopEnd)`（仍为 44dp，顶栏布局零位移），读取 `UpdateHub.hasUpdate` Compose 状态；为 true 时显示 `UpdateDot`（9dp 绿圆 `Palette.Success` + 1dp `Palette.Panel` 描边、6dp 内缩，`fadeIn(180)+scaleIn(220)` 出现，`fadeOut(140)+scaleOut(140)` 消失）；为 false 不发射节点；contentDescription 在更新时变为「更多操作（有可用更新）」。无更新时不占位、不弹窗。
-- 验证：构建 pn27 release；先在真机安装 pn27 发布后回装 pn26（模拟旧版本），启动静默检查发现 pn27 后右上角按钮右上出现绿色小圆点；再覆盖安装 pn27 后重启为最新版，绿点消失且顶栏布局不变。
+- 验证：构建 pn27 release；用同一份 pn27 源码临时把 versionCode/versionName 改为 26/pn26 打测试包安装（模拟旧版本），启动后静默检查发现 GitHub 最新 pn27，右上角按钮右上出现绿色小圆点；随后覆盖安装正式 pn27（versionCode 27），重启后为最新版，绿点消失且顶栏布局不变。
 
 ---
 
