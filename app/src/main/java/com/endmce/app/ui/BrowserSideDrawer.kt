@@ -205,7 +205,7 @@ fun BrowserSideDrawer(state: AppState, onClose: () -> Unit) {
     }
 }
 
-/** 分组小标题：金色小圆点 + 等宽小字（可带右侧状态读数）。 */
+/** 分组小标题：强调色小圆点 + 等宽小字（可带右侧状态读数）。 */
 @Composable
 private fun DrawerSectionTitle(title: String, trailing: String? = null) {
     Row(
@@ -236,7 +236,7 @@ private fun DrawerSectionTitle(title: String, trailing: String? = null) {
     }
 }
 
-/** 存储位置 / 快捷目录通用行：图标盒 + 名称 + 路径小字；当前目录高亮 + 左侧金条。 */
+/** 存储位置 / 快捷目录通用行：图标盒 + 名称 + 路径小字；当前目录高亮 + 左侧强调色竖条。 */
 @Composable
 private fun DrawerPlaceRow(
     icon: IconKind,
@@ -354,7 +354,8 @@ private fun BookmarkRow(
                 }
                 .clip(ShapeMedium)
                 // 必须不透明：半透明 PanelHi 会让底层红色「删除」按钮透出来。
-                .background(if (dragging) Color(0xFF2C2317) else Color(0xFF1A1611))
+                // 用 zai-dark 的中性灰（卡片 #2B2B2B / 按下 #363636），保持不透明。
+                .background(if (dragging) Color(0xFF363636) else Color(0xFF2B2B2B))
                 .border(1.dp, if (dragging) Palette.Accent else Palette.Line, ShapeMedium)
                 .pointerInput(bm.path) {
                     detectHorizontalDragGestures(

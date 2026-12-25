@@ -126,6 +126,19 @@ object RwAnnotations {
             return if (item != null && item.trans.isNotEmpty()) "节：${item.trans}" else ""
         }
 
+        // @memory NAME: TYPE — unit memory definition
+        if (RwMemory.isDefineLine(trimmed)) {
+            val mem = RwMemory.parseDefineLine(trimmed)
+            if (mem != null) {
+                if (mem.name.isEmpty()) {
+                    return "内存定义格式：@memory 变量名: 类型（如 @memory nukeReady: boolean）"
+                }
+                if (mem.type.isEmpty()) return "内存定义 ${mem.name}：缺少类型"
+                val label = if (RwMemory.isValidType(mem.type)) RwMemory.typeLabel(mem.type) else "未知类型"
+                return "内存定义 ${mem.name}：$label（${mem.type.trim()}）"
+            }
+        }
+
         // @define NAME: value / @global NAME: value
         val def = DEFINE_RE.matchEntire(trimmed)
         if (def != null) {

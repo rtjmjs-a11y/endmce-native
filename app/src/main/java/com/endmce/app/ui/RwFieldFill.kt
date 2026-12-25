@@ -64,6 +64,9 @@ object RwFieldFill {
         // Section header lines are handled by the normal completion popup.
         if (line[first] == '[') return null
 
+        // `@memory NAME: TYPE` — unit memory definition, not a normal key/value.
+        if (RwMemory.isDefineLine(line)) return memoryDefineInfo(line)
+
         val firstHash = line.indexOf('#', first)
         val firstColon = line.indexOf(':', first)
         val colon = if (firstColon >= 0 && (firstHash < 0 || firstColon < firstHash)) firstColon else -1
@@ -86,6 +89,47 @@ object RwFieldFill {
         val (vs, ve, comment) = valueRange(line, colon, line.length)
         val current = line.substring(vs, ve)
         return buildInfo(line, key, item, colon + 1, colon, vs, ve, comment, current, documentPath)
+    }
+
+    /** 「待填入」 info for `@memory NAME: TYPE` unit memory definition lines. */
+    private fun memoryDefineInfo(line: String): RwFieldInfo {
+        val def = RwMemory.parseDefineLine(line) ?: return RwFieldInfo(
+            key = "@memory", keyTrans = "内存定义", typeRaw = "memory", typeLabel = "内存类型",
+            hint = "内存定义格式：@memory 变量名: 类型；类型：${RwMemory.TYPES_HINT}",
+            options = emptyList(), valueStart = line.length, valueEnd = line.length,
+            keyEnd = line.length, colonIndex = -1, commentStart = -1, currentValue = "", known = true,
+        )
+        val first = line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+        val hasSep = def.separatorIndex >= 0
+        val keyEnd = if (hasSep) def.separatorIndex else def.nameEnd.coerceAtLeast(first + 7)
+        val vs = if (hasSep) def.typeStart.coerceAtLeast(0) else line.length
+        val ve = if (hasSep) def.typeEnd.coerceAtLeast(vs) else line.length
+        val current = if (hasSep && vs <= ve) line.substring(vs, ve) else ""
+        val options = if (hasSep) {
+            RwMemory.TYPES.map { RwFillOption(it, RwMemory.typeLabel(it)) }
+        } else {
+            emptyList()
+        }
+        val hint = when {
+            !hasSep -> "内存定义格式：@memory 变量名: 类型（如 @memory nukeReady: boolean）；类型：${RwMemory.TYPES_HINT}"
+            def.name.isEmpty() -> "先填写变量名：@memory 变量名: 类型；类型：${RwMemory.TYPES_HINT}"
+            else -> "@memory ${def.name}: 选择内存类型（${RwMemory.TYPES_HINT}）"
+        }
+        return RwFieldInfo(
+            key = if (def.name.isNotEmpty()) "@memory ${def.name}" else "@memory",
+            keyTrans = "内存定义",
+            typeRaw = "memory",
+            typeLabel = "内存类型",
+            hint = hint,
+            options = options,
+            valueStart = vs,
+            valueEnd = ve,
+            keyEnd = keyEnd.coerceAtLeast(first + 1),
+            colonIndex = if (hasSep) def.separatorIndex else -1,
+            commentStart = def.commentStart,
+            currentValue = current,
+            known = true,
+        )
     }
 
     /** Returns (valueStart, valueEnd, commentStart); valueStart==valueEnd when empty. */
@@ -257,6 +301,40 @@ object RwFieldFill {
                 "逻辑表达式",
                 "可填写 true / false、if / and / or / not、比较运算或 \$变量",
                 listOf(RwFillOption("true", "真"), RwFillOption("false", "假")),
+            )
+            type == "memories" -> {
+                val snippets = listOf(
+                    RwFillOption("boolean name", "布尔"),
+                    RwFillOption("float name", "数值(float)"),
+                    RwFillOption("number name", "数值(number)"),
+                    RwFillOption("unit name", "单位"),
+                    RwFillOption("string name", "文本"),
+                    RwFillOption("boolean[] name", "布尔数组"),
+                    RwFillOption("float[] name", "数值数组"),
+                    RwFillOption("unit[] name", "单位数组"),
+                )
+                Triple(
+                    "内存定义列表",
+                    "格式：类型 变量名，多个用逗号分隔（如 boolean nukeReady, float experience）；" +
+                        "类型：${RwMemory.TYPES_HINT}；点击芯片填入模板后把 name 改成变量名",
+                    snippets,
+                )
+            }
+            type == "memory setting(s)" -> Triple(
+                "内存赋值",
+                "格式：内存名=值，多个用逗号分隔；数组：内存名[下标]=值（如 numArray[0]=2）；" +
+                    "内存需先用 @memory 或 defineUnitMemory 定义",
+                emptyList(),
+            )
+            type == "array memory name(s)" -> Triple(
+                "数组内存名",
+                "填写数组内存变量名，多个用逗号分隔（如 numArray, targets）",
+                emptyList(),
+            )
+            type == "memory" -> Triple(
+                "内存定义",
+                "@memory 格式：@memory 变量名: 类型（如 @memory nukeReady: boolean）；类型：${RwMemory.TYPES_HINT}",
+                emptyList(),
             )
             type == "string" || type == "string(s)" -> Triple(
                 "文本",

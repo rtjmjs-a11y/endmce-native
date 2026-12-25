@@ -160,8 +160,8 @@ class CodeEditorView(context: Context) : View(context) {
     private val currentLinePaint = Paint().apply { color = Palette.Hover.toArgb() }
     private val cursorPaint = Paint().apply { color = Palette.Accent.toArgb() }
     // ZCode find tokens: --color-find-highlight (#542500) / --color-find-highlight-active (#ff8a30)
-    private val matchPaint = Paint().apply { color = 0xB35A4012.toInt() }
-    private val currentMatchPaint = Paint().apply { color = 0x99E0A050.toInt() }
+    private val matchPaint = Paint().apply { color = 0xB3542500.toInt() }
+    private val currentMatchPaint = Paint().apply { color = 0x99FF8A30.toInt() }
     private val composingBgPaint = Paint().apply { color = Palette.PanelActive.toArgb() }
     // Inline annotation under each code line (code-table translation / logic gloss).
     private var annotationsEnabled = false
@@ -419,7 +419,7 @@ class CodeEditorView(context: Context) : View(context) {
         textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.Accent.toArgb()
     }
-    /** 「跳转」 chip: gold fill (brighter while pressed) + gold hairline border + arrow glyph. */
+    /** 「跳转」 chip: accent fill (brighter while pressed) + accent hairline border + arrow glyph. */
     private val assistJumpBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
     private val assistJumpPressedBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Palette.Accent.copy(alpha = 0.34f).toArgb()
@@ -436,7 +436,7 @@ class CodeEditorView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    /** Group header label (原版单位 / 模组单位 / 特殊) — muted gold, slightly bold. */
+    /** Group header label (原版单位 / 模组单位 / 特殊) — muted text, slightly bold. */
     private val assistGroupLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT
         textSize = 9.5f * resources.displayMetrics.scaledDensity
@@ -529,6 +529,38 @@ class CodeEditorView(context: Context) : View(context) {
     private var suppressDragUntilUp = false
     /** Current document path/title used to index the current mod folder for unit-type fills. */
     private var documentPath: String = ""
+
+    // ---- floating selection action bar (光标上方浮条：剪切 / 复制 / 粘贴 / 全选 / 取消) ----
+    private val selBarLabels = arrayOf("剪切", "复制", "粘贴", "全选", "取消")
+    /** Label colours: 剪切 danger, 复制 accent, the rest neutral (matches the old bottom bar). */
+    private val selBarColors = intArrayOf(
+        Palette.Danger.toArgb(),
+        Palette.Accent.toArgb(),
+        Palette.TextHi.toArgb(),
+        Palette.TextHi.toArgb(),
+        Palette.TextMid.toArgb(),
+    )
+    private val selBarRect = RectF()
+    private val selBarBtnRects = Array(selBarLabels.size) { RectF() }
+    private val selBarShadowRect = RectF()
+    /** Button currently pressed inside the bar, -1 when the touch is not on a button. */
+    private var selBarPressed = -1
+    /** True while a touch that started inside the bar is still active. */
+    private var selBarTouchActive = false
+    private var selBarDownX = 0f
+    private var selBarDownY = 0f
+    private val selBarShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
+    private val selBarBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.PanelHi.toArgb() }
+    private val selBarBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.LineStrong.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+    }
+    private val selBarPressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.PanelActive.toArgb() }
+    private val selBarLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 13f * resources.displayMetrics.scaledDensity
+    }
 
     init {
         isFocusable = true
@@ -952,6 +984,7 @@ class CodeEditorView(context: Context) : View(context) {
         drawEditor(canvas)
         drawAssistPanel(canvas)
         drawCompletion(canvas)
+        drawSelectionBar(canvas)
         canvas.restoreToCount(saved)
     }
 
@@ -1566,6 +1599,174 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     // =====================================================================
+    // Floating selection action bar (光标上方浮条)
+    // =====================================================================
+
+    /** True when the floating bar should be on screen right now. */
+    private fun selectionBarVisible(): Boolean =
+        docId >= 0 && width > 0 && height > 0 && hasSelection() && handleDrag == 0 && !pinching
+
+    /**
+     * Place the 剪切 / 复制 / 粘贴 / 全选 / 取消 bar directly above the selection.
+     * Falls back to above the 「待填入」 panel and then to below the selection
+     * (below the pen-nib handles) so it never clips and never covers the panel.
+     * Returns false when the bar must stay hidden.
+     */
+    private fun layoutSelectionBar(): Boolean {
+        selBarRect.setEmpty()
+        for (r in selBarBtnRects) r.setEmpty()
+        if (!selectionBarVisible()) return false
+        val d = density
+        val barH = 32f * d
+        val btnPadX = 11f * d
+        val outerPad = 3f * d
+        val margin = 4f * d
+        val gap = 5f * d
+
+        // ---- width: five tight buttons, scaled down only on very narrow screens ----
+        val widths = FloatArray(selBarLabels.size)
+        var inner = 0f
+        for (i in selBarLabels.indices) {
+            widths[i] = selBarLabelPaint.measureText(selBarLabels[i]) + btnPadX * 2f
+            inner += widths[i]
+        }
+        val availW = (width - margin * 2f - outerPad * 2f).coerceAtLeast(1f)
+        val scale = if (inner > availW) availW / inner else 1f
+        val barW = outerPad * 2f + inner * scale
+
+        // ---- anchor: horizontal centre of the visible part of the selection ----
+        val textLeft = gutterWidth + padH
+        val topLine = min(selAnchorLine, cursorLine)
+        val bottomLine = max(selAnchorLine, cursorLine)
+        val firstVisible = (scrollPxY / lineHeight).toInt().coerceIn(0, max(0, lineCount - 1))
+        val lastVisible = ((scrollPxY + height) / lineHeight).toInt().coerceIn(0, max(0, lineCount - 1))
+        // Keep the bar on screen even when the selection starts / ends outside the viewport.
+        val aTop = topLine.coerceIn(firstVisible, max(firstVisible, lastVisible))
+        val aBottom = bottomLine.coerceIn(firstVisible, max(firstVisible, lastVisible))
+        val bounds = selectionBounds()
+        var leftX = Float.MAX_VALUE
+        var rightX = -Float.MAX_VALUE
+        if (bounds != null) {
+            for (lineNo in aTop..aBottom) {
+                val rel = lineNo - cacheFirst
+                val dl = cacheLines.getOrNull(rel) ?: continue
+                val ls = cacheStarts.getOrElse(rel) { -1 }
+                if (ls < 0) continue
+                val le = ls + dl.rawLen
+                val cs = max(bounds.first, ls)
+                val ce = min(bounds.second, le)
+                if (ce <= cs) continue
+                val ds = dl.rawToDisp[(cs - ls).coerceIn(0, dl.rawLen)]
+                val de = dl.rawToDisp[(ce - ls).coerceIn(0, dl.rawLen)]
+                val x1 = textLeft + dl.cellAt[ds] * charWidth - scrollPxX
+                val x2 = textLeft + dl.cellAt[de] * charWidth - scrollPxX
+                if (x1 < leftX) leftX = x1
+                if (x2 > rightX) rightX = x2
+            }
+        }
+        if (rightX < leftX) {
+            // Nothing of the selection is in the loaded window → fall back to the caret column.
+            val dl = cacheLines.getOrNull(cursorLine - cacheFirst)
+            val cx = if (dl != null) {
+                val col = cursorRawCol.coerceIn(0, dl.rawLen)
+                textLeft + dl.cellAt[dl.rawToDisp[col]] * charWidth - scrollPxX
+            } else {
+                textLeft
+            }
+            leftX = cx
+            rightX = cx
+        }
+        val barLeft = ((leftX + rightX) / 2f - barW / 2f)
+            .coerceIn(margin, max(margin, width - barW - margin))
+
+        // ---- vertical placement: above the selection → above the assist panel → below ----
+        val selTop = aTop * lineHeight - scrollPxY
+        val selBottom = (aBottom + 1) * lineHeight - scrollPxY
+        val belowY = selBottom + handleNibLength + gap
+        val panel = assistPanelRect
+        val panelOn = panel.width() > 0f && panel.height() > 0f
+
+        fun fits(y: Float): Boolean = y >= margin && y + barH <= height - margin
+        fun hitsPanel(y: Float): Boolean {
+            if (!panelOn) return false
+            if (y + barH <= panel.top || y >= panel.bottom) return false
+            return barLeft < panel.right && barLeft + barW > panel.left
+        }
+
+        val aboveY = selTop - gap - barH
+        val abovePanelY = panel.top - gap - barH
+        // Only stack above the assist panel when that panel really sits above the selection.
+        val panelAbove = panelOn && panel.bottom <= selTop + 1f
+        val y = when {
+            fits(aboveY) && !hitsPanel(aboveY) -> aboveY
+            panelAbove && fits(abovePanelY) -> abovePanelY
+            fits(belowY) && !hitsPanel(belowY) -> belowY
+            fits(aboveY) -> aboveY
+            fits(belowY) -> belowY
+            else -> aboveY.coerceIn(margin, max(margin, height - barH - margin))
+        }
+
+        selBarRect.set(barLeft, y, barLeft + barW, y + barH)
+        var x = barLeft + outerPad
+        for (i in selBarLabels.indices) {
+            val w = widths[i] * scale
+            selBarBtnRects[i].set(x, y, x + w, y + barH)
+            x += w
+        }
+        return true
+    }
+
+    /** Index of the button under (x, y), -1 when the point is outside the bar. */
+    private fun selectionBarIndexAt(x: Float, y: Float): Int {
+        if (!selBarRect.contains(x, y)) return -1
+        for (i in selBarBtnRects.indices) {
+            if (selBarBtnRects[i].contains(x, y)) return i
+        }
+        return -1
+    }
+
+    private fun drawSelectionBar(canvas: Canvas) {
+        if (!layoutSelectionBar()) return
+        val d = density
+        val rect = selBarRect
+        val r = 7f * d
+        selBarShadowRect.set(rect)
+        canvas.drawSoftBottomShadow(selBarShadowRect, r, d, selBarShadowPaint, strong = true)
+        canvas.drawRoundRect(rect, r, r, selBarBgPaint)
+        canvas.drawRoundRect(
+            rect.left + 0.5f * d, rect.top + 0.5f * d,
+            rect.right - 0.5f * d, rect.bottom - 0.5f * d, r, r, selBarBorderPaint,
+        )
+        val fm = selBarLabelPaint.fontMetrics
+        for (i in selBarLabels.indices) {
+            val b = selBarBtnRects[i]
+            if (i == selBarPressed) {
+                canvas.drawRoundRect(
+                    b.left + 2f * d, b.top + 2.5f * d,
+                    b.right - 2f * d, b.bottom - 2.5f * d,
+                    5f * d, 5f * d, selBarPressPaint,
+                )
+            }
+            val label = selBarLabels[i]
+            selBarLabelPaint.color = selBarColors[i]
+            val baseline = b.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, b.centerX() - selBarLabelPaint.measureText(label) / 2f, baseline, selBarLabelPaint)
+        }
+    }
+
+    /** Run one bar action through the view's own editing API (toasts go out via the listener). */
+    private fun performSelectionBarAction(index: Int) {
+        when (index) {
+            0 -> cutSelection()
+            1 -> copySelection()
+            2 -> paste()
+            3 -> selectAll()
+            4 -> clearSelectionPublic()
+        }
+        invalidate()
+    }
+
+    // =====================================================================
     // Cursor assist panel: current line preview + 「待填入」 suggestions
     // =====================================================================
 
@@ -1621,7 +1822,9 @@ class CodeEditorView(context: Context) : View(context) {
         if (docId < 0 || width <= 0 || height <= 0) return false
         if (completionStart >= 0 && completionItems.isNotEmpty()) return false
         if (pinching) return false
-        if (hasSelection() || handleDrag != 0) return true
+        // Selection mode uses the floating selection bar above the cursor (plus
+        // the bottom 翻译 action); hide 待填入 so the bar hugs the selection.
+        if (hasSelection() || handleDrag != 0) return false
         if (!isFocused || data == null) return false
         return data.info != null
     }
@@ -2131,7 +2334,7 @@ class CodeEditorView(context: Context) : View(context) {
                         val countText = gh.count.toString()
                         val countX = labelX + labelW + 5f * d
                         canvas.drawText(countText, countX, gb, assistGroupCountPaint)
-                        // 细金线把标题行补满，折叠后也能看出这一组还有内容。
+                        // 细分隔线把标题行补满，折叠后也能看出这一组还有内容。
                         val lineX = countX + assistGroupCountPaint.measureText(countText) + 6f * d
                         if (gh.rect.right - lineX > 6f * d) {
                             canvas.drawLine(lineX, cy, gh.rect.right, cy, assistGroupLinePaint)
@@ -2322,6 +2525,8 @@ class CodeEditorView(context: Context) : View(context) {
         pendingAnchor = null
         handleDrag = 0
         handleDragFixedPos = -1
+        selBarTouchActive = false
+        selBarPressed = -1
         assistExpanded = false
         assistTouchMode = 0
         assistHitChip = null
@@ -2843,7 +3048,25 @@ class CodeEditorView(context: Context) : View(context) {
                 velocityTracker.addMovement(event)
                 parent?.requestDisallowInterceptTouchEvent(true)
 
-                // 0) Completion popup: tap a row to insert it, drag to scroll, tap outside to dismiss.
+                // 0) Floating selection action bar (剪切 / 复制 / 粘贴 / 全选 / 取消) — drawn on top,
+                //    so it wins over the completion popup, the handles and the assist panel.
+                if (hasSelection()) {
+                    if (assistPanelRect.width() <= 0f && width > 0) layoutAssistPanel()
+                    if (layoutSelectionBar() && selBarRect.contains(event.x, event.y)) {
+                        cancelLongPressRunnable()
+                        edgeSwipeCandidate = false
+                        edgeSwipeLeftCandidate = false
+                        handleDrag = 0
+                        selBarTouchActive = true
+                        selBarPressed = selectionBarIndexAt(event.x, event.y)
+                        selBarDownX = event.x
+                        selBarDownY = event.y
+                        invalidate()
+                        return true
+                    }
+                }
+
+                // 0.5) Completion popup: tap a row to insert it, drag to scroll, tap outside to dismiss.
                 if (completionStart >= 0 && completionItems.isNotEmpty()) {
                     if (layoutCompletion() &&
                         event.x >= popupLeft && event.x <= popupLeft + popupWidth &&
@@ -2996,7 +3219,7 @@ class CodeEditorView(context: Context) : View(context) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Second finger down → switch to pinch-to-zoom (font size, anchored at
                 // the document point between the fingers).
-                if (event.pointerCount >= 2 && handleDrag == 0 && !suppressDragUntilUp) {
+                if (event.pointerCount >= 2 && handleDrag == 0 && !suppressDragUntilUp && !selBarTouchActive) {
                     cancelLongPressRunnable()
                     edgeSwipeCandidate = false
                     edgeSwipeLeftCandidate = false
@@ -3047,6 +3270,22 @@ class CodeEditorView(context: Context) : View(context) {
                             scrollPxY = (pinchDocLineF * lineHeight - fy).coerceIn(0f, maxY)
                             scrollPxX = (pinchDocCellF * charWidth - (fx - (gutterWidth + padH)))
                                 .coerceIn(0f, maxScrollX())
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+                if (selBarTouchActive) {
+                    // Sliding inside the bar moves the pressed button; leaving it cancels.
+                    if (abs(event.x - selBarDownX) > touchSlop || abs(event.y - selBarDownY) > touchSlop) {
+                        if (selBarPressed != -1) {
+                            selBarPressed = -1
+                            invalidate()
+                        }
+                    } else {
+                        val idx = selectionBarIndexAt(event.x, event.y)
+                        if (idx != selBarPressed) {
+                            selBarPressed = idx
                             invalidate()
                         }
                     }
@@ -3187,6 +3426,18 @@ class CodeEditorView(context: Context) : View(context) {
                 cancelLongPressRunnable()
                 edgeSwipeCandidate = false
                 edgeSwipeLeftCandidate = false
+                if (selBarTouchActive) {
+                    selBarTouchActive = false
+                    val idx = selBarPressed
+                    selBarPressed = -1
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    // Only fire when the finger is still on the button it started on.
+                    if (idx >= 0 && selectionBarIndexAt(event.x, event.y) == idx) {
+                        performSelectionBarAction(idx)
+                    }
+                    return true
+                }
                 if (completionTouchActive) {
                     completionTouchActive = false
                     parent?.requestDisallowInterceptTouchEvent(false)
@@ -3316,6 +3567,8 @@ class CodeEditorView(context: Context) : View(context) {
                 cancelLongPressRunnable()
                 edgeSwipeCandidate = false
                 edgeSwipeLeftCandidate = false
+                selBarTouchActive = false
+                selBarPressed = -1
                 completionTapRow = -1
                 completionTouchActive = false
                 completionDragging = false

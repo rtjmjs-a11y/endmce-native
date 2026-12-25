@@ -547,6 +547,33 @@ fun main(args: Array<String>) {
             "non-path field has no jump candidate"
         }
         println("PATH_JUMP checks=12 ok")
+
+        // Unit memory definitions (@memory NAME: TYPE / defineUnitMemory / memory fields).
+        val memOk = "[core]\n@memory ready: boolean\n@memory score = float\n@memory ammo: number[]\n@memory target: unit\ndefineUnitMemory: boolean nukeReady, float[] speeds, unit target\n"
+        val memOkIssues = RwValidator.validate("mem_ok.ini", memOk)
+        check(memOkIssues.isEmpty()) { "valid memory definitions should pass: $memOkIssues" }
+        fun memIssues(text: String) = RwValidator.validate("mem_check.ini", text)
+        check(memIssues("[core]\n@memory ready: nonsense\n").any { it.message.contains("未知的内存类型") }) { "unknown memory type" }
+        check(memIssues("[core]\n@memory self: boolean\n").any { it.message.contains("保留字") }) { "reserved memory name" }
+        check(memIssues("[core]\n@memory ready: boolean, float\n").any { it.message.contains("只能定义一个变量") }) { "@memory single var per line" }
+        check(memIssues("[core]\n@memory : boolean\n").any { it.message.contains("缺少变量名") }) { "@memory missing name" }
+        check(memIssues("[core]\n@memory ready\n").any { it.message.contains("缺少冒号") }) { "@memory missing colon" }
+        check(memIssues("[graphics]\n@memory ready: boolean\n").any { it.message.contains("只能写在 [core] 节") }) { "@memory only in core" }
+        check(memIssues("[core]\n@memory ready: boolean\n@memory ready: float\n").any { it.message.contains("不能改为 float") }) { "@memory conflicting duplicate type" }
+        check(memIssues("[core]\ndefineUnitMemory: boolean\n").any { it.message.contains("每项应为") }) { "defineUnitMemory needs type+name" }
+        check(memIssues("[core]\ndefineUnitMemory: bogus foo\n").any { it.message.contains("未知的内存类型") }) { "defineUnitMemory unknown type" }
+        check(memIssues("[core]\ndefineUnitMemory: boolean self\n").any { it.message.contains("保留字") }) { "defineUnitMemory reserved name" }
+        val memField = RwFieldFill.analyzeLine("@memory ready: ", 15)
+        check(memField != null && memField.typeLabel == "内存类型" && memField.currentValue.isEmpty()) { "memory @line field fill: $memField" }
+        check(memField!!.options.map { it.value }.containsAll(listOf("boolean", "number[]", "unit[]"))) { "memory type options: ${memField.options}" }
+        check(RwFieldFill.fillLine("@memory ready: ", memField, "float").first == "@memory ready: float") { "memory type fill" }
+        val defMem = RwFieldFill.analyzeLine("defineUnitMemory: ", 18)
+        check(defMem != null && defMem.typeLabel == "内存定义列表" && defMem.options.isNotEmpty()) { "defineUnitMemory fill: $defMem" }
+        check(RwFieldFill.analyzeLine("setUnitMemory: ", 15)?.typeLabel == "内存赋值") { "setUnitMemory hint" }
+        check(RwFieldFill.analyzeLine("updateUnitMemory: ", 19)?.typeLabel == "内存定义列表") { "updateUnitMemory hint" }
+        check(RwFieldFill.analyzeLine("@memory ready", 13)?.options?.isEmpty() == true) { "bare @memory shows format hint only" }
+        check(RwAnnotations.describe("@memory ready: boolean").contains("内存定义 ready") && RwAnnotations.describe("@memory ready: number[]").contains("数值数组")) { "memory annotation" }
+        println("MEMORY_DEF checks=18 ok")
     } finally {
         modDir.deleteRecursively()
     }

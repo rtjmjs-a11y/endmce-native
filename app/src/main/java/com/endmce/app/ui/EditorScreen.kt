@@ -138,7 +138,8 @@ fun EditorScreen(state: AppState) {
     var codeTableOpen by remember { mutableStateOf(false) }
     var rootLinkMenu by remember { mutableStateOf<Pair<String, String>?>(null) }
     var translateSource by remember { mutableStateOf<String?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
+    /** 「快捷功能栏」设置（右上角菜单入口，不再放在文件管理器的设置里）。 */
+    var showShortcuts by remember { mutableStateOf(false) }
 
     fun openSelectedTranslation() {
         val text = editorRef.value?.selectedText().orEmpty()
@@ -856,26 +857,21 @@ fun EditorScreen(state: AppState) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (meta?.hasSelection == true) {
-                // Contextual bar while text is selected (MT-style clipboard actions).
-                SelectionAction("剪切", Palette.Danger) { editorRef.value?.cutSelection() }
-                SelectionAction("复制", Palette.Accent) { editorRef.value?.copySelection() }
+                // Contextual bar while text is selected: only 「翻译」 stays here —
+                // 剪切 / 复制 / 粘贴 / 全选 / 取消 live in the floating bar above the
+                // selection (CodeEditorView.drawSelectionBar).
                 SelectionAction("翻译", Palette.Cyan) { openSelectedTranslation() }
-                SelectionAction("粘贴", Palette.TextHi) { editorRef.value?.paste() }
-                SelectionAction("全选", Palette.TextHi) { editorRef.value?.selectAll() }
-                SelectionAction("取消", Palette.TextMid) {
-                    editorRef.value?.clearSelectionPublic()
-                }
             } else {
                 // Configurable bar (设置 → 快捷功能栏): tap = short binding, long press = long binding.
                 val buttons = state.shortcuts
                 if (buttons.isEmpty()) {
                     Text(
-                        text = "快捷栏为空 · 前往设置添加",
+                        text = "快捷栏为空 · 点击添加",
                         color = Palette.TextLow,
                         fontSize = 12.sp,
                         modifier = Modifier
                             .clip(ShapeSmall)
-                            .pressable { showSettings = true }
+                            .pressable { showShortcuts = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 } else {
@@ -956,12 +952,12 @@ fun EditorScreen(state: AppState) {
     // ------------------------------------------------------------ dialogs
     if (showMenu) {
         val dirtyCount = state.tabs.count { it.dirty }
-        // 精简后的右上角菜单（12 项 → 6 项 + 「更多…」二级页）：
+        // 精简后的右上角菜单（12 项 → 7 项 + 「更多…」二级页）：
         //   文件：另存为 / 导出…、全部保存
-        //   跳转与显示：跳转到行…、字体大小、代码表
+        //   跳转与显示：跳转到行…、字体大小、代码表、快捷功能栏…
         //   更多…：全选、切换语言、模组代码补全、关于 endmce
-        // 查找 / 替换 → 顶栏放大镜；翻译 / 全选 → 选区快捷条；关闭标签 → 标签栏 ✕；
-        // 切换语言另有状态栏语言行入口；代码表另有右边缘左滑手势。
+        // 查找 / 替换 → 顶栏放大镜；翻译 → 选区底栏；剪切 / 复制 / 粘贴 / 全选 / 取消 → 光标上方浮条；
+        // 关闭标签 → 标签栏 ✕；切换语言另有状态栏语言行入口；代码表另有右边缘左滑手势。
         FlatGroupMenuDialog(
             title = tab.title,
             groups = listOf(
@@ -984,6 +980,8 @@ fun EditorScreen(state: AppState) {
                         MenuEntry("跳转到行…", IconKind.GotoLine) { showGoLine = true },
                         MenuEntry("字体大小", IconKind.Font, trailing = String.format(Locale.ROOT, "%.1f sp", state.editorFontSize)) { showFont = true },
                         MenuEntry("代码表", IconKind.FileSheet) { codeTableOpen = true },
+                        // 快捷功能栏设置放在 ini 编辑界面右上角菜单里（不再放在文件管理器的设置中）。
+                        MenuEntry("快捷功能栏…", IconKind.Settings) { showShortcuts = true },
                     ),
                 ),
                 MenuGroup(
@@ -1158,8 +1156,8 @@ fun EditorScreen(state: AppState) {
         AboutDialog(coreVersion = state.coreVersion, onDismiss = { showAbout = false })
     }
 
-    if (showSettings) {
-        SettingsDialog(state = state, onDismiss = { showSettings = false })
+    if (showShortcuts) {
+        ShortcutSettingsDialog(state = state, onDismiss = { showShortcuts = false })
     }
 
     val translation = translateSource

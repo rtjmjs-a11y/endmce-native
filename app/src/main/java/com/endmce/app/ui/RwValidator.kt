@@ -142,6 +142,7 @@ object RwValidator {
         issues.addAll(triple.errors)
         val dups = ArrayList<DupCandidate>()
         val seenBySection = HashMap<String, HashSet<String>>()
+        val memoryDefs = HashMap<String, Pair<String, Int>>()
         var section = ""
         var inCommentSection = false
         var strictLevel = 0
@@ -236,6 +237,54 @@ object RwValidator {
                             "宏定义的值中不能嵌套宏引用（禁止套娃）",
                         )
                     )
+                }
+                continue
+            }
+
+            // ---- @memory NAME: TYPE (unit memory definition) ----
+            if (RwMemory.isDefineLine(line)) {
+                val first = line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                val mem = RwMemory.parseDefineLine(line)
+                if (mem == null) {
+                    issues.add(RwIssue(lineNo, first, line.trimEnd().length.coerceAtLeast(first + 1), "内存定义格式错误：应为 @memory 变量名: 类型"))
+                } else {
+                    var hasError = false
+                    if (section != "core") {
+                        issues.add(RwIssue(lineNo, first, (first + 7).coerceAtMost(line.length), "内存定义只能写在 [core] 节"))
+                        hasError = true
+                    }
+                    if (mem.name.isEmpty()) {
+                        issues.add(RwIssue(lineNo, first, line.trimEnd().length.coerceAtLeast(first + 1), "内存定义格式错误：缺少变量名（应为 @memory 变量名: 类型）"))
+                        hasError = true
+                    } else {
+                        RwMemory.nameError(mem.name)?.let {
+                            issues.add(RwIssue(lineNo, mem.nameStart, mem.nameEnd.coerceAtLeast(mem.nameStart + 1), it))
+                            hasError = true
+                        }
+                    }
+                    if (mem.separatorIndex < 0) {
+                        issues.add(RwIssue(lineNo, first, line.trimEnd().length.coerceAtLeast(first + 1), "内存定义格式错误：缺少冒号（应为 @memory 变量名: 类型）"))
+                        hasError = true
+                    } else if (mem.type.isEmpty()) {
+                        issues.add(RwIssue(lineNo, mem.separatorIndex, (mem.separatorIndex + 1).coerceAtMost(line.length), "内存定义缺少类型（可用：${RwMemory.TYPES_HINT}）"))
+                        hasError = true
+                    } else if (mem.type.contains(',')) {
+                        issues.add(RwIssue(lineNo, mem.typeStart, mem.typeEnd.coerceAtLeast(mem.typeStart + 1), "@memory 每行只能定义一个变量（不能包含逗号）"))
+                        hasError = true
+                    } else if (!RwMemory.isValidType(mem.type)) {
+                        issues.add(RwIssue(lineNo, mem.typeStart, mem.typeEnd.coerceAtLeast(mem.typeStart + 1), "未知的内存类型：${mem.type.trim()}（可用：${RwMemory.TYPES_HINT}）"))
+                        hasError = true
+                    }
+                    if (!hasError && mem.name.isNotEmpty()) {
+                        val lower = mem.name.lowercase()
+                        val type = mem.type.trim().lowercase()
+                        val old = memoryDefs[lower]
+                        if (old != null && old.first != type) {
+                            issues.add(RwIssue(lineNo, mem.nameStart, mem.nameEnd.coerceAtLeast(mem.nameStart + 1), "内存变量 ${mem.name} 已定义为 ${old.first}（第 ${old.second + 1} 行），不能改为 $type"))
+                        } else if (old == null) {
+                            memoryDefs[lower] = type to lineNo
+                        }
+                    }
                 }
                 continue
             }
@@ -982,6 +1031,7 @@ object RwValidator {
                     "值类型错误：需要逻辑数值表达式（${item.type}），当前为「${value.take(24)}」"
                 } else null
             }
+            type == "memories" -> RwMemory.validateDefineList(value)
             type == "enum setting(s)" || type.contains("setting(s)") -> null
             else -> null
         }

@@ -108,6 +108,8 @@ def main():
             str(MAIN / "RwCompletion.kt"),
             str(MAIN / "RwUnitCatalog.kt"),
             str(MAIN / "RwPathResolver.kt"),
+            str(MAIN / "RwMemory.kt"),
+            str(MAIN / "RwAnnotations.kt"),
             str(MAIN / "RwUnitTemplate.kt"),
             str(MAIN / "RwFieldFill.kt"),
             str(MAIN / "RwValidator.kt"),

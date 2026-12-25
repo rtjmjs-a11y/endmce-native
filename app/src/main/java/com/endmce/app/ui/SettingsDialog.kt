@@ -18,14 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,12 +31,11 @@ import androidx.compose.ui.unit.sp
 import com.endmce.app.AppState
 import com.endmce.app.UpdateHub
 
-/** endmce settings: version + shortcut bar + online update (results shown here only, never popups). */
+/** endmce settings (file manager): version + online update (results shown here only, never popups).
+ *  The shortcut bar editor lives in the ini editor's top-right menu (快捷功能栏…). */
 @Composable
 fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    var showShortcuts by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
     val version = remember { UpdateHub.versionName(ctx) }
     val busy = UpdateHub.checking || UpdateHub.downloading
     val actionLabel = when {
@@ -77,65 +72,6 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                     color = Palette.Accent,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text = "快捷功能栏",
-                color = Palette.TextLow,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = if (state.shortcuts.isEmpty()) {
-                            "当前没有按钮"
-                        } else {
-                            "共 ${state.shortcuts.size} 个按钮"
-                        },
-                        color = Palette.TextHi,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (state.shortcuts.isEmpty()) {
-                            "底部快捷栏为空，可在编辑页添加"
-                        } else {
-                            state.shortcuts.joinToString("  ") { displayLabel(it) }
-                        },
-                        color = Palette.TextLow,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                FlatTextButton(
-                    text = "编辑快捷栏…",
-                    onClick = { showShortcuts = true },
-                    color = Palette.Accent,
-                    filled = true,
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                FlatTextButton(
-                    text = "恢复默认",
-                    onClick = { confirmReset = true },
-                    color = Palette.TextMid,
-                    container = Palette.PanelHi,
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -252,23 +188,6 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
             horizontalArrangement = Arrangement.End,
         ) {
             FlatTextButton(text = "关闭", onClick = onDismiss, color = Palette.TextHi, container = Palette.PanelHi)
-        }
-    }
-
-    // Stacked on top of the settings dialog (composed later = drawn on top).
-    if (showShortcuts) {
-        ShortcutSettingsDialog(state = state, onDismiss = { showShortcuts = false })
-    }
-    if (confirmReset) {
-        FlatConfirmDialog(
-            title = "恢复默认快捷栏",
-            message = "当前自定义的 ${state.shortcuts.size} 个按钮会被默认按钮替换。",
-            confirmLabel = "恢复默认",
-            danger = true,
-            onDismiss = { confirmReset = false },
-        ) {
-            confirmReset = false
-            state.resetShortcuts()
         }
     }
 }
