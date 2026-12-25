@@ -31,6 +31,16 @@ data class RwItem(
     val scope: String = "",
 )
 
+/** Collapsible category for the right-side code-table panel. */
+data class RwCatalogGroup(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val hint: String,
+    val items: List<RwItem>,
+    val isGlobal: Boolean = false,
+)
+
 object RwCompletion {
     private val lock = Any()
     @Volatile private var loaded = false
@@ -46,6 +56,7 @@ object RwCompletion {
     private var templatesReady = false
     private val templateKeys = ArrayList<Pair<Regex, RwItem>>()
     private val templateSections = ArrayList<Pair<Regex, RwItem>>()
+    @Volatile private var catalogCache: List<RwCatalogGroup>? = null
 
     private val cjkRegex = Regex("[\\u3400-\\u9fff\\uf900-\\ufaff]")
 
@@ -223,6 +234,111 @@ object RwCompletion {
     fun allItems(): List<RwItem> {
         ensureLoadedSafe()
         return all
+    }
+
+    /**
+     * Code table grouped by `[section]` for the right-side panel. Scoped keys are
+     * assigned to every section template in their scope (leg_#/arm_# and
+     * action_NAME/hiddenAction_NAME are merged into one group each); global
+     * logic expressions, special values and unscoped keys become the trailing
+     * `isGlobal` groups.
+     */
+    fun catalogGroups(): List<RwCatalogGroup> {
+        ensureLoadedSafe()
+        catalogCache?.let { return it }
+        synchronized(lock) {
+            catalogCache?.let { return it }
+            val out = ArrayList<RwCatalogGroup>(32)
+            val aliasDefs = listOf(
+                Triple("action_hidden", listOf("action_name", "hiddenaction_name"), "[action_NAME] / [hiddenAction_NAME]"),
+                Triple("leg_arm", listOf("leg_#", "arm_#"), "[leg_#] / [arm_#]"),
+            )
+            val aliasByInner = HashMap<String, String>()
+            val aliasInners = HashMap<String, List<String>>()
+            val aliasTitles = HashMap<String, String>()
+            for ((id, inners, title) in aliasDefs) {
+                aliasInners[id] = inners
+                aliasTitles[id] = title
+                for (inner in inners) aliasByInner[inner] = id
+            }
+            val emitted = HashSet<String>()
+            for (sec in sections) {
+                val inner = sec.code.removePrefix("[").removeSuffix("]").lowercase()
+                val aliasId = aliasByInner[inner]
+                if (aliasId != null) {
+                    if (!emitted.add(aliasId)) continue
+                    val inners = aliasInners[aliasId] ?: listOf(inner)
+                    val items = allKeys.filter { key ->
+                        val tokens = key.scope.split('|').map { it.trim().lowercase() }
+                        tokens.any { it in inners }
+                    }
+                    out.add(
+                        RwCatalogGroup(
+                            id = aliasId,
+                            title = aliasTitles[aliasId] ?: sec.code,
+                            subtitle = sec.trans,
+                            hint = sec.desc,
+                            items = items,
+                        )
+                    )
+                } else {
+                    if (!emitted.add(inner)) continue
+                    val items = allKeys.filter { key ->
+                        key.scope.split('|').any { it.trim().equals(inner, ignoreCase = true) }
+                    }
+                    out.add(
+                        RwCatalogGroup(
+                            id = inner,
+                            title = sec.code,
+                            subtitle = sec.trans,
+                            hint = sec.desc,
+                            items = items,
+                        )
+                    )
+                }
+            }
+            val logic = all.filter { it.kind == "e" }
+            val values = all.filter { it.kind == "v" }
+            val common = allKeys.filter { it.scope.isBlank() }
+            if (logic.isNotEmpty()) {
+                out.add(
+                    RwCatalogGroup(
+                        id = "global_logic",
+                        title = "逻辑表达式",
+                        subtitle = "通用",
+                        hint = "所有节均可使用的条件 / 函数 / 变量",
+                        items = logic,
+                        isGlobal = true,
+                    )
+                )
+            }
+            if (values.isNotEmpty()) {
+                out.add(
+                    RwCatalogGroup(
+                        id = "global_values",
+                        title = "特殊值",
+                        subtitle = "通用",
+                        hint = "特殊关键字",
+                        items = values,
+                        isGlobal = true,
+                    )
+                )
+            }
+            if (common.isNotEmpty()) {
+                out.add(
+                    RwCatalogGroup(
+                        id = "global_common",
+                        title = "通用键",
+                        subtitle = "通用",
+                        hint = "任意节均可使用的特殊键",
+                        items = common,
+                        isGlobal = true,
+                    )
+                )
+            }
+            catalogCache = out
+            return out
+        }
     }
 
     /** Special value keywords from the table (IGNORE / reclaim / repair / setRally …). */

@@ -56,6 +56,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 class TabItem(
     val docId: Long,
@@ -215,11 +216,14 @@ class AppState(private val context: Context) {
 
     // ---- editor appearance (persisted) ----
     private val prefs = context.getSharedPreferences("endmce_prefs", Context.MODE_PRIVATE)
-    var editorFontSize by mutableStateOf(prefs.getFloat("fontSp", 14.5f))
+    var editorFontSize by mutableStateOf(
+        prefs.getFloat("fontSp", 14.5f).coerceIn(4f, 28f)
+    )
         private set
 
     fun updateEditorFontSize(sp: Float) {
-        val v = sp.coerceIn(10f, 28f)
+        // 双指缩放到最长代码行适配时允许低于 10sp（下限 4sp）；按 0.1sp 取整避免长小数。
+        val v = (sp.coerceIn(4f, 28f) * 10f).roundToInt() / 10f
         if (v != editorFontSize) {
             editorFontSize = v
             prefs.edit().putFloat("fontSp", v).apply()

@@ -9,6 +9,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -18,6 +19,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,10 +29,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +53,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +67,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -77,6 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EditorScreen(state: AppState) {
     val tab = state.tabs.getOrNull(state.activeTab)
@@ -117,7 +127,10 @@ fun EditorScreen(state: AppState) {
     var showMenu by remember { mutableStateOf(false) }
     var showLang by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
-    var closeRequest by remember { mutableStateOf(false) }
+    /** 待确认关闭的标签下标（未保存时先弹确认框）。 */
+    var closeRequestIndex by remember { mutableStateOf<Int?>(null) }
+    /** 长按标签后弹出的「标签信息」面板对应的标签下标。 */
+    var tabInfoIndex by remember { mutableStateOf<Int?>(null) }
     var showGoLine by remember { mutableStateOf(false) }
     var showFont by remember { mutableStateOf(false) }
     var exportDocId by remember { mutableStateOf(-1L) }
@@ -494,13 +507,33 @@ fun EditorScreen(state: AppState) {
                     animationSpec = tween(160),
                     label = "tabBorder",
                 )
+                // 点击切换标签；长按弹出「标签信息」面板（带触感反馈，不触发切换）。
+                val tabInteraction = remember(t.docId) { MutableInteractionSource() }
+                val tabPressed by tabInteraction.collectIsPressedAsState()
+                val tabScale by animateFloatAsState(
+                    targetValue = if (tabPressed) 0.94f else 1f,
+                    animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMedium),
+                    label = "tabPressScale",
+                )
                 Row(
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = tabScale
+                            scaleY = tabScale
+                        }
                         .height(30.dp)
                         .clip(ShapeMedium)
                         .background(tabBg)
                         .border(1.dp, tabBorder, ShapeMedium)
-                        .pressable { state.activeTab = idx }
+                        .combinedClickable(
+                            interactionSource = tabInteraction,
+                            indication = ripple(color = Palette.TextHi.copy(alpha = 0.24f)),
+                            onClick = { state.activeTab = idx },
+                            onLongClick = {
+                                hostView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                tabInfoIndex = idx
+                            },
+                        )
                         .padding(start = 10.dp, end = if (active) 4.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -524,7 +557,7 @@ fun EditorScreen(state: AppState) {
                                 .size(24.dp)
                                 .clip(ShapeSmall)
                                 .pressable {
-                                    if (t.dirty) closeRequest = true else state.closeTab(idx)
+                                    if (t.dirty) closeRequestIndex = idx else state.closeTab(idx)
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -905,7 +938,7 @@ fun EditorScreen(state: AppState) {
                 MenuGroup(
                     listOf(
                         MenuEntry("跳转到行…", IconKind.GotoLine) { showGoLine = true },
-                        MenuEntry("字体大小", IconKind.Font, trailing = "${state.editorFontSize} sp") { showFont = true },
+                        MenuEntry("字体大小", IconKind.Font, trailing = String.format(Locale.ROOT, "%.1f sp", state.editorFontSize)) { showFont = true },
                         MenuEntry("代码表", IconKind.FileSheet) { codeTableOpen = true },
                     ),
                 ),
@@ -1030,16 +1063,50 @@ fun EditorScreen(state: AppState) {
         )
     }
 
-    if (closeRequest) {
-        FlatConfirmDialog(
-            title = "关闭标签",
-            message = "「${tab.title}」有未保存的修改，关闭将丢失这些修改。",
-            confirmLabel = "放弃并关闭",
-            danger = true,
-            onDismiss = { closeRequest = false },
-        ) {
-            closeRequest = false
-            state.closeTab(state.activeTab, force = true)
+    // 长按标签 → 「标签信息」面板（路径 / 语言 / 状态 / 行数 / 字符数 / 大小 / 修改时间）。
+    val infoIndex = tabInfoIndex
+    if (infoIndex != null) {
+        val infoTab = state.tabs.getOrNull(infoIndex)
+        if (infoTab == null) {
+            LaunchedEffect(infoIndex) { tabInfoIndex = null }
+        } else {
+            TabInfoDialog(
+                tab = infoTab,
+                isActive = infoIndex == state.activeTab,
+                onDismiss = { tabInfoIndex = null },
+                onCopyPath = { path ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("path", path))
+                    state.toast("已复制路径")
+                },
+                onSwitch = {
+                    tabInfoIndex = null
+                    state.activeTab = infoIndex
+                },
+                onClose = {
+                    tabInfoIndex = null
+                    if (infoTab.dirty) closeRequestIndex = infoIndex else state.closeTab(infoIndex)
+                },
+            )
+        }
+    }
+
+    val closingIndex = closeRequestIndex
+    if (closingIndex != null) {
+        val closingTab = state.tabs.getOrNull(closingIndex)
+        if (closingTab == null) {
+            LaunchedEffect(closingIndex) { closeRequestIndex = null }
+        } else {
+            FlatConfirmDialog(
+                title = "关闭标签",
+                message = "「${closingTab.title}」有未保存的修改，关闭将丢失这些修改。",
+                confirmLabel = "放弃并关闭",
+                danger = true,
+                onDismiss = { closeRequestIndex = null },
+            ) {
+                closeRequestIndex = null
+                state.closeTab(closingIndex, force = true)
+            }
         }
     }
 
@@ -1113,7 +1180,7 @@ private fun FontSizeDialog(sizeSp: Float, onChange: (Float) -> Unit, onDismiss: 
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FontStepButton("A−", enabled = sizeSp > 10f) { onChange(sizeSp - 1f) }
+            FontStepButton("A−", enabled = sizeSp > 4f) { onChange((sizeSp - 1f).coerceAtLeast(4f)) }
             Spacer(Modifier.weight(1f))
             Text(
                 text = String.format(Locale.ROOT, "%.1f sp", sizeSp),

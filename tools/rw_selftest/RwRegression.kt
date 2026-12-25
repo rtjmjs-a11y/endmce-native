@@ -401,6 +401,16 @@ fun main(args: Array<String>) {
     check(RwCompletion.lookupKey("stripIndex", "effect_x")?.type == "integer/enum") { "stripIndex type" }
     val searchDuplicates = RwCompletion.allItems().filter { it.kind == "k" && it.code.equals("isLocked", true) }
     check(searchDuplicates.size == 1) { "display items should keep a single isLocked entry, got ${searchDuplicates.size}" }
+    // Right-side code-table catalog: 21 merged section groups + 3 global groups.
+    val groups = RwCompletion.catalogGroups()
+    check(groups.count { !it.isGlobal } == 21) { "expected 21 section groups, got ${groups.size}" }
+    check(groups.firstOrNull { it.id == "core" }?.items?.size == 181) { "core group count" }
+    check(groups.firstOrNull { it.id == "action_hidden" }?.items?.size == 225) { "action/hiddenAction merged count" }
+    check(groups.firstOrNull { it.id == "leg_arm" }?.items?.size == 42) { "leg/arm merged count" }
+    check(groups.firstOrNull { it.id == "template_name" }?.items?.isEmpty() == true) { "template_NAME should be empty" }
+    check(groups.filter { it.isGlobal }.sumOf { it.items.size } == 152) { "global items (144 logic + 6 values + 2 common)" }
+    check(groups.sumOf { it.items.size } == 1212) { "catalog total items, got ${groups.sumOf { it.items.size }}" }
+    println("CATALOG groups=${groups.size} items=${groups.sumOf { it.items.size }}")
 
     var failed = 0
     val cases = buildCases()

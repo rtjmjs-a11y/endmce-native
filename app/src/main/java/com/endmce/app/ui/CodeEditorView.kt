@@ -35,6 +35,10 @@ import kotlin.math.roundToInt
 private val COMPLETION_SECTION_RE = Regex("^\\s*\\[([A-Za-z0-9_#.\\-\\u3400-\\u9fff]*)$")
 private val COMPLETION_WORD_RE = Regex("([@A-Za-z_\\u3400-\\u9fff][A-Za-z0-9_.\\u3400-\\u9fff]*)$")
 
+/** Editor font-size bounds; pinch can zoom below 10sp down to fit the longest line. */
+private const val MIN_EDITOR_FONT_SP = 4f
+private const val MAX_EDITOR_FONT_SP = 28f
+
 data class EditorMeta(
     val docId: Long,
     val revision: Long,
@@ -428,6 +432,7 @@ class CodeEditorView(context: Context) : View(context) {
     private var pinching = false
     private var pinchStartSpan = 1f
     private var pinchStartFont = 14.5f
+    private var pinchMinFont = 10f
     private var pinchDocLineF = 0f
     private var pinchDocCellF = 0f
     private var suppressDragUntilUp = false
@@ -456,7 +461,9 @@ class CodeEditorView(context: Context) : View(context) {
         // 行下小字注释：字号略降（0.68 → 0.65 倍），注释条高度按真实 fontMetrics 收紧到
         // 1.10 倍行盒（原来固定 1.5 倍字号），代码行与注释上下更贴但仍不重叠、不截字；
         // 上限仍按旧的 1.5 倍字号兜底，保证任何机型都不会比原来更松。
-        annotationPaint.textSize = (sp * 0.65f).coerceIn(8.5f, 12f) * scaled
+        // 双指缩小到 10sp 以下以适配最长行时，注释字号同步缩小（不再卡在 8.5sp 反超代码）。
+        val annotationMinSp = min(8.5f, sp * 0.85f)
+        annotationPaint.textSize = (sp * 0.65f).coerceIn(annotationMinSp, 12f) * scaled
         val afm = annotationPaint.fontMetrics
         annotationHeight = if (annotationsEnabled) {
             min(
@@ -477,8 +484,9 @@ class CodeEditorView(context: Context) : View(context) {
 
     /** Adjust editor font size (sp). Persisted by the caller (AppState prefs). */
     fun setFontSize(sp: Float) {
-        if (abs(sp - fontSp) < 0.01f) return
-        applyFontMetrics(sp)
+        val target = sp.coerceIn(MIN_EDITOR_FONT_SP, MAX_EDITOR_FONT_SP)
+        if (abs(target - fontSp) < 0.01f) return
+        applyFontMetrics(target)
         invalidateCache()
         invalidate()
         if (docId >= 0) refreshFromNative(keepCursorVisible = true)
@@ -750,6 +758,21 @@ class CodeEditorView(context: Context) : View(context) {
     private fun maxScrollX(): Float {
         val textW = width - gutterWidth
         return max(0f, longestLineCells() * charWidth + padH * 2f - textW)
+    }
+
+    /**
+     * Smallest pinch font size that still lets the whole longest line fit in the
+     * viewport; normal editor minimum stays 10sp for short files, but long lines
+     * may zoom out further (down to 4sp) so the farthest code stays reachable.
+     */
+    private fun fitLongestLineFont(): Float {
+        if (width <= 0 || charWidth <= 0f || fontSp <= 0.01f) return 10f
+        val avail = (width - gutterWidth - padH * 2f).coerceAtLeast(1f)
+        val cells = longestLineCells().coerceAtLeast(1)
+        val pxPerSp = charWidth / fontSp
+        if (pxPerSp <= 0.01f) return 10f
+        val fit = avail / (cells * pxPerSp)
+        return fit.coerceIn(MIN_EDITOR_FONT_SP, 10f)
     }
 
     private fun clampScroll() {
@@ -2565,6 +2588,7 @@ class CodeEditorView(context: Context) : View(context) {
                     val y1 = event.getY(1)
                     pinchStartSpan = hypot(x1 - x0, y1 - y0).coerceAtLeast(1f)
                     pinchStartFont = fontSp
+                    pinchMinFont = fitLongestLineFont()
                     val fx = (x0 + x1) / 2f
                     val fy = (y0 + y1) / 2f
                     pinchDocLineF = (scrollPxY + fy) / lineHeight
@@ -2589,7 +2613,7 @@ class CodeEditorView(context: Context) : View(context) {
                         val x1 = event.getX(1)
                         val y1 = event.getY(1)
                         val span = hypot(x1 - x0, y1 - y0).coerceAtLeast(1f)
-                        val newSp = (pinchStartFont * span / pinchStartSpan).coerceIn(10f, 28f)
+                        val newSp = (pinchStartFont * span / pinchStartSpan).coerceIn(pinchMinFont, MAX_EDITOR_FONT_SP)
                         if (abs(newSp - fontSp) >= 0.08f) {
                             val fx = (x0 + x1) / 2f
                             val fy = (y0 + y1) / 2f
@@ -2598,7 +2622,8 @@ class CodeEditorView(context: Context) : View(context) {
                             invalidateCache()
                             val maxY = max(0f, lineCount * lineHeight - height)
                             scrollPxY = (pinchDocLineF * lineHeight - fy).coerceIn(0f, maxY)
-                            scrollPxX = (pinchDocCellF * charWidth - (fx - (gutterWidth + padH))).coerceAtLeast(0f)
+                            scrollPxX = (pinchDocCellF * charWidth - (fx - (gutterWidth + padH)))
+                                .coerceIn(0f, maxScrollX())
                             invalidate()
                         }
                     }
