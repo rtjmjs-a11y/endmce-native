@@ -6,8 +6,8 @@ import java.util.Locale
 data class FileTypeInfo(val label: String, val color: Color, val icon: IconKind)
 
 // File-type accents drawn from ZCode's terminal / trajectory palette.
-private val Blue = Color(0xFF4099FF)
-private val LightBlue = Color(0xFF80BEFF)
+private val Blue = Color(0xFFE6E6E6)
+private val LightBlue = Color(0xFFC8C8C8)
 private val Green = Color(0xFF46BF72)
 private val LightGreen = Color(0xFF87D9A4)
 private val Orange = Color(0xFFFF8A30)

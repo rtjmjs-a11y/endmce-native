@@ -632,6 +632,7 @@ private fun PathHeader(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
+                        .softBottomShadow(ShapeMedium, elevation = 4.dp)
                         .clip(ShapeMedium)
                         .background(Palette.Ink)
                         .border(
@@ -711,6 +712,7 @@ private fun PathHeader(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
+                        .softBottomShadow(ShapeMedium, elevation = 4.dp)
                         .clip(ShapeMedium)
                         .background(Palette.PanelHi)
                         .combinedClickable(
@@ -815,6 +817,7 @@ private fun PermissionBanner(onGrant: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .softBottomShadow(ShapeLarge, elevation = 6.dp)
             .clip(ShapeLarge)
             .background(Palette.Panel)
             .border(1.dp, Palette.Line, ShapeLarge)
@@ -953,6 +956,7 @@ private fun TreeRow(
                 TreeNodeKind.Root, TreeNodeKind.Dir -> Box(
                     modifier = Modifier
                         .size(22.dp)
+                        .softBottomShadow(ShapeSmall, elevation = 4.dp)
                         .clip(ShapeSmall)
                         .background(if (node.kind == TreeNodeKind.Root) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,

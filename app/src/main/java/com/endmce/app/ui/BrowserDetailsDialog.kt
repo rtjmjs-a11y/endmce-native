@@ -215,6 +215,7 @@ private fun DetailOptionTile(
 ) {
     Row(
         modifier = modifier
+            .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
             .background(if (enabled) Palette.AccentSoft else Palette.PanelHi)
             .border(

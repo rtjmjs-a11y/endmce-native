@@ -275,6 +275,7 @@ fun FlatRoundButton(
     Box(
         modifier = Modifier
             .size(diameter)
+            .softBottomShadow(CircleShape, elevation = 6.dp)
             .clip(CircleShape)
             .background(
                 when {
@@ -320,6 +321,7 @@ fun FlatPillButton(
     }
     Box(
         modifier = modifier
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(
                 when {
@@ -618,6 +620,7 @@ fun MediaInfoCard(
 private fun MediaInfoCell(field: MediaInfoField, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
+            .softBottomShadow(ShapeSmall, elevation = 4.dp)
             .clip(ShapeSmall)
             .background(Palette.PanelHi)
             .padding(horizontal = 9.dp, vertical = 7.dp),

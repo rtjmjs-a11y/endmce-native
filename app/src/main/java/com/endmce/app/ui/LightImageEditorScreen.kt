@@ -641,6 +641,7 @@ private fun LightToolButton(
     Box(
         modifier = Modifier
             .size(42.dp)
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(if (active) Palette.AccentSoft else Palette.PanelHi)
             .border(1.dp, if (active) Palette.Accent else Palette.Line, ShapeMedium)
@@ -693,6 +694,7 @@ private fun LightStepButton(
     Box(
         modifier = Modifier
             .size(40.dp)
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(Palette.PanelHi)
             .border(1.dp, Palette.Line, ShapeMedium)
@@ -732,6 +734,7 @@ private fun LightZoomCluster(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
+                .softBottomShadow(ShapeMedium, elevation = 5.dp)
                 .clip(ShapeMedium)
                 .background(Palette.PanelHi)
                 .border(1.dp, Palette.Line, ShapeMedium)
@@ -775,6 +778,7 @@ private fun LightEditorStatus(
         Column(
             modifier = Modifier
                 .padding(24.dp)
+                .softBottomShadow(ShapeLarge, elevation = 8.dp)
                 .clip(ShapeLarge)
                 .background(Palette.Panel)
                 .border(1.dp, Palette.Line, ShapeLarge)

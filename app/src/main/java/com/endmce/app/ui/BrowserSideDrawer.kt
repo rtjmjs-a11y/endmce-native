@@ -263,6 +263,7 @@ private fun DrawerPlaceRow(
         Box(
             modifier = Modifier
                 .size(28.dp)
+                .softBottomShadow(ShapeMedium, elevation = 4.dp)
                 .clip(ShapeMedium)
                 .background(Palette.Accent.copy(alpha = if (active) 0.22f else 0.12f)),
             contentAlignment = Alignment.Center,
@@ -416,6 +417,7 @@ private fun BookmarkRow(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
+                        .softBottomShadow(ShapeMedium, elevation = 4.dp)
                         .clip(ShapeMedium)
                         .background(Palette.Accent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center,

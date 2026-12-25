@@ -241,6 +241,7 @@ private fun RowScope.TabActionButton(
     Box(
         modifier = Modifier
             .weight(1f)
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(Palette.PanelHi)
             .pressable(enabled = enabled, onClick = onClick)

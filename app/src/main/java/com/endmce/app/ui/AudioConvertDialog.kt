@@ -565,6 +565,7 @@ private fun RowScope.FormatCard(
     Column(
         modifier = Modifier
             .weight(1f)
+            .softBottomShadow(ShapeMedium, elevation = 5.dp)
             .clip(ShapeMedium)
             .background(if (selected) Palette.Accent.copy(alpha = 0.16f) else Palette.PanelHi)
             .border(
@@ -610,6 +611,7 @@ private fun RowScope.TierChip(
     Column(
         modifier = Modifier
             .weight(1f)
+            .softBottomShadow(ShapeSmall, elevation = 4.dp)
             .clip(ShapeSmall)
             .background(if (selected) Palette.Accent.copy(alpha = 0.18f) else Palette.PanelHi)
             .border(

@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.sp
 /**
  * ZCode style ("zai-dark" token set), restored after the gold experiment:
  * neutral zinc surfaces (#161616 background / #202020 panel / #2b2b2b card-input),
- * white-alpha hairlines and hovers, a single blue accent (#4099ff) plus the
+ * white-alpha hairlines and hovers, a single white-grey accent (#e6e6e6) plus the
  * terminal semantic colours (green / orange / red / violet / cyan), rounded
  * 6–12dp corners and system sans + monospace typography.
  *
@@ -59,8 +59,8 @@ object Palette {
     val TextMid = Color(0xFFADADAD)      // muted text
     val TextLow = Color(0xFF747474)      // subtlest text
 
-    val Accent = Color(0xFF4099FF)       // ZCode blue (focus / links / active)
-    val AccentSoft = Color(0x294099FF)   // 16% blue tint
+    val Accent = Color(0xFFE6E6E6)       // white-grey accent (focus / links / active)
+    val AccentSoft = Color(0x29E6E6E6)   // 16% white-grey tint
     val Danger = Color(0xFFFF5C5C)
     val DangerSoft = Color(0x29FF5C5C)
     val Success = Color(0xFF46BF72)
@@ -141,6 +141,7 @@ fun FlatIconButton(
     Box(
         modifier = Modifier
             .size(size)
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .pressable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = description },
@@ -166,6 +167,7 @@ fun FlatChip(
 ) {
     Box(
         modifier = Modifier
+            .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
             .background(if (selected) accent.copy(alpha = 0.18f) else Palette.PanelHi)
             .pressable(enabled = enabled, onClick = onClick)
@@ -196,6 +198,7 @@ fun TypeBadge(label: String, color: Color, size: Dp = 32.dp, textSize: Int = 10)
     Box(
         modifier = Modifier
             .size(size)
+            .softBottomShadow(ShapeMedium, elevation = 4.dp)
             .clip(ShapeMedium)
             .background(color.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center,
@@ -223,6 +226,7 @@ fun IconBadge(
     Box(
         modifier = modifier
             .size(size)
+            .softBottomShadow(ShapeMedium, elevation = 4.dp)
             .clip(ShapeMedium)
             .background(color.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center,

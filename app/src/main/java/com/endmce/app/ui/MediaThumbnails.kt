@@ -259,6 +259,7 @@ fun MediaThumbIcon(
     val fallback = remember(name) { fileTypeInfo(name) }
     Box(
         modifier = modifier
+            .softBottomShadow(ShapeMedium, elevation = 4.dp)
             .clip(ShapeMedium)
             .background(if (b != null) Palette.PanelHi else fallback.color.copy(alpha = 0.16f))
             .then(if (b != null) Modifier.border(1.dp, Palette.Line, ShapeMedium) else Modifier),

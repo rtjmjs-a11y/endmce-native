@@ -401,7 +401,7 @@ internal fun LightSubmenuPanel(
             modifier = Modifier
                 .width(width)
                 .heightIn(max = maxHeight)
-                .softBottomShadow(ShapeMedium, elevation = 6.dp, strong = true)
+                .softBottomShadow(ShapeMedium, elevation = 14.dp, strong = true)
                 .clip(ShapeMedium)
                 .background(Palette.Panel)
                 .border(1.dp, Palette.Line, ShapeMedium)
@@ -503,6 +503,7 @@ internal fun LightSquareBtn(
         modifier = modifier
             .width(58.dp)
             .height(44.dp)
+            .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
             .background(if (btn.selected) Palette.AccentSoft else Palette.PanelHi)
             .border(1.dp, if (btn.selected) Palette.Accent else Palette.Line, ShapeSmall)
@@ -573,6 +574,7 @@ internal fun LightPenSubmenu(
             Box(
                 modifier = Modifier
                     .height(22.dp)
+                    .softBottomShadow(ShapeSmall, elevation = 4.dp)
                     .clip(ShapeSmall)
                     .background(Palette.PanelHi)
                     .border(1.dp, Palette.Line, ShapeSmall)
@@ -821,6 +823,7 @@ internal fun LightGlyphButton(
     Box(
         modifier = Modifier
             .size(size)
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(if (active) Palette.AccentSoft else Palette.PanelHi)
             .border(1.dp, if (active) Palette.Accent else Palette.Line, ShapeMedium)
@@ -849,6 +852,7 @@ internal fun LightCheckerSwatch(
         modifier = modifier
             .width(width)
             .height(height)
+            .softBottomShadow(shape, elevation = 5.dp)
             .clip(shape)
             .then(
                 if (translucent) {
@@ -940,6 +944,7 @@ internal fun LightPaletteDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
+                                .softBottomShadow(ShapeSmall, elevation = 4.dp)
                                 .clip(ShapeSmall)
                                 .background(Color(c))
                                 .border(

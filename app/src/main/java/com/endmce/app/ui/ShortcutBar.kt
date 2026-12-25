@@ -292,6 +292,7 @@ fun ShortcutKey(
             }
             .height(32.dp)
             .widthIn(max = 132.dp)
+            .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
             .background(Palette.PanelHi)
             .combinedClickable(

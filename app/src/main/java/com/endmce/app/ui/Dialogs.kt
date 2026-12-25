@@ -124,6 +124,7 @@ fun FlatTextButton(
 ) {
     Box(
         modifier = Modifier
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(if (filled) color else container)
             .pressable(enabled = enabled, onClick = onClick)

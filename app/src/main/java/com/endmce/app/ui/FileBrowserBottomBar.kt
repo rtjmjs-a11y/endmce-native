@@ -143,6 +143,7 @@ private fun BottomAction(
         Box(
             modifier = Modifier
                 .size(34.dp)
+                .softBottomShadow(ShapeMedium, elevation = 5.dp)
                 .clip(ShapeMedium)
                 .background(if (primary) Palette.AccentSoft else Palette.PanelHi),
             contentAlignment = Alignment.Center,

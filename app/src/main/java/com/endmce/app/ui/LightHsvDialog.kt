@@ -173,7 +173,7 @@ internal fun LightHsvDialog(
                 .width(336.dp)
                 .heightIn(max = panelMaxH)
                 .padding(SoftShadowRoom)
-                .softBottomShadow(ShapeLarge, elevation = 8.dp)
+                .softBottomShadow(ShapeLarge, elevation = 14.dp, strong = true)
                 .clip(ShapeLarge)
                 .background(Palette.Panel)
                 .border(1.dp, Palette.Line, ShapeLarge)
@@ -321,6 +321,7 @@ private fun HsvModeChip(label: String, on: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(26.dp)
+            .softBottomShadow(ShapeSmall, elevation = 4.dp)
             .clip(ShapeSmall)
             .background(if (on) Palette.AccentSoft else Palette.PanelHi)
             .border(1.dp, if (on) Palette.Accent else Palette.Line, ShapeSmall)

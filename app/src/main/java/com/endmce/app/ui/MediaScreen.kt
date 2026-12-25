@@ -478,6 +478,7 @@ private fun ErrorCard(icon: IconKind, title: String, message: String) {
     Column(
         modifier = Modifier
             .padding(24.dp)
+            .softBottomShadow(ShapeLarge, elevation = 8.dp)
             .clip(ShapeLarge)
             .background(Palette.Panel)
             .border(1.dp, Palette.Line, ShapeLarge)
@@ -502,6 +503,7 @@ private fun ErrorCard(icon: IconKind, title: String, message: String) {
 private fun HintCapsule(text: String) {
     Row(
         modifier = Modifier
+            .softBottomShadow(ShapeLarge, elevation = 6.dp)
             .clip(ShapeLarge)
             .background(Palette.Panel.copy(alpha = 0.88f))
             .border(1.dp, Palette.Line, ShapeLarge)
@@ -642,6 +644,7 @@ private fun ZoomOverlay(
             // 背景切换按钮：点击展开「灰 / 白 / 棋盘格」三选一
             Box(
                 modifier = Modifier
+                    .softBottomShadow(ShapeMedium, elevation = 6.dp)
                     .clip(ShapeMedium)
                     .background(Palette.Panel.copy(alpha = 0.88f))
                     .border(1.dp, Palette.Line, ShapeMedium)
@@ -659,6 +662,7 @@ private fun ZoomOverlay(
             }
             Box(
                 modifier = Modifier
+                    .softBottomShadow(ShapeMedium, elevation = 6.dp)
                     .clip(ShapeMedium)
                     .background(Palette.Panel.copy(alpha = 0.88f))
                     .border(1.dp, Palette.Line, ShapeMedium)
@@ -685,6 +689,7 @@ private fun ZoomOverlay(
                     val selected = backdrop == i
                     Box(
                         modifier = Modifier
+                            .softBottomShadow(ShapeMedium, elevation = 5.dp)
                             .clip(ShapeMedium)
                             .background(if (selected) Palette.AccentSoft else Palette.Panel.copy(alpha = 0.92f))
                             .border(1.dp, if (selected) Palette.Accent else Palette.Line, ShapeMedium)
@@ -1439,6 +1444,7 @@ private fun AudioFormatRow(
                     Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier
+                            .softBottomShadow(ShapeSmall, elevation = 4.dp)
                             .clip(ShapeSmall)
                             .background(Palette.Warning.copy(alpha = 0.14f))
                             .padding(horizontal = 9.dp, vertical = 5.dp),

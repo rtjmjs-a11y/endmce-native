@@ -169,6 +169,7 @@ internal fun LightResizeDialog(
                                 modifier = Modifier
                                     .padding(2.dp)
                                     .size(26.dp)
+                                    .softBottomShadow(ShapeSmall, elevation = 4.dp)
                                     .clip(ShapeSmall)
                                     .background(if (on) Palette.AccentSoft else Palette.PanelHi)
                                     .border(1.dp, if (on) Palette.Accent else Palette.Line, ShapeSmall)

@@ -167,6 +167,7 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .width(38.dp)
                         .height(22.dp)
+                        .softBottomShadow(CircleShape, elevation = 4.dp)
                         .clip(CircleShape)
                         .background(if (UpdateHub.autoCheck) Palette.Accent else Palette.PanelActive)
                         .padding(3.dp),

@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,10 +72,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -153,6 +157,17 @@ fun EditorScreen(state: AppState) {
     val rwFile = isModCodeFile(tab.path.ifEmpty { tab.title })
     val completionOn = state.rwCompletionEnabled && rwFile
     var diagnostics by remember { mutableStateOf<List<RwIssue>>(emptyList()) }
+    /** 点击代码检查条目后在标签栏下方显示的 3 行错误类型说明（非模态、自动消失、不拦截触摸）。 */
+    var issueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
+    var issueExplainKey by remember { mutableStateOf(0) }
+    var lastIssueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
+    LaunchedEffect(tab.docId) { issueExplain = null }
+    LaunchedEffect(diagnostics) { if (diagnostics.isEmpty()) issueExplain = null }
+    LaunchedEffect(issueExplain, issueExplainKey) {
+        if (issueExplain == null) return@LaunchedEffect
+        delay(7000)
+        issueExplain = null
+    }
 
     // Re-validate the whole RW document after every edit (revision change) and
     // hand the ranges to the editor (red text) + bottom-right diagnostics panel.
@@ -562,6 +577,7 @@ fun EditorScreen(state: AppState) {
                             scaleY = tabScale
                         }
                         .height(30.dp)
+                        .softBottomShadow(ShapeMedium, elevation = if (active) 5.dp else 0.dp)
                         .clip(ShapeMedium)
                         .background(tabBg)
                         .border(1.dp, tabBorder, ShapeMedium)
@@ -797,6 +813,49 @@ fun EditorScreen(state: AppState) {
                     v.setDiagnostics(diagnostics)
                 },
             )
+            // 代码检查说明条：点击右下角报错条目后在标签栏下显示最多 3 行「这类报错是什么」。
+            // 非模态：只画在代码区顶部、不拦截触摸/不抢焦点/不改编辑器布局，7 秒自动淡出。
+            val explainNow = issueExplain
+            SideEffect { if (explainNow != null) lastIssueExplain = explainNow }
+            if (explainNow != null) {
+                val shown = lastIssueExplain ?: explainNow
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .softBottomShadow(ShapeMedium, elevation = 8.dp)
+                        .clip(ShapeMedium)
+                        .background(Palette.PanelHi)
+                        .border(1.dp, Palette.Line, ShapeMedium)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        Modifier
+                            .padding(top = 4.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Palette.Warning),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(color = Palette.TextHi, fontWeight = FontWeight.SemiBold),
+                            ) { append(shown.category) }
+                            append("：")
+                            append(shown.detail)
+                        },
+                        color = Palette.TextMid,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
             // 代码检查悬浮面板与「待填入」面板二选一：待填入在屏时本面板淡出（140ms），
             // 不再和它挤在右下角；组件保持挂载，切换不会闪一下。
             RwDiagnosticsPanel(
@@ -809,6 +868,8 @@ fun EditorScreen(state: AppState) {
                     } catch (e: Exception) {
                         // Ignore stale diagnostics against a closing document.
                     }
+                    issueExplain = explainRwIssue(issue)
+                    issueExplainKey++
                 },
                 onIssueFix = { issue -> applyIssueFix(issue) },
                 modifier = Modifier.align(Alignment.BottomEnd),
@@ -1179,6 +1240,7 @@ private fun SelectionAction(label: String, color: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(32.dp)
+            .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
             .background(Palette.PanelHi)
             .pressable(onClick = onClick)
@@ -1247,6 +1309,7 @@ private fun FontSizeDialog(sizeSp: Float, onChange: (Float) -> Unit, onDismiss: 
 private fun FontStepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .softBottomShadow(ShapeMedium, elevation = 6.dp)
             .clip(ShapeMedium)
             .background(Palette.PanelHi)
             .pressable(enabled = enabled, onClick = onClick)
