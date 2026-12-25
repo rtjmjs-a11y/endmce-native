@@ -179,6 +179,14 @@ class CodeEditorView(context: Context) : View(context) {
             }
         }
     }
+    /** Section headers ([core], [graphics]…): noticeably larger + fake-bold italic. */
+    private val rwSectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = textSizePx
+        color = Palette.RwTokenColors.getOrElse(12) { Palette.RwText.toArgb() }
+        setFakeBoldText(true)
+        textSkewX = -0.12f
+    }
     private val rwColorBgPaint = Paint().apply { style = Paint.Style.FILL }
     private val rwColorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
@@ -664,6 +672,13 @@ class CodeEditorView(context: Context) : View(context) {
         gutterDigitWidth = gutterPaint.measureText("0")
         chipPaint.textSize = textSizePx * 0.9f
         charWidth = textPaint.measureText("M")
+        // Section headers: 1.28× size, horizontally scaled so glyph advances still
+        // match the monospace cell grid (cursor / selection / hit-test geometry).
+        rwSectionPaint.textSize = textSizePx * 1.28f
+        rwSectionPaint.color = Palette.RwTokenColors.getOrElse(12) { Palette.RwText.toArgb() }
+        rwSectionPaint.textScaleX = 1f
+        val sectionCharW = rwSectionPaint.measureText("M")
+        rwSectionPaint.textScaleX = if (sectionCharW > 0f && charWidth > 0f) charWidth / sectionCharW else 1f
     }
 
     /** Adjust editor font size (sp). Persisted by the caller (AppState prefs). */
@@ -1160,8 +1175,15 @@ class CodeEditorView(context: Context) : View(context) {
             val errSpans = lineErrorSpans(dl, lineNo)
             val plainPaint = if (rwShellMode) rwTextPaint else textPaint
             val kindPaints = if (rwShellMode) rwTokenPaints else tokenPaints
+            if (rwShellMode && hasTokenKind(tk, 12)) {
+                // Section header row: bigger, bolder than code; keep the same cell width.
+                val sfm = rwSectionPaint.fontMetrics
+                val sBaseline = top + (baseLineHeight - (sfm.descent - sfm.ascent)) / 2f - sfm.ascent
+                drawRunStyled(canvas, dl, sIdx, eIdx, sBaseline, rwSectionPaint, errSpans)
+            }
+            val sectionDrawn = rwShellMode && hasTokenKind(tk, 12)
             var cursorIdx = sIdx
-            var t = 0
+            var t = if (sectionDrawn) tk.size else 0
             while (t + 2 < tk.size) {
                 val tStart = tk[t]
                 val tLen = tk[t + 1]
@@ -1209,7 +1231,7 @@ class CodeEditorView(context: Context) : View(context) {
                 }
                 t += 3
             }
-            if (cursorIdx < eIdx) {
+            if (!sectionDrawn && cursorIdx < eIdx) {
                 drawRunStyled(canvas, dl, cursorIdx, eIdx, baseline, plainPaint, errSpans)
             }
             // Underline ROOT: file references — hugs the glyph bottoms and scales with the font
@@ -1264,6 +1286,15 @@ class CodeEditorView(context: Context) : View(context) {
         // Selection handles live in screen coordinates (clipped to the text area).
         if (hasSelection()) drawSelectionHandles(canvas, textLeft)
         canvas.restore()
+    }
+
+    private fun hasTokenKind(tk: IntArray, kindWanted: Int): Boolean {
+        var t = 0
+        while (t + 2 < tk.size) {
+            if (tk[t + 2] == kindWanted) return true
+            t += 3
+        }
+        return false
     }
 
     /** Draw one contiguous run of glyphs, never splitting surrogate pairs. */
