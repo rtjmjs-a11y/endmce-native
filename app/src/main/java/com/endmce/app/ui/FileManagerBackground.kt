@@ -1,10 +1,10 @@
 package com.endmce.app.ui
 
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,31 +21,55 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ===========================================================================
 // File-manager exclusive astrolabe plate — original vector engraving.
 //
-// The dial axis is the exact centre of the composable (cx = width / 2,
-// cy = height / 2), so every concentric ring, the rete, the zodiac band and
-// the compass rose share one central axis in the middle of the screen.
+// GEOMETRY (this is the important part)
+//   The dial axis is NOT the middle of the screen. It sits near the LEFT edge:
+//       axis = (FM_AXIS_X * width, FM_AXIS_Y * height) = (0.085 w, 0.48 h)
+//   and the outermost graduated rim reaches the RIGHT edge of the screen:
+//       axis.x + radius ≈ FM_RIGHT_EDGE * width = 0.97 w
+//       radius = (0.97 - 0.085) * width = 0.885 * width
+//   So the plate is a huge disc hanging off the left side of the screen, its
+//   big arcs sweeping across to the right edge and its outer field cropped by
+//   the top / bottom edges — the same composition as the reference artwork.
+//   Landscape and tablets keep exactly the same rule (axis on the left, rim on
+//   the right), nothing is centred.
+//
+// ONE AXIS, NOTHING ECCENTRIC
+//   Every ring, tick band, dashed orbit, dot ring, constellation orbit and the
+//   compass rose is drawn about that single axis. The old eccentric ecliptic
+//   circle and the "equant" circle are gone, so no circle can look crooked.
+//
+// ROTATION SPINS AROUND THE AXIS
+//   The animated layers are square canvases of side 2 * radius placed at
+//   (axis.x - radius, axis.y - radius). Their own centre IS the axis, so
+//   graphicsLayer { rotationZ = … } rotates around the axis and never around
+//   the screen centre; the rotating rings stay glued to the static compass.
+//
+// NO TEXT AT ALL
+//   No roman numerals, no zodiac names, no Paint / Typeface / drawText /
+//   nativeCanvas anywhere in this file. Constellations are polyline + star
+//   dots + four-point glints only.
 //
 // Layers (bottom → top):
-//   ink base → soft gold glow + outer faint field + static star dust
-//   → outer graduated dial (rotates) → rete / eccentric ecliptic / alidade
-//   (counter-rotates) → zodiac figures + labels (slowest drift)
-//   → faceted compass rose on the axis → twinkling stars + a rare meteor
-//   → vignette.
+//   ink base → axis glow + cropped outer field + static star dust
+//   → outer graduated dial (rotates) → rete: flame pointers, inner graduated
+//   circle, orbits, alidade (counter-rotates) → twelve constellations (slow
+//   bounded drift) → faceted compass rose on the axis → twinkling stars + a
+//   rare meteor → vignette.
 //
 // All dense layers are recorded ONCE: the animation only updates the layer
 // transform (rotationZ) at ~30 fps, and only the small twinkle layer is
@@ -63,7 +87,19 @@ private const val FM_TWINKLE_FRAME_NS = 66_000_000L
 
 private const val FM_DIAL_DEG_PER_SEC = 1.1f      // ~5.5 min / turn
 private const val FM_RETE_DEG_PER_SEC = -0.72f    // reversed
-private const val FM_ZODIAC_DEG_PER_SEC = 0.12f   // ~50 min / turn, labels stay readable
+
+/** The dial axis sits near the left edge; the rim reaches the right edge. */
+private const val FM_AXIS_X = 0.085f
+private const val FM_AXIS_Y = 0.48f
+private const val FM_RIGHT_EDGE = 0.97f
+
+/**
+ * The constellations only drift inside a bounded wedge (±6°, ~170 s period)
+ * instead of orbiting forever: half of the dial is off-screen to the left, so
+ * an unbounded rotation would eventually empty the visible area.
+ */
+private const val FM_ZODIAC_SWAY_DEG = 6.0f
+private const val FM_ZODIAC_SWAY_PERIOD = 170f
 
 /** Deterministic 0..1 hash (no Random allocation). */
 private fun fmHash01(n: Int): Float {
@@ -98,33 +134,32 @@ private class FmStarField(seed: Int, val count: Int, minDp: Float, maxDp: Float,
 }
 
 /**
- * One zodiac figure. [points] are unit coordinates (roughly ±0.55), [edges] is a
- * flat index pair list, [mags] is the per-node brightness (0 faint, 1 medium,
- * 2 bright — bright nodes also get a four-point glint).
+ * One constellation figure. [points] are unit coordinates (roughly ±0.55),
+ * [edges] is a flat index pair list, [mags] is the per-node brightness
+ * (0 faint, 1 medium, 2 bright — bright nodes also get a four-point glint).
+ * There is deliberately no label: the background carries no text.
  */
 private class FmConstellation(
-    val label: String,
     val angle: Float,
     val orbit: Float,
     val scale: Float,
     val tilt: Float,
-    /** Label anchor relative to the figure centre, in units of [scale] * radius. */
-    val labelDx: Float,
-    val labelDy: Float,
     val points: FloatArray,
     val edges: IntArray,
     val mags: IntArray,
 )
 
+// Twelve figures spread over the visible right-hand sector of the dial
+// (-88° … +88°, 0° pointing at the right edge) on two alternating orbits.
 private val FmZodiac: List<FmConstellation> = listOf(
     FmConstellation(
-        "Aries", -60f, 0.66f, 0.28f, -8f, 0.00f, 0.72f,
+        -88f, 0.64f, 0.15f, -8f,
         floatArrayOf(-0.48f, 0.06f, -0.18f, -0.02f, 0.08f, -0.10f, 0.42f, -0.28f, -0.30f, 0.20f),
         intArrayOf(0, 1, 1, 2, 2, 3, 0, 4),
         intArrayOf(2, 1, 0, 0, 0),
     ),
     FmConstellation(
-        "Taurus", -30f, 0.44f, 0.26f, 6f, 0.05f, 0.72f,
+        -72f, 0.46f, 0.15f, 6f,
         floatArrayOf(
             -0.08f, 0.02f, 0.10f, -0.10f, 0.50f, -0.30f, 0.14f, 0.14f,
             0.52f, 0.20f, -0.32f, -0.16f, -0.50f, 0.06f,
@@ -133,7 +168,7 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(0, 2, 1, 0, 0, 0, 1),
     ),
     FmConstellation(
-        "Gemini", 0f, 0.66f, 0.28f, 12f, 0.00f, 0.72f,
+        -56f, 0.64f, 0.15f, 12f,
         floatArrayOf(
             -0.22f, -0.44f, 0.20f, -0.40f, -0.30f, -0.12f, 0.14f, -0.08f,
             -0.36f, 0.18f, 0.10f, 0.22f, -0.42f, 0.46f, 0.04f, 0.48f,
@@ -142,13 +177,13 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(2, 2, 1, 1, 0, 0, 0, 0),
     ),
     FmConstellation(
-        "Cancer", 30f, 0.44f, 0.26f, -6f, 0.00f, 0.62f,
+        -40f, 0.46f, 0.15f, -6f,
         floatArrayOf(0f, -0.04f, -0.38f, -0.30f, 0.36f, -0.32f, 0.06f, 0.46f, -0.06f, -0.42f),
         intArrayOf(0, 1, 0, 2, 0, 3, 0, 4),
         intArrayOf(0, 1, 1, 1, 0),
     ),
     FmConstellation(
-        "Leo", 60f, 0.66f, 0.28f, -4f, 0.00f, 0.62f,
+        -24f, 0.64f, 0.15f, -4f,
         floatArrayOf(
             0.48f, 0.22f, 0.16f, 0.32f, -0.10f, 0.26f, -0.32f, 0.12f, -0.46f, -0.14f,
             -0.30f, -0.26f, -0.20f, -0.44f, -0.04f, -0.36f, -0.10f, -0.20f,
@@ -157,7 +192,7 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(2, 1, 1, 1, 2, 0, 1, 0, 0),
     ),
     FmConstellation(
-        "Virgo", 90f, 0.44f, 0.26f, 8f, 0.00f, 0.72f,
+        -8f, 0.46f, 0.15f, 8f,
         floatArrayOf(
             -0.44f, -0.30f, -0.12f, -0.10f, 0.20f, -0.36f, 0.46f, -0.20f,
             -0.16f, 0.26f, 0.24f, 0.20f, 0.10f, 0.46f, 0.42f, 0.04f,
@@ -166,13 +201,13 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(1, 1, 1, 0, 0, 1, 2, 0),
     ),
     FmConstellation(
-        "Libra", 120f, 0.66f, 0.28f, -10f, 0.00f, 0.62f,
+        8f, 0.64f, 0.15f, -10f,
         floatArrayOf(-0.42f, -0.22f, 0.36f, -0.30f, 0.02f, -0.02f, -0.16f, 0.40f, 0.30f, 0.26f),
         intArrayOf(0, 1, 0, 2, 1, 2, 2, 3, 2, 4),
         intArrayOf(2, 1, 1, 0, 0),
     ),
     FmConstellation(
-        "Scorpio", 150f, 0.44f, 0.26f, 4f, 0.00f, 0.72f,
+        24f, 0.46f, 0.15f, 4f,
         floatArrayOf(
             -0.50f, -0.22f, -0.34f, -0.32f, -0.20f, -0.14f, 0.02f, -0.10f, 0.18f, 0.10f,
             0.24f, 0.30f, 0.38f, 0.44f, 0.52f, 0.32f, 0.44f, 0.18f,
@@ -181,7 +216,7 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(1, 1, 0, 2, 1, 0, 1, 1, 0),
     ),
     FmConstellation(
-        "Sagittarius", 180f, 0.66f, 0.28f, 10f, 0.00f, 0.72f,
+        40f, 0.64f, 0.15f, 10f,
         floatArrayOf(
             -0.32f, -0.32f, -0.16f, -0.14f, 0.10f, -0.22f, 0.42f, -0.10f, 0.16f, 0.06f,
             -0.06f, 0.36f, -0.36f, 0.20f, -0.42f, -0.06f, 0.32f, 0.30f,
@@ -190,13 +225,13 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(1, 1, 1, 2, 1, 2, 1, 0, 0),
     ),
     FmConstellation(
-        "Capricorn", 210f, 0.44f, 0.26f, -6f, 0.10f, 0.72f,
+        56f, 0.46f, 0.15f, -6f,
         floatArrayOf(-0.50f, -0.20f, 0.46f, -0.26f, 0.10f, 0.08f, -0.10f, 0.36f, 0.06f, 0.46f, 0.32f, 0.30f),
         intArrayOf(0, 1, 1, 5, 5, 4, 4, 3, 3, 0, 3, 2, 2, 1),
         intArrayOf(2, 1, 1, 0, 0, 1),
     ),
     FmConstellation(
-        "Aquarius", 240f, 0.66f, 0.28f, 8f, 0.00f, 0.72f,
+        72f, 0.64f, 0.15f, 8f,
         floatArrayOf(
             -0.46f, -0.36f, -0.20f, -0.20f, 0.00f, -0.32f, 0.20f, -0.12f, 0.46f, -0.22f,
             0.10f, 0.10f, -0.16f, 0.20f, 0.16f, 0.42f, -0.32f, 0.42f,
@@ -205,7 +240,7 @@ private val FmZodiac: List<FmConstellation> = listOf(
         intArrayOf(1, 1, 0, 2, 0, 1, 1, 0, 0),
     ),
     FmConstellation(
-        "Pisces", 270f, 0.44f, 0.26f, -10f, 0.00f, -0.62f,
+        88f, 0.46f, 0.15f, -10f,
         floatArrayOf(
             -0.50f, -0.30f, -0.34f, -0.10f, -0.14f, -0.20f, 0.06f, 0.06f, 0.32f, -0.20f,
             0.50f, -0.36f, 0.42f, -0.08f, 0.30f, 0.30f, 0.46f, 0.44f,
@@ -215,12 +250,11 @@ private val FmZodiac: List<FmConstellation> = listOf(
     ),
 )
 
-private val FmRoman = arrayOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")
-
 /**
- * File-manager background: an engraved astrolabe plate whose axis sits exactly
- * in the middle of the area it is given. Place it as the lowest layer of the
- * file browser; the browser then paints only a light scrim on top of it.
+ * File-manager background: an engraved astrolabe plate whose axis sits near
+ * the left edge and whose rim sweeps to the right edge. Place it as the
+ * lowest layer of the file browser; the browser then paints only a light
+ * scrim on top of it.
  */
 @Composable
 fun FileManagerAstrolabeBackground(modifier: Modifier = Modifier) {
@@ -255,54 +289,76 @@ fun FileManagerAstrolabeBackground(modifier: Modifier = Modifier) {
     }
 
     BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
         if (wPx <= 0f || hPx <= 0f) return@BoxWithConstraints
+
+        // Axis near the left edge, outermost rim at the right edge:
+        // radius = (rightEdge - axisX) * width = 0.885 w, side = 2 * radius.
+        // The side is forced to an even pixel count so the centre of the square
+        // canvas is exactly the axis pixel — rotating and static layers agree.
+        val radiusPx = (FM_RIGHT_EDGE - FM_AXIS_X) * wPx
+        val sidePx = (((radiusPx * 2f).roundToInt()) / 2) * 2
+        val radius = sidePx / 2f
+        val originX = (FM_AXIS_X * wPx).roundToInt() - sidePx / 2
+        val originY = (FM_AXIS_Y * hPx).roundToInt() - sidePx / 2
+        val sideDp = with(density) { sidePx.toFloat().toDp() }
+        // The one and only centre used by every layer in this file.
+        val axis = Offset(originX + radius, originY + radius)
 
         // 0. opaque ink base — the browser never shows whatever is underneath
         Canvas(Modifier.fillMaxSize()) {
             drawRect(FmInk)
         }
 
-        // 1. glow + cropped outer field + static stars (recorded once)
+        // 1. axis glow + cropped outer field + static stars (recorded once)
         Canvas(Modifier.fillMaxSize()) {
-            val radius = min(size.width, size.height) * 0.48f
-            drawFmGlow(size.width, size.height, radius)
-            drawFmOuterField(radius)
+            drawFmGlow(axis, radius)
+            drawFmOuterField(axis, radius)
             drawFmStars(dust, size.width, size.height, null)
             drawFmStars(mid, size.width, size.height, null)
         }
 
-        // 2. outer graduated dial — recorded once, only the transform animates
+        // 2. outer graduated dial — recorded once, only the transform animates.
+        //    The square canvas is centred on the axis, so rotationZ spins
+        //    around the axis (never around the screen centre).
         Canvas(
             modifier = Modifier
-                .fillMaxSize()
+                .offset { IntOffset(originX, originY) }
+                .requiredSize(sideDp)
                 .graphicsLayer { rotationZ = dialTime * FM_DIAL_DEG_PER_SEC },
         ) {
-            drawFmOuterDial(min(size.width, size.height) * 0.48f)
+            drawFmOuterDial(radius)
         }
 
-        // 3. rete: eccentric ecliptic, flames, alidade (counter-rotating)
+        // 3. rete: flame pointers, inner graduated circle, orbits, alidade
+        //    (counter-rotating, same axis)
         Canvas(
             modifier = Modifier
-                .fillMaxSize()
+                .offset { IntOffset(originX, originY) }
+                .requiredSize(sideDp)
                 .graphicsLayer { rotationZ = dialTime * FM_RETE_DEG_PER_SEC },
         ) {
-            drawFmRete(min(size.width, size.height) * 0.48f)
+            drawFmRete(radius)
         }
 
-        // 4. zodiac figures + labels (slowest drift)
+        // 4. twelve constellations, slow bounded drift (same axis)
         Canvas(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { rotationZ = dialTime * FM_ZODIAC_DEG_PER_SEC },
+                .offset { IntOffset(originX, originY) }
+                .requiredSize(sideDp)
+                .graphicsLayer {
+                    rotationZ = FM_ZODIAC_SWAY_DEG *
+                        sin(dialTime * (2f * PI.toFloat() / FM_ZODIAC_SWAY_PERIOD))
+                },
         ) {
-            drawFmZodiac(min(size.width, size.height) * 0.48f)
+            drawFmZodiac(radius)
         }
 
         // 5. faceted compass rose exactly on the axis (static)
         Canvas(Modifier.fillMaxSize()) {
-            drawFmCompass(size.width / 2f, size.height / 2f, min(size.width, size.height) * 0.48f)
+            drawFmCompass(axis, radius)
         }
 
         // 6. twinkling stars + a rare meteor — the only redrawn layer
@@ -352,48 +408,56 @@ private fun DrawScope.fmDotRing(c: Offset, r: Float, count: Int, dot: Float, col
     }
 }
 
+/** Four-point glint (two crossed hairlines) — the only "star shape" we use. */
+private fun DrawScope.fmGlint(c: Offset, arm: Float, alpha: Float, width: Float) {
+    drawLine(FmGoldCream, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = width, alpha = alpha)
+    drawLine(FmGoldCream, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = width, alpha = alpha)
+}
+
 // ---------------------------------------------------------------------------
-// Static field: glow + cropped outer rings
+// Static field: glow + rings outside the rim
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawFmGlow(w: Float, h: Float, radius: Float) {
-    val c = Offset(w / 2f, h / 2f)
+private fun DrawScope.drawFmGlow(c: Offset, radius: Float) {
     drawRect(
         brush = Brush.radialGradient(
-            colors = listOf(FmGoldDeep.copy(alpha = 0.12f), FmGoldDeep.copy(alpha = 0.05f), Color.Transparent),
+            colors = listOf(FmGoldDeep.copy(alpha = 0.13f), FmGoldDeep.copy(alpha = 0.05f), Color.Transparent),
             center = c,
-            radius = radius * 1.05f,
+            radius = radius * 1.02f,
         ),
-        size = Size(w, h),
+        size = size,
     )
     drawRect(
         brush = Brush.radialGradient(
             colors = listOf(Color.Transparent, FmGoldDeep.copy(alpha = 0.035f), Color.Transparent),
-            center = Offset(w * 0.5f, h * 0.5f),
-            radius = max(w, h) * 0.62f,
+            center = c,
+            radius = radius * 1.90f,
         ),
-        size = Size(w, h),
+        size = size,
     )
 }
 
-/** Very faint rings and spokes outside the dial — cropped by the screen edges on tall screens. */
-private fun DrawScope.drawFmOuterField(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+/**
+ * Very faint rings and spokes OUTSIDE the rim — they are cropped by the screen
+ * edges, which is what makes the plate read as a huge disc hanging off the
+ * left side.
+ */
+private fun DrawScope.drawFmOuterField(c: Offset, radius: Float) {
     val thin = 0.7.dp.toPx()
-    fmRing(c, radius * 1.16f, FmGoldDeep, 0.08f, thin)
-    fmRing(c, radius * 1.19f, FmGoldDeep, 0.05f, thin)
-    fmDashed(c, radius * 1.38f, 96, 0.42f, FmGoldDeep, 0.07f, thin)
-    fmRing(c, radius * 1.62f, FmGoldDeep, 0.06f, thin)
-    fmDashed(c, radius * 1.94f, 120, 0.35f, FmGoldDeep, 0.05f, thin)
-    fmRing(c, radius * 2.30f, FmGoldDeep, 0.045f, thin)
+    fmRing(c, radius * 1.045f, FmGoldDeep, 0.10f, thin)
+    fmDashed(c, radius * 1.085f, 120, 0.42f, FmGoldDeep, 0.09f, thin)
+    fmRing(c, radius * 1.160f, FmGoldDeep, 0.07f, thin)
+    fmDashed(c, radius * 1.300f, 144, 0.35f, FmGoldDeep, 0.06f, thin)
+    fmRing(c, radius * 1.480f, FmGoldDeep, 0.05f, thin)
+    fmRing(c, radius * 1.720f, FmGoldDeep, 0.04f, thin)
 
-    val spokes = 24
+    val spokes = 48
     for (i in 0 until spokes) {
         val a = i * (2f * PI.toFloat() / spokes)
         val ca = cos(a)
         val sa = sin(a)
-        val from = radius * (if (i % 2 == 0) 1.16f else 1.38f)
-        val to = radius * (if (i % 2 == 0) 2.30f else 1.62f)
+        val from = radius * (if (i % 2 == 0) 1.045f else 1.300f)
+        val to = radius * (if (i % 2 == 0) 1.720f else 1.480f)
         drawLine(
             color = FmGoldDeep,
             start = Offset(c.x + ca * from, c.y + sa * from),
@@ -405,47 +469,48 @@ private fun DrawScope.drawFmOuterField(radius: Float) {
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2 — outer graduated dial
+// Layer 2 — outer graduated dial (all rings concentric on the canvas centre)
 // ---------------------------------------------------------------------------
 
 private fun DrawScope.drawFmOuterDial(radius: Float) {
+    // The canvas is a 2 * radius square centred on the axis.
     val c = Offset(size.width / 2f, size.height / 2f)
     val hair = 1.dp.toPx()
     val thin = 0.7.dp.toPx()
 
     // rim
     fmRing(c, radius, FmGoldLight, 0.42f, hair)
-    fmRing(c, radius * 0.990f, FmGoldLight, 0.20f, thin)
-    fmRing(c, radius * 0.966f, FmGoldLight, 0.16f, thin)
+    fmRing(c, radius * 0.992f, FmGoldLight, 0.22f, thin)
+    fmRing(c, radius * 0.985f, FmGoldLight, 0.16f, thin)
 
-    // 360° scale, four tiers (1° / 5° / 10° / 30°)
+    // 360° scale, four tiers (1° / 5° / 10° / 30°) — no numerals
     for (i in 0 until 360) {
         val a = i * (PI / 180.0).toFloat()
         val ca = cos(a)
         val sa = sin(a)
         val inner = radius * when {
-            i % 30 == 0 -> 0.944f
-            i % 10 == 0 -> 0.953f
+            i % 30 == 0 -> 0.940f
+            i % 10 == 0 -> 0.950f
             i % 5 == 0 -> 0.958f
-            else -> 0.966f
+            else -> 0.968f
         }
         val alpha = when {
-            i % 30 == 0 -> 0.44f
-            i % 10 == 0 -> 0.33f
-            i % 5 == 0 -> 0.25f
-            else -> 0.14f
+            i % 30 == 0 -> 0.46f
+            i % 10 == 0 -> 0.34f
+            i % 5 == 0 -> 0.26f
+            else -> 0.15f
         }
         drawLine(
             color = FmGoldLight,
             start = Offset(c.x + ca * inner, c.y + sa * inner),
-            end = Offset(c.x + ca * radius * 0.990f, c.y + sa * radius * 0.990f),
+            end = Offset(c.x + ca * radius * 0.985f, c.y + sa * radius * 0.985f),
             strokeWidth = if (i % 5 == 0) hair else thin,
             alpha = alpha,
         )
     }
 
     // second band: 2° steps
-    fmRing(c, radius * 0.944f, FmGoldLight, 0.18f, thin)
+    fmRing(c, radius * 0.940f, FmGoldLight, 0.20f, thin)
     for (i in 0 until 180) {
         val a = i * (2f * PI.toFloat() / 180f)
         val ca = cos(a)
@@ -455,24 +520,18 @@ private fun DrawScope.drawFmOuterDial(radius: Float) {
         drawLine(
             color = FmGoldLight,
             start = Offset(c.x + ca * inner, c.y + sa * inner),
-            end = Offset(c.x + ca * radius * 0.944f, c.y + sa * radius * 0.944f),
+            end = Offset(c.x + ca * radius * 0.940f, c.y + sa * radius * 0.940f),
             strokeWidth = thin,
             alpha = if (long) 0.26f else 0.13f,
         )
     }
 
     // dot ring + inner rim of the band
-    fmRing(c, radius * 0.918f, FmGoldLight, 0.14f, thin)
-    fmDotRing(c, radius * 0.906f, 240, 0.6.dp.toPx(), FmGoldCream, 0.20f)
-    fmRing(c, radius * 0.894f, FmGoldLight, 0.12f, thin)
+    fmRing(c, radius * 0.918f, FmGoldLight, 0.15f, thin)
+    fmDotRing(c, radius * 0.906f, 240, 0.6.dp.toPx(), FmGoldCream, 0.22f)
+    fmRing(c, radius * 0.894f, FmGoldLight, 0.13f, thin)
 
-    // twelve houses: long dividers + roman numerals
-    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textSize = 9.sp.toPx()
-        textAlign = Paint.Align.CENTER
-        color = android.graphics.Color.argb(96, 231, 207, 155)
-    }
+    // twelve houses: long dividers + a small glint marker (no roman numerals)
     for (i in 0 until 12) {
         val deg = i * 30f
         val a = (deg * PI / 180.0).toFloat()
@@ -483,7 +542,7 @@ private fun DrawScope.drawFmOuterDial(radius: Float) {
             start = Offset(c.x + ca * radius * 0.838f, c.y + sa * radius * 0.838f),
             end = Offset(c.x + ca * radius * 0.894f, c.y + sa * radius * 0.894f),
             strokeWidth = thin,
-            alpha = 0.16f,
+            alpha = 0.18f,
         )
         val b = ((deg + 15f) * PI / 180.0).toFloat()
         drawLine(
@@ -493,21 +552,20 @@ private fun DrawScope.drawFmOuterDial(radius: Float) {
             strokeWidth = thin,
             alpha = 0.10f,
         )
-        drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.save()
-            canvas.nativeCanvas.translate(c.x + ca * radius * 0.868f, c.y + sa * radius * 0.868f)
-            canvas.nativeCanvas.rotate(deg + 90f)
-            canvas.nativeCanvas.drawText(FmRoman[i], 0f, 3.dp.toPx(), labelPaint)
-            canvas.nativeCanvas.restore()
-        }
+        // house marker: a dot plus a four-point glint, sitting on the same radius
+        val mark = Offset(c.x + ca * radius * 0.866f, c.y + sa * radius * 0.866f)
+        fmGlint(mark, 3.2.dp.toPx(), 0.34f, thin)
+        drawCircle(FmGoldCream, 1.3.dp.toPx(), mark, alpha = 0.40f)
     }
 
-    fmRing(c, radius * 0.838f, FmGoldLight, 0.16f, thin)
+    fmRing(c, radius * 0.838f, FmGoldLight, 0.17f, thin)
     fmRing(c, radius * 0.830f, FmGoldLight, 0.09f, thin)
 }
 
 // ---------------------------------------------------------------------------
-// Layer 3 — rete: eccentric ecliptic, flame pointers, alidade
+// Layer 3 — rete: flame pointers, inner graduated circle, orbits, alidade.
+// Every circle here is centred on the canvas centre (the axis); the former
+// eccentric ecliptic and equant circles were removed on purpose.
 // ---------------------------------------------------------------------------
 
 private fun DrawScope.drawFmRete(radius: Float) {
@@ -538,11 +596,10 @@ private fun DrawScope.drawFmRete(radius: Float) {
         drawFmFlame(c, deg, radius * 0.790f, radius * (if (i % 2 == 0) 0.660f else 0.700f), 9f, 0.24f, thin)
     }
 
-    // eccentric ecliptic circle with its own scale
-    val ec = Offset(c.x + radius * 0.170f, c.y)
+    // inner graduated circle — concentric with everything else
     val er = radius * 0.520f
-    fmRing(ec, er, FmGoldLight, 0.34f, hair)
-    fmRing(ec, er * 0.972f, FmGoldLight, 0.20f, thin)
+    fmRing(c, er, FmGoldLight, 0.34f, hair)
+    fmRing(c, er * 0.972f, FmGoldLight, 0.20f, thin)
     for (i in 0 until 72) {
         val a = i * (2f * PI.toFloat() / 72f)
         val ca = cos(a)
@@ -550,24 +607,19 @@ private fun DrawScope.drawFmRete(radius: Float) {
         val inner = er * (if (i % 6 == 0) 0.935f else 0.952f)
         drawLine(
             color = FmGoldLight,
-            start = Offset(ec.x + ca * inner, ec.y + sa * inner),
-            end = Offset(ec.x + ca * er * 0.972f, ec.y + sa * er * 0.972f),
+            start = Offset(c.x + ca * inner, c.y + sa * inner),
+            end = Offset(c.x + ca * er * 0.972f, c.y + sa * er * 0.972f),
             strokeWidth = thin,
             alpha = if (i % 6 == 0) 0.26f else 0.12f,
         )
     }
-    fmDashed(ec, er * 0.900f, 60, 0.45f, FmGoldLight, 0.11f, thin)
-
-    // equant circle on the opposite side
-    val qc = Offset(c.x - radius * 0.130f, c.y + radius * 0.110f)
-    fmRing(qc, radius * 0.340f, FmGoldDeep, 0.11f, thin)
-    fmDashed(qc, radius * 0.300f, 48, 0.40f, FmGoldDeep, 0.10f, thin)
+    fmDashed(c, er * 0.900f, 60, 0.45f, FmGoldLight, 0.11f, thin)
 
     // planet orbits
     fmDashed(c, radius * 0.660f, 72, 0.45f, FmGoldLight, 0.13f, thin)
     fmDashed(c, radius * 0.430f, 60, 0.45f, FmGoldLight, 0.11f, thin)
 
-    // alidade (rule) across the plate with its own graduations
+    // alidade (rule) across the plate — a diameter through the axis
     val al = (38f * PI / 180.0).toFloat()
     val dx = cos(al)
     val dy = sin(al)
@@ -620,17 +672,11 @@ private fun DrawScope.drawFmFlame(c: Offset, deg: Float, rOuter: Float, rInner: 
 }
 
 // ---------------------------------------------------------------------------
-// Layer 4 — zodiac figures + labels
+// Layer 4 — twelve constellations, polyline + star dots + glints, no text
 // ---------------------------------------------------------------------------
 
 private fun DrawScope.drawFmZodiac(radius: Float) {
     val c = Offset(size.width / 2f, size.height / 2f)
-    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-        textSize = 9.5.sp.toPx()
-        textAlign = Paint.Align.CENTER
-        color = android.graphics.Color.argb(112, 231, 207, 155)
-    }
     for (k in FmZodiac) {
         val a = (k.angle * PI / 180.0).toFloat()
         val px = c.x + cos(a) * radius * k.orbit
@@ -674,15 +720,6 @@ private fun DrawScope.drawFmZodiac(radius: Float) {
                 idx++
             }
         }
-        // label stays upright (the layer itself only drifts very slowly)
-        // label sits beside its figure, hand-placed so it never runs into the
-        // compass rose at the axis or into a neighbouring figure
-        drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.save()
-            canvas.nativeCanvas.translate(px + radius * k.scale * k.labelDx, py + radius * k.scale * k.labelDy)
-            canvas.nativeCanvas.drawText(k.label, 0f, 0f, labelPaint)
-            canvas.nativeCanvas.restore()
-        }
     }
 }
 
@@ -690,10 +727,23 @@ private fun DrawScope.drawFmZodiac(radius: Float) {
 // Layer 5 — faceted compass rose on the axis
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawFmCompass(cx: Float, cy: Float, radius: Float) {
-    val c = Offset(cx, cy)
+private fun DrawScope.drawFmCompass(axis: Offset, radius: Float) {
+    val c = axis
     val thin = 0.7.dp.toPx()
     val hair = 1.dp.toPx()
+    // Small enough to stay fully inside the left edge: the star must not be
+    // cut in half by the screen border.
+    val starR = min(radius * 0.082f, c.x * 0.82f)
+
+    // soft gold glow behind the rose
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(FmGoldDeep.copy(alpha = 0.20f), FmGoldDeep.copy(alpha = 0.07f), Color.Transparent),
+            center = c,
+            radius = starR * 3.4f,
+        ),
+        size = size,
+    )
 
     // dotted burst around the star
     val rays = 72
@@ -701,35 +751,34 @@ private fun DrawScope.drawFmCompass(cx: Float, cy: Float, radius: Float) {
         val a = i * (2f * PI.toFloat() / rays)
         val ca = cos(a)
         val sa = sin(a)
-        for (j in 0 until 6) {
-            val rr = radius * (0.112f + j * 0.023f)
+        for (j in 0 until 7) {
+            val rr = starR * (1.14f + j * 0.17f)
             drawCircle(
                 FmGoldLight,
                 0.7.dp.toPx(),
-                Offset(cx + ca * rr, cy + sa * rr),
-                alpha = (0.34f - j * 0.042f) * (if (i % 6 == 0) 1.35f else 1f),
+                Offset(c.x + ca * rr, c.y + sa * rr),
+                alpha = (0.36f - j * 0.040f) * (if (i % 6 == 0) 1.35f else 1f),
             )
         }
     }
 
-    fmRing(c, radius * 0.258f, FmGoldLight, 0.14f, thin)
-    fmRing(c, radius * 0.270f, FmGoldLight, 0.09f, thin)
+    fmRing(c, starR * 2.32f, FmGoldLight, 0.16f, thin)
+    fmRing(c, starR * 2.44f, FmGoldLight, 0.10f, thin)
     for (i in 0 until 120) {
         val a = i * (2f * PI.toFloat() / 120f)
         val ca = cos(a)
         val sa = sin(a)
-        val inner = radius * (if (i % 10 == 0) 0.258f else 0.264f)
+        val inner = starR * (if (i % 10 == 0) 2.32f else 2.38f)
         drawLine(
             color = FmGoldLight,
-            start = Offset(cx + ca * inner, cy + sa * inner),
-            end = Offset(cx + ca * radius * 0.270f, cy + sa * radius * 0.270f),
+            start = Offset(c.x + ca * inner, c.y + sa * inner),
+            end = Offset(c.x + ca * starR * 2.44f, c.y + sa * starR * 2.44f),
             strokeWidth = thin,
             alpha = if (i % 10 == 0) 0.26f else 0.13f,
         )
     }
 
     // 16-point faceted rose: 4 cardinal, 4 intercardinal, 8 minor points
-    val starR = radius * 0.112f
     val innerR = starR * 0.20f
     val light = Path()
     val dark = Path()
@@ -744,14 +793,14 @@ private fun DrawScope.drawFmCompass(cx: Float, cy: Float, radius: Float) {
         }
         val aPrev = ((deg - 11.25f) * PI / 180.0).toFloat()
         val aNext = ((deg + 11.25f) * PI / 180.0).toFloat()
-        val tip = Offset(cx + cos(a) * len, cy + sin(a) * len)
-        val vPrev = Offset(cx + cos(aPrev) * innerR, cy + sin(aPrev) * innerR)
-        val vNext = Offset(cx + cos(aNext) * innerR, cy + sin(aNext) * innerR)
-        light.moveTo(cx, cy)
+        val tip = Offset(c.x + cos(a) * len, c.y + sin(a) * len)
+        val vPrev = Offset(c.x + cos(aPrev) * innerR, c.y + sin(aPrev) * innerR)
+        val vNext = Offset(c.x + cos(aNext) * innerR, c.y + sin(aNext) * innerR)
+        light.moveTo(c.x, c.y)
         light.lineTo(vPrev.x, vPrev.y)
         light.lineTo(tip.x, tip.y)
         light.close()
-        dark.moveTo(cx, cy)
+        dark.moveTo(c.x, c.y)
         dark.lineTo(tip.x, tip.y)
         dark.lineTo(vNext.x, vNext.y)
         dark.close()
@@ -765,7 +814,7 @@ private fun DrawScope.drawFmCompass(cx: Float, cy: Float, radius: Float) {
 
     fmRing(c, starR * 0.32f, FmGoldCream, 0.30f, thin)
     drawCircle(FmGoldCream, starR * 0.09f, c, alpha = 0.70f)
-    fmRing(c, radius * 0.288f, FmGoldLight, 0.10f, hair)
+    fmRing(c, starR * 2.62f, FmGoldLight, 0.10f, hair)
 }
 
 // ---------------------------------------------------------------------------

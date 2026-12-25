@@ -42,6 +42,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,13 +58,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,6 +84,7 @@ import com.endmce.app.TreeNode
 import com.endmce.app.TreeNodeKind
 import com.endmce.app.UpdateHub
 import java.io.File
+import kotlinx.coroutines.delay
 
 private data class CopyMoveConflict(
     val source: File,
@@ -94,7 +106,6 @@ fun FileBrowserScreen(state: AppState) {
     var target by remember { mutableStateOf<File?>(null) }
     var menuNode by remember { mutableStateOf<TreeNode?>(null) }
     var drawerOpen by remember { mutableStateOf(false) }
-    var showPathJump by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<File?>(null) }
@@ -145,14 +156,13 @@ fun FileBrowserScreen(state: AppState) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    // 文件管理器专属星盘背景：圆心精确落在本 Box 的正中（w/2, h/2）。
+    // 文件管理器专属星盘背景：圆心靠屏幕左缘，外圈刻度环一直扫到屏幕右边。
     FileManagerAstrolabeBackground(Modifier.fillMaxSize())
     // 只留一层很轻的暗化遮罩（20%），让背景看得见又不压过文件名与 meta。
     Column(Modifier.fillMaxSize().background(Color(0x33070605))) {
         PathHeader(
             state = state,
             onOpenDrawer = { drawerOpen = true },
-            onOpenPathJump = { showPathJump = true },
             onOpenMenu = { showMenu = true },
         )
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
@@ -474,9 +484,6 @@ fun FileBrowserScreen(state: AppState) {
     if (showSettings) {
         SettingsDialog(state = state, onDismiss = { showSettings = false })
     }
-    if (showPathJump) {
-        BrowserPathJumpDialog(state = state, onDismiss = { showPathJump = false })
-    }
     if (showDetails) {
         BrowserDetailsDialog(state = state, onDismiss = { showDetails = false })
     }
@@ -543,81 +550,242 @@ fun FileBrowserScreen(state: AppState) {
 // ------------------------------------------------------------------ header
 
 /**
- * 顶栏：左上角打开侧栏 / 中间当前路径（点击跳转、长按复制）/ 右上角子菜单。
+ * 顶栏：左上角打开侧栏 / 中间当前路径（点按原地编辑并跳转、长按复制）/ 右上角子菜单。
+ *
+ * 路径条不再弹窗：点一下，这条路径栏就地变成等宽输入框（预填当前目录、光标在
+ * 末尾、自动聚焦并弹出软键盘），回车（IME Go）或右侧「提交」按钮调用
+ * [AppState.jumpToPath]；成功立即退出编辑态并显示新路径（列表已由 jumpToPath 刷新），
+ * 失败则保持编辑态、输入框变红色描边，并在顶栏正下方内联显示一行红色错误文字
+ * （不弹窗、不 toast，错误条会把下面的列表整体下推，不遮挡内容）。
+ *
+ * 退出编辑：返回键；或右侧「清除」图标——输入框还有内容时只清空内容，输入框已经
+ * 是空的时候再点一次就等同取消，退出编辑并还原当前路径。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PathHeader(
     state: AppState,
     onOpenDrawer: () -> Unit,
-    onOpenPathJump: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
     val context = LocalContext.current
     val path = state.activeDirLabel()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .background(Palette.Panel)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FlatIconButton(
-            icon = IconKind.Menu,
-            description = "打开位置与书签侧栏",
-            tint = Palette.TextHi,
-            size = 44.dp,
-            iconSize = 20.dp,
-            onClick = onOpenDrawer,
-        )
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var editing by remember { mutableStateOf(false) }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun leaveEdit() {
+        editing = false
+        error = null
+        keyboard?.hide()
+    }
+
+    fun keepFocus() {
+        try {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        } catch (e: Exception) {
+            // 焦点只是锦上添花：失败时用户仍可手动点回输入框。
+        }
+    }
+
+    fun submit() {
+        val err = state.jumpToPath(field.text)
+        if (err == null) {
+            leaveEdit()
+        } else {
+            error = err
+            keepFocus()
+        }
+    }
+
+    // 进入编辑态后自动聚焦并弹出软键盘。
+    LaunchedEffect(editing) {
+        if (!editing) return@LaunchedEffect
+        delay(90)
+        keepFocus()
+    }
+
+    // 编辑态下返回键 = 取消编辑，还原当前路径。
+    BackHandler(enabled = editing) { leaveEdit() }
+
+    Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
         Row(
             modifier = Modifier
-                .weight(1f)
-                .height(40.dp)
-                .clip(ShapeMedium)
-                .background(Palette.PanelHi)
-                .combinedClickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = Palette.TextHi.copy(alpha = 0.14f)),
-                    onClick = onOpenPathJump,
-                    onLongClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("path", path))
-                        state.toast("已复制路径")
-                    },
-                )
-                .padding(start = 10.dp, end = 8.dp),
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(15.dp))
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = path,
-                color = Palette.TextHi,
-                fontSize = 12.5.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(6.dp))
-            // 可点击提示：点按路径可直接输入其它路径并跳转。
-            FlatIcon(IconKind.Edit, Palette.TextLow, Modifier.size(13.dp))
-        }
-        // 右上角「更多操作」：有新版本时在按钮右上角叠一个扁平绿色小圆点。
-        // 圆点完全落在 44dp 按钮范围内，不改变顶栏布局，也不会被裁掉。
-        val hasUpdate = UpdateHub.hasUpdate
-        Box(contentAlignment = Alignment.TopEnd) {
             FlatIconButton(
-                icon = IconKind.More,
-                description = if (hasUpdate) "更多操作（有可用更新）" else "更多操作",
+                icon = IconKind.Menu,
+                description = "打开位置与书签侧栏",
                 tint = Palette.TextHi,
                 size = 44.dp,
                 iconSize = 20.dp,
-                onClick = onOpenMenu,
+                onClick = onOpenDrawer,
             )
-            UpdateDot(visible = hasUpdate)
+            if (editing) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(ShapeMedium)
+                        .background(Palette.Ink)
+                        .border(
+                            1.dp,
+                            if (error != null) Palette.Danger else Palette.Accent,
+                            ShapeMedium,
+                        )
+                        .padding(start = 10.dp, end = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    BasicTextField(
+                        value = field,
+                        onValueChange = {
+                            field = it
+                            error = null
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = Palette.TextHi,
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        cursorBrush = SolidColor(Palette.Accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester),
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (field.text.isEmpty()) {
+                                    Text(
+                                        text = "输入路径后回车跳转",
+                                        color = Palette.TextLow,
+                                        fontSize = 12.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    FlatIconButton(
+                        icon = IconKind.Close,
+                        description = "清除输入（已空时取消编辑）",
+                        tint = Palette.TextLow,
+                        size = 28.dp,
+                        iconSize = 13.dp,
+                        onClick = {
+                            if (field.text.isEmpty()) {
+                                leaveEdit()
+                            } else {
+                                field = TextFieldValue("")
+                                error = null
+                                keepFocus()
+                            }
+                        },
+                    )
+                    FlatIconButton(
+                        icon = IconKind.Check,
+                        description = "跳转到该路径",
+                        tint = Palette.Accent,
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                        onClick = { submit() },
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(ShapeMedium)
+                        .background(Palette.PanelHi)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = Palette.TextHi.copy(alpha = 0.14f)),
+                            onClick = {
+                                // 原地编辑：预填当前目录，光标放在末尾。
+                                field = TextFieldValue(path, selection = TextRange(path.length))
+                                error = null
+                                editing = true
+                            },
+                            onLongClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("path", path))
+                                state.toast("已复制路径")
+                            },
+                        )
+                        .padding(start = 10.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = path,
+                        color = Palette.TextHi,
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    // 可点击提示：点按路径可直接输入其它路径并跳转。
+                    FlatIcon(IconKind.Edit, Palette.TextLow, Modifier.size(13.dp))
+                }
+            }
+            // 右上角「更多操作」：有新版本时在按钮右上角叠一个扁平绿色小圆点。
+            // 圆点完全落在 44dp 按钮范围内，不改变顶栏布局，也不会被裁掉。
+            val hasUpdate = UpdateHub.hasUpdate
+            Box(contentAlignment = Alignment.TopEnd) {
+                FlatIconButton(
+                    icon = IconKind.More,
+                    description = if (hasUpdate) "更多操作（有可用更新）" else "更多操作",
+                    tint = Palette.TextHi,
+                    size = 44.dp,
+                    iconSize = 20.dp,
+                    onClick = onOpenMenu,
+                )
+                UpdateDot(visible = hasUpdate)
+            }
+        }
+        // 跳转失败：紧贴路径栏下方的一行红色错误（顶栏临时多出 ~20dp，列表整体下推）。
+        val err = error
+        AnimatedVisibility(
+            visible = editing && err != null,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(110)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .padding(start = 54.dp, end = 52.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlatIcon(IconKind.Info, Palette.Danger, Modifier.size(11.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = err ?: "",
+                    color = Palette.Danger,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -34,6 +34,7 @@ import com.endmce.app.core.ArchiveFs
 import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
+import com.endmce.app.ui.MediaThumbnails
 import com.endmce.app.ui.RwCompletion
 import com.endmce.app.ui.RwPathResolver
 import com.endmce.app.ui.RwUnitCatalog
@@ -2244,7 +2245,9 @@ class AppState(private val context: Context) {
             } catch (_: Throwable) {
             }
         }
+        MediaThumbnails.invalidate(context, source)
         mediaReload += 1
+        refreshTree()
         toast("已保存 ${File(source).name}")
         return true
     }
@@ -3127,6 +3130,10 @@ class AppState(private val context: Context) {
         }
         val affected = tabs.indices.filter { pathUnderPrefix(tabs[it].path, targetPath) }
         for (idx in affected.sortedDescending()) closeTab(idx, force = true)
+        // 复原后文件大小/修改时间可能与旧缓存键完全相同（同一秒内、字节数一样），
+        // 必须主动清掉该路径的缩略图内存/磁盘缓存并递增 mediaReload，让列表立即重新解码。
+        MediaThumbnails.invalidate(context, targetPath)
+        mediaReload += 1
         refreshTree()
         toast("已复原 ${File(targetPath).name}")
         return true

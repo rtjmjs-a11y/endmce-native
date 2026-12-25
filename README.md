@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn28**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（当前版本 **pn29**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 > 定位：像 MT 管理器那样「文件管理 + 代码编辑」一体的移动端工具，但内核从第一行起就按
 > **最高性能** 与 **最低错误率** 设计：文本、撤销、增量语法高亮、查找、编码转换全部在 Rust 中完成，
@@ -49,6 +49,12 @@
 | 图片查看器轻量单图层编辑器 + 编辑模式菜单（pn26，m4 设计） | ① **编辑模式**：图片查看器右上角原「endpix 编辑」改为编辑模式入口——检测到 `com.endpix.nativeapp` 时显示「编辑」下拉，展开为「轻量编辑」与「endpix 编辑」两项；未安装 endpix 时不显示菜单/endpix 项，仅显示「轻量编辑」按钮直接进入。② **轻量图片编辑器**（`LightImageEditorScreen.kt`，只编辑单图层；方案沿用 endpix 画布交互但无小地图/图层/时间轴/帧/选区/裁剪/导出）：左侧竖排工具列（移动/画笔/橡皮/油漆桶/取色器），右侧 endpix 默认 32 色调色板 + 60 色/HEX 调色板弹窗，画布双指捏合缩放+平移、移动工具单指平移、双击放大、最近邻锐利像素渲染与透明棋盘格；底栏画笔尺寸 1/2/4/8/16/32 与 −/+ 缩放步进、右上角适应窗口/百分比；撤销/重做（脏矩形像素补丁，上限 20 条且 ≤64MB）、油漆桶扫描线洪泛（超 1200 万像素取消）、取色后回画笔；顶栏返回/文件名/尺寸/未保存状态/撤销/重做/保存（异步编码 PNG 无损、JPG 白底 q95、WebP 无损 API30+，写回原文件/压缩包条目并保留 `.bak`，更新 mediaReload）；未保存返回弹确认，放弃回图片查看器。③ **坑修复**：AndroidView interop 不裁剪子 View，`PixelCanvasView.onDraw` 的 `drawColor(STAGE_COLOR)` 曾铺满整窗盖住顶栏（顶栏可点但不可见）；已在 onDraw 显式 `clipRect(0,0,width,height)` 并对 AndroidView 加 `clipToBounds()`，顶栏恢复显示。 |
 | 文件管理器右上角更新绿点（pn27，m4 设计） | 文件浏览器顶栏右上角「更多操作」按钮在 `UpdateHub.hasUpdate == true`（静默/手动检查发现新版本、已下载或下载中断待继续）时，右上角叠加一枚 9dp 扁平绿色圆点（`Palette.Success` 填充 + 1dp `Palette.Panel` 描边，6dp 内缩，带 180/220ms 淡入缩放、140ms 淡出；无更新时不占位）；按钮语义描述同步为「更多操作（有可用更新）」；不弹窗，沿用 UpdateHub 静默更新约定 |
 | 从编辑器跳转的图片/媒体返回原编辑页（pn28） | `AppState` 新增 `mediaReturnScreen`（`editor`/`browser`）：`openFile`/`openVirtualFile` 打开媒体前 `captureMediaReturnTarget()` 记录来源——从编辑器（含路径跳转/ROOT 跳转）打开媒体记为 `editor`，从文件夹打开记为 `browser`，从媒体/轻量编辑器内部保持原值；新增 `leaveMedia()`：来源为 `editor` 且仍有标签时回到 `editor`（保持原标签/文档/光标状态），否则回 `browser`；`MediaScreen` 顶栏返回与 `AppRoot` 系统返回键统一调用 `leaveMedia()`；轻量编辑器返回 media 后再返回仍回原编辑器；endpix 桥接返回 media 保持来源不变 |
+| 星盘背景重做（pn29，m4 设计） | 文件管理器专属背景 `FileManagerBackground.kt` 与全局共享背景 `AstrolabeTheme.kt` 同步重做：**移除全部文字**（罗马数字、星座英文名、drawText/Paint/Typeface 全部删除，星座只保留连线+星等圆点+四芒星芒）；**圆心靠屏幕左缘、外缘到屏幕右边**——`axis=(0.085w, 0.48h)`、`radius=(0.97-0.085)w=0.885w`（`side=2*radius`；修正首版把直径当半径导致外缘只到屏幕中部的问题），竖屏/横屏/平板同一规则；**所有圆严格同心**并删掉旧偏心黄道环与 equant 偏移圆（“圈歪了”根因），旋转层改为 `offset + requiredSize(2R)` 的方形 Canvas，`graphicsLayer.rotationZ` 绕星盘圆心 axis 旋转而非屏幕中心；12 星座由无界旋转改为 ±6° 有界慢摆（170s/150s，避免左移后可见星座转走）；保留多层同心刻度/2°细刻度带/点环/12 星座/16 芒分面罗盘/星野/偶发流星/暗角，缓存层仅更新 rotationZ(~30fps)、闪烁层 ~15fps，不拦触摸 |
+| 文件管理器路径条原地编辑（pn29，m4 设计） | 删除 `BrowserPathDialog.kt` 与跳转弹窗；点击顶栏路径条不再弹窗，而是这条 40dp 路径栏原地变为 `BasicTextField`（等宽 12.5sp、聚焦 Accent 描边、错误 Danger 描边），自动聚焦并弹软键盘、预填当前目录光标在末尾；右侧 X 有内容时清空/已空时再点取消退出，✓ 或 IME Go 调 `AppState.jumpToPath`，成功退出编辑并刷新列表；失败保持编辑态并在顶栏正下方内联显示 20dp 红色错误条（不弹窗不 toast，列表整体下推不遮挡）；系统返回取消还原当前路径；非编辑态长按复制路径保留；顶栏 52dp/☰/更多操作/更新绿点布局不变 |
+| INI ROOT 路径下划线贴合字形（pn29） | `CodeEditorView` 新增 `rootLinkInkSpan()`：按 drawEditor 完全相同的 token run 划分与画笔逐段 `measureText(prefix)` + `getTextBounds` 计算墨迹左右边界，不再用 `cellAt * charWidth` 字符格（格子含字形左右 side bearing，长路径下划线两端会多出空白）；下划线起点贴首字形左缘、终点贴末字形右缘，普通代码/注释斜体/任意字号与水平滚动裁剪均适用；垂直位置沿用 pn23 的紧贴基线规则 |
+| .bak 复原/保存后缩略图即时刷新（pn29） | `MediaThumbnails` 新增 `invalidate(ctx, path)` 清理该路径内存 LRU 与磁盘缓存（磁盘文件名改为 `hash(path)-hash(keyExtra|isVideo).png` 支持按路径前缀删除）；缩略图缓存键纳入 `refreshToken`（`AppState.mediaReload`），解决同一秒内复原/保存后文件长度与 mtime 相同导致命中旧缓存的问题；`restoreBackup()` 与 `saveEditedImageBytes()` 写回后调用 `invalidate + mediaReload++ + refreshTree()`，图片/视频缩略图与列表大小立即更新 |
+| 轻量像素编辑器对齐 endpix（pn29，m4 设计） | 重写 `LightImageEditorScreen.kt`（855 行）并新增 `LightPixelCanvasView.kt`（1874 行画布/撤销引擎/选区/图形/填充）、`LightEditorWidgets.kt`（965 行子菜单/滑条/工具图标/色块/60色调色板）、`LightHsvDialog.kt`（589 行）、`LightResizeDialog.kt`（348 行）。**布局对齐 endpix**：顶栏返回/文件名/尺寸+保存状态/保存；左缘 6 个 42dp 工具按钮顺序 画笔/橡皮/油漆桶/图形/框选/更多工具（画笔橡皮 px 角标、油漆桶移除红点、激活高亮）；右缘 32 色 `EP_SIDE_EXT32` 可滚动调色板（选中白边、半透明显示棋盘底）+ 底部更多颜色；底栏 移动(单指平移开关)/放大/缩小/缩放%徽标/适应窗口/撤销(步数角标)/重做(步数角标)。**子菜单**（点已激活工具开/关，同一时间只开一个，点画布仅关闭不落笔）：画笔（10/60px 档位、当前色、像素 1–60px、透明 0–100%、完美线条、叠色）、橡皮（大小 1–60px）、油漆桶（填充/移除像素）、图形（直线/矩形/椭圆/填充/线宽 1–16px，实时预览，一次撤销）、框选（方框选择/全选/取消选区/复制/剪切/粘贴/删除/裁剪到选区；选区像素对齐虚线框，内部拖动可 lift→移动→落点，粘贴为浮动层可拖动+确认/取消，单次撤销）、更多工具（重回中心/调整大小/翻转横向/翻转纵向/网格/棋盘格/灰度）。**HSV 调色板**：选中色块再点在左侧弹出「取色器 / HSV」；HSV 对话框含 方块(竖 Hue 条+SV 方块)、色环(Hue 环+内 SV 方块)、H/S/V/A 滑条、原色/新色对比、HEX(#RRGGBB/#AARRGGBB) 输入、取消/确认，笔色 ~30fps 实时预览、取消恢复；长按色块打开 60 色+HEX 调色板。**调整大小**：当前 W×H、数字输入+步进、比例锁、3×3 锚点、实时预览、1..8192 与 4000 万像素校验，应用后重建 bitmap、清撤销/选区、适应窗口。**高性能**：单张 ARGB_8888 最近邻、事件历史点合批+Bresenham 插值、64px 瓦片脏矩形补丁池化撤销（每笔一条、20 条/≤min(64MB,堆/8)、重做对称）、迭代扫描线油漆桶（1200 万像素预算）、网格 `drawLines` 复用缓冲且仅像素边长 ≥4px、棋盘格缓存 `BitmapShader` 平铺、onDraw 只画可见区零分配、第二指落下即取消未完成操作且不产生撤销；Compose 仅 tick/selTick/zoom 三个轻状态。修复 Kotlin 属性无 setter 导致网格/棋盘格切换不重绘的问题（AndroidView update 末尾显式 `v.invalidate()`） |
+| 图片查看器背景三档切换（pn29，m4 设计） | 仅图片查看器：右上角（缩放徽标旁）新增「背景 · 灰/白/棋盘格」按钮，点击展开三选一芯片（灰 `#3A3A3A` / 白 `#FFFFFF` / 浅灰白棋盘格），`rememberSaveable` 保存；`ZoomImageView` 背景改为自绘支持三档，透明 PNG 透出棋盘格/白底/灰底，图片仍最近邻防模糊；不影响音频/视频页与缩放操作 |
 | 编辑 | 点击定位光标、IME 输入（中文带组合态浮层）、撤销 / 重做（连续输入与退格自动合并，保存点精确判定脏状态）、Tab、回车自动继承缩进、括号 / 引号成对插入、方向键 / Home / End、底部快捷键条（含「粘贴」） |
 | 可配置底部快捷功能栏 | 「设置 → 快捷功能栏 → 编辑快捷栏…」：当前按钮实时预览 + 列表，可**添加 / 删除 / 上下调整顺序 / 恢复默认**；每个按钮独立配置**短按**与**长按**（短按必选、长按可为「无」），绑定支持 **文本输入**（任意字符，附常用括号/符号快捷插入；成对括号/引号插入后光标自动停在中间）或**行为**（22 种内置操作：插入 Tab、换行、粘贴、复制、剪切、全选、撤销、重做、方向键、行首/行尾、退格、前删、保存、查找、跳转到行、代码表、字体大小、模组代码补全开关）；可设置**显示名称**，留空时默认显示按钮输入（文本原样或行为标签，如 `zz` / `Tab` / `↵`；无输入时兜底「按键」）；长按带震动反馈；配置 JSON 持久化到 `endmce_prefs` 的 `shortcutBar`，清空全部按钮时编辑区显示「快捷栏为空 · 前往设置添加」；选中文案时的上下文字快捷条（剪切/复制/翻译/粘贴/全选/取消）不受影响。默认 31 个按钮与原快捷键条一致 |
 | 文件管理底栏（pn7，m4 设计） | 文件树下方固定操作栏：**后退 / 前进 / 上一级 / 新建文件 / 新建文件夹**。后退/前进基于目录历史栈（任意新导航会截断前进历史），`上一级` 按工作区/存储根/压缩包虚拟路径边界自动禁用；新建文件支持**任意文件名 / 任意扩展名 / 多后缀 / 无后缀**（不自动补 `.txt`），创建后文本类自动进编辑器，媒体/压缩包容器仅刷新列表并提示「已创建」；新建对话框实时显示位置且空名禁用「创建」；底栏按钮弹簧按压、禁用态渐变、窄屏单行省略 |
@@ -431,6 +437,26 @@ release 基准（`cargo run --release -p endmce-core --example highlight_limit_p
 - 用户需求：编辑文本文件时跳转的图片，跳转后能直接返回之前的文本文件编辑页，而不是返回文件夹。
 - 实现：`AppState` 新增 `mediaReturnScreen`（默认 `browser`）；`captureMediaReturnTarget()` 在 `openFile` 与 `openVirtualFile` 的媒体分支前调用：当前屏为 `editor` → 记录 `editor`；`media`/`imageEdit` 内部保持原来源；其余（browser）→ `browser`。新增 `leaveMedia()`：`mediaReturnScreen == "editor"` 且 `tabs` 非空时把 `screen` 切回 `editor`（原 activeTab/文档/光标保留），否则回 `browser`。`MediaScreen` 顶栏返回按钮、路径为空兜底、`AppRoot` 系统返回键全部改调 `leaveMedia()`；轻量图片编辑器关闭仍回 `media`，endpix 桥接返回仍为 `media`，随后返回继续走 `leaveMedia()`。
 - 真机验证（vivo V2314A / Android 15，pn28 release）：`pn28_test/units/test.ini`（`image: ROOT:shared/x.png`）编辑器点「跳转 →」打开图片查看器；点查看器左上返回箭头回到 test.ini 编辑页（welcome.md/test.ini 标签与行 8、列 16 光标状态保留），不再回文件夹；再打开图片后按系统返回键同样回到 test.ini。测试标签/目录/临时文件已清理，应用回到仅 welcome.md 干净状态。
+
+### pn29：星盘背景重做 + 路径条原地编辑 + 下划线/缩略图 + 像素编辑器对齐 endpix + 查看器背景（2026-12-25）
+
+- 用户需求：① 背景主题重做：移除文字、圆心在屏幕左边、外缘在右边、修正圈歪；② 文件夹顶栏路径跳转不要弹窗，直接在上面写；③ INI 文件路径下划线多出空白，需贴合文字最左右；④ .bak 复原图片后缩略图不直接更新；⑤ 轻量像素编辑器要和 endpix 差不多：子菜单、HSV 调色板、棋盘格/网格线设置、高性能、大小调整、框选齐备，界面与 endpix 一致；⑥ 观看图片界面允许切换背景色（灰/白/棋盘格）。
+- 实现：
+  - 背景（m4）：`FileManagerBackground.kt`、`AstrolabeTheme.kt` 重做；无文字、全部同心、圆心 `(0.085w,0.48h)`、半径 `0.885w`（外缘 0.97w）；所有旋转层绕 axis 旋转；删除偏心黄道/equant 圆；星座有界慢摆。主代理审查发现并修正「side 误当 radius」导致外缘只到屏幕中部 0.44w 的问题（`side = 2 * radiusPx`）。
+  - 路径条（m4）：`FileBrowserScreen.PathHeader` 原地 `BasicTextField` 编辑 + 内联错误条；删除 `BrowserPathDialog.kt`。
+  - 下划线（主代理）：`CodeEditorView.rootLinkInkSpan()` 按实际 token runs/画笔测量墨迹左右边界绘制下划线。
+  - 缩略图（主代理）：`MediaThumbnails.invalidate()` + path-hash 前缀磁盘缓存 + refreshToken 入缓存键；`restoreBackup()`/`saveEditedImageBytes()` 主动失效并刷新树。
+  - 像素编辑器（m4）：重写 `LightImageEditorScreen.kt`，新增 `LightPixelCanvasView.kt`/`LightEditorWidgets.kt`/`LightHsvDialog.kt`/`LightResizeDialog.kt`；6 工具+子菜单、HSV 方块/色环、32 色调色板+取色器、调整大小、方框选区/复制剪切粘贴删除/裁剪到选区/拖动移动、网格/棋盘格开关、瓦片补丁撤销与高性能绘制。主代理修复 `AndroidView update` 不触发重绘导致网格/棋盘格开关不即时生效的问题（显式 `v.invalidate()`）。
+  - 查看器背景（m4）：`MediaScreen` 图片查看器三档背景切换（灰/白/棋盘格）。
+- 真机验证（vivo V2314A / Android 15，pn29 release）：
+  - 文件管理器背景：圆心位于屏幕左侧（罗盘星完整可见）、外圈刻度环扫到屏幕右边、全同心无文字；间隔 2s 两帧像素差确认动画运行；编辑器共享背景同样无文字/圆心靠左。
+  - 路径条：点顶栏路径条直接原地输入（无弹窗、键盘自动弹出）；清空输入 `/nope` 回车在顶栏下方显示红字「路径不存在…」且输入框红色描边；输入合法目录回车/✓ 退出编辑并跳转成功。
+  - 下划线：`test.ini` 第 2 行 `image: ROOT:shared/x.png` 下划线像素 x=221..558，与字形墨迹 222..556 贴合（修改前为 218..559，两端各多出约 4px 空白）。
+  - 缩略图：`pic.png` 为蓝色图（299B）并带 `pic.png.bak`（红色图 295B）；长按 .bak → 复原备份 → 确认后文件恢复为红色图，列表缩略图立即由蓝变红；`edit.png` 编辑器保存后 349B→428B 并生成 349B `.bak`。
+  - 像素编辑器：64×64 透明 PNG 进入轻量编辑：界面与 endpix 同款（左 6 工具、右 32 色、底栏移动/缩放/撤销重做）；画笔子菜单显示 10/60px、像素/透明滑条、完美线条/叠色；点选中黑色块弹出「取色器/HSV」，HSV 方块模式调 H=103°/S=94%/V=92% 得到 `#4CEC0F` 确认后在黄色块绘出绿色笔画；HSV 色环模式显示色相环+内 SV 方块与标记；更多工具菜单含重回中心/调整大小/翻转/网格/棋盘格/灰度，关闭棋盘格与网格立即重绘；调整大小 +3px 应用后尺寸 67×64、内容按锚点居中、撤销栈清空；框选拖出选区→拖动内部移动选中像素（源区透明、单次撤销）；复制→粘贴生成浮动像素（子菜单出现 拖动定位/确认/取消）并确认落点；图形工具拖出绿色斜线（一次撤销）；保存后顶栏「已保存」、文件写回且生成 .bak。已知限制：选区仅方框（无套索/魔棒）、包围框为静态双色虚线（非蚂蚁线动画）、调整大小预览为示意而非真实缩略图、HSV 色环内无三角模式/藏色模式。
+  - 查看器背景：图片查看器右上「背景 · 灰」展开 灰/白/棋盘格；切白底像素采样 RGB(255,255,255)、棋盘格截图确认透明区透出灰白棋盘与半透明紫色块叠加、灰底为暗灰；透明测试图/临时目录已清理，应用回到仅 welcome.md 干净状态。
+
+---
 
 ---
 

@@ -48,10 +48,31 @@ object MediaThumbnails {
 
     fun cached(key: String): Bitmap? = synchronized(lock) { memory[key] }
 
+    /** Drop every cached thumbnail (memory + disk) belonging to [path]. */
+    fun invalidate(ctx: Context, path: String) {
+        val memPrefix = "$path|"
+        synchronized(lock) {
+            val it = memory.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().startsWith(memPrefix)) it.remove()
+            }
+        }
+        try {
+            val dir = File(ctx.cacheDir, "thumbs")
+            val pfx = hash(path) + "-"
+            dir.listFiles()?.forEach { f ->
+                if (f.name.startsWith(pfx)) f.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun load(ctx: Context, path: String, name: String, isVideo: Boolean, keyExtra: String): Bitmap? {
         val key = "$path|$keyExtra|$isVideo"
         cached(key)?.let { return it }
-        val disk = File(File(ctx.cacheDir, "thumbs"), hash(key) + ".png")
+        val diskDir = File(ctx.cacheDir, "thumbs")
+        // Path-hash prefix lets invalidate() remove every cached version of one file.
+        val disk = File(diskDir, hash(path) + "-" + hash("$keyExtra|$isVideo") + ".png")
         if (disk.isFile) {
             val b = try {
                 BitmapFactory.decodeFile(disk.absolutePath)
@@ -210,7 +231,7 @@ fun MediaThumbIcon(
 ) {
     val ctx = LocalContext.current
     val keyExtra = remember(path, refreshToken) {
-        try {
+        val base = try {
             if (ArchiveFs.isVirtual(path)) {
                 val a = File(ArchiveFs.archiveOf(path))
                 "${a.length()}:${a.lastModified()}"
@@ -221,6 +242,9 @@ fun MediaThumbIcon(
         } catch (t: Throwable) {
             "0"
         }
+        // refreshToken (AppState.mediaReload) is part of the key: restoring a .bak
+        // within the same second can keep both length and mtime identical.
+        "$base:$refreshToken"
     }
     val cacheKey = "$path|$keyExtra|$isVideo"
     var bmp by remember(cacheKey) { mutableStateOf(MediaThumbnails.cached(cacheKey)) }

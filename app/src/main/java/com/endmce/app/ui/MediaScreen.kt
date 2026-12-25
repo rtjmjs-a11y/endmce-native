@@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -525,6 +527,8 @@ private fun ImageStage(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
     var loading by remember(path, reloadKey) { mutableStateOf(true) }
     var error by remember(path, reloadKey) { mutableStateOf<String?>(null) }
     var hint by remember(path, reloadKey) { mutableStateOf(true) }
+    // 图片查看器背景：0 灰 / 1 白 / 2 棋盘格（跨旋转与进程重建保留）
+    var backdrop by rememberSaveable { mutableIntStateOf(0) }
     // Kept out of the stage body on purpose: only the small overlay reads it, so a
     // pinch never recomposes the whole viewer.
     val zoomState = remember { mutableIntStateOf(100) }
@@ -571,6 +575,7 @@ private fun ImageStage(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
                 }
             },
             update = { v ->
+                v.backdrop = backdrop
                 if (loading) {
                     v.clearMedia()
                 } else {
@@ -585,6 +590,8 @@ private fun ImageStage(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
         ZoomOverlay(
             zoomState = zoomState,
             onReset = { viewRef.value?.animateFit() },
+            backdrop = backdrop,
+            onBackdrop = { backdrop = it },
             modifier = Modifier.align(Alignment.TopEnd),
         )
         AnimatedVisibility(
@@ -605,44 +612,107 @@ private fun ImageStage(path: String, reloadKey: Int, onDims: (Int, Int) -> Unit)
 private fun ZoomOverlay(
     zoomState: MutableIntState,
     onReset: () -> Unit,
+    backdrop: Int = 0,
+    onBackdrop: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val zoom = zoomState.intValue
-    Row(
+    var expanded by remember { mutableStateOf(false) }
+    Column(
         modifier = modifier.padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AnimatedVisibility(
-            visible = zoom != 100,
-            enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.8f),
-            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.8f),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FlatPillButton(
-                text = "适应窗口",
-                onClick = onReset,
-                icon = IconKind.Refresh,
-                fontSize = 11,
-            )
+            AnimatedVisibility(
+                visible = zoom != 100,
+                enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.8f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.8f),
+            ) {
+                FlatPillButton(
+                    text = "适应窗口",
+                    onClick = onReset,
+                    icon = IconKind.Refresh,
+                    fontSize = 11,
+                )
+            }
+            // 背景切换按钮：点击展开「灰 / 白 / 棋盘格」三选一
+            Box(
+                modifier = Modifier
+                    .clip(ShapeMedium)
+                    .background(Palette.Panel.copy(alpha = 0.88f))
+                    .border(1.dp, Palette.Line, ShapeMedium)
+                    .pressable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "切换图片背景" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "背景·${backdropLabel(backdrop)}",
+                    color = Palette.TextHi,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(ShapeMedium)
+                    .background(Palette.Panel.copy(alpha = 0.88f))
+                    .border(1.dp, Palette.Line, ShapeMedium)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$zoom%",
+                    color = Palette.TextHi,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
-        Box(
-            modifier = Modifier
-                .clip(ShapeMedium)
-                .background(Palette.Panel.copy(alpha = 0.88f))
-                .border(1.dp, Palette.Line, ShapeMedium)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.85f),
+            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
         ) {
-            Text(
-                text = "$zoom%",
-                color = Palette.TextHi,
-                fontSize = 11.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (i in 0..2) {
+                    val selected = backdrop == i
+                    Box(
+                        modifier = Modifier
+                            .clip(ShapeMedium)
+                            .background(if (selected) Palette.AccentSoft else Palette.Panel.copy(alpha = 0.92f))
+                            .border(1.dp, if (selected) Palette.Accent else Palette.Line, ShapeMedium)
+                            .pressable {
+                                onBackdrop(i)
+                                expanded = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .semantics { contentDescription = "背景 ${backdropLabel(i)}" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = backdropLabel(i),
+                            color = if (selected) Palette.Accent else Palette.TextHi,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+private fun backdropLabel(mode: Int): String = when (mode) {
+    1 -> "白"
+    2 -> "棋盘格"
+    else -> "灰"
 }
 
 private fun decodeImage(context: Context, path: String): DecodedImage? {
@@ -739,6 +809,62 @@ private class ZoomImageView(context: Context) : ImageView(context) {
         scaleType = ScaleType.MATRIX
         setBackgroundColor(Palette.Ink.toArgb())
         isClickable = true
+    }
+
+    /** 查看器背景：0 = 中性灰，1 = 白，2 = 棋盘格。 */
+    var backdrop: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    private val backdropPaint = android.graphics.Paint().apply {
+        isAntiAlias = false
+        isDither = false
+    }
+
+    private val backdropChecker: android.graphics.BitmapShader = run {
+        val cell = (resources.displayMetrics.density * 6f).roundToInt().coerceAtLeast(4)
+        val size = cell * 2
+        val tile = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(tile)
+        val p = android.graphics.Paint()
+        p.color = 0xFFFFFFFF.toInt()
+        c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), p)
+        p.color = 0xFFC8C8C8.toInt()
+        c.drawRect(0f, 0f, cell.toFloat(), cell.toFloat(), p)
+        c.drawRect(cell.toFloat(), cell.toFloat(), size.toFloat(), size.toFloat(), p)
+        android.graphics.BitmapShader(
+            tile,
+            android.graphics.Shader.TileMode.REPEAT,
+            android.graphics.Shader.TileMode.REPEAT,
+        )
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        // 背景画在图片下面：灰 / 白 / 棋盘格（缓存的 shader 平铺，不逐格绘制）
+        val w = width
+        val h = height
+        if (w > 0 && h > 0) {
+            when (backdrop) {
+                1 -> {
+                    backdropPaint.shader = null
+                    backdropPaint.color = 0xFFFFFFFF.toInt()
+                }
+                2 -> {
+                    backdropPaint.color = 0xFFFFFFFF.toInt()
+                    backdropPaint.shader = backdropChecker
+                }
+                else -> {
+                    backdropPaint.shader = null
+                    backdropPaint.color = 0xFF3A3A3A.toInt()
+                }
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), backdropPaint)
+        }
+        super.onDraw(canvas)
     }
 
     fun setMediaDrawable(d: Drawable?) {

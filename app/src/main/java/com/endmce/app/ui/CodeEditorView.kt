@@ -176,6 +176,7 @@ class CodeEditorView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val rootLinkBounds = Rect()
     /** Semantic error text (RW unit-code validation) — red overrides token colour. */
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
@@ -1108,6 +1109,9 @@ class CodeEditorView(context: Context) : View(context) {
             // Underline ROOT: file references — hugs the glyph bottoms and scales with the font
             // (a fixed 3dp sat ~9px under the baseline at 14sp, leaving an empty band under the
             // path that pushed the caret / text apart and made precise input look off).
+            // Horizontally the line is measured against the actually painted glyph runs
+            // (ink bounds), not the monospace cell grid: cell edges include the glyph side
+            // bearings, so a long path used to stick out past its first/last real glyph.
             if (dl.rootLinks.isNotEmpty()) {
                 val uy = baseline + max(1.5f, textSizePx * 0.08f)
                 for (link in dl.rootLinks) {
@@ -1115,9 +1119,10 @@ class CodeEditorView(context: Context) : View(context) {
                     val ds0 = dl.rawToDisp[link.rawStart]
                     val de0 = dl.rawToDisp[link.rawEnd]
                     if (de0 > sIdx && ds0 < eIdx) {
-                        val x1 = dl.cellAt[ds0.coerceIn(0, dl.cellAt.size - 1)] * charWidth
-                        val x2 = dl.cellAt[de0.coerceIn(0, dl.cellAt.size - 1)] * charWidth
-                        if (x2 > x1) canvas.drawLine(x1, uy, x2, uy, rootLinkPaint)
+                        val ink = rootLinkInkSpan(dl, tk, ds0, de0, sIdx, eIdx)
+                        if (ink != null && ink.second > ink.first) {
+                            canvas.drawLine(ink.first, uy, ink.second, uy, rootLinkPaint)
+                        }
                     }
                 }
             }
@@ -1229,6 +1234,58 @@ class CodeEditorView(context: Context) : View(context) {
             }
         }
         if (cur < end) drawRun(canvas, dl, cur, end, baseline, paint)
+    }
+
+    /**
+     * Horizontal ink bounds (x1, x2) of the display range [ds0, de0), measured with the
+     * exact token runs/paints used by drawEditor. Unlike `cellAt * charWidth`, this trims
+     * the glyph side bearings so a ROOT: underline starts at the first real glyph edge and
+     * ends at the last real glyph edge instead of sticking out by blank cell space.
+     */
+    private fun rootLinkInkSpan(
+        dl: DisplayLine,
+        tk: IntArray,
+        ds0: Int,
+        de0: Int,
+        visStart: Int,
+        visEnd: Int,
+    ): Pair<Float, Float>? {
+        val from = max(ds0, visStart)
+        val to = min(de0, visEnd)
+        if (to <= from || from < 0 || to > dl.display.length) return null
+        var left = Float.NaN
+        var right = Float.NaN
+        fun visit(runStart: Int, runEnd: Int, paint: Paint) {
+            val a = max(runStart, from)
+            val b = min(runEnd, to)
+            if (b <= a) return
+            val runX = dl.cellAt[runStart.coerceIn(0, dl.cellAt.size - 1)] * charWidth
+            val segX = runX + paint.measureText(dl.display, runStart, a)
+            paint.getTextBounds(dl.display, a, b, rootLinkBounds)
+            if (left.isNaN()) left = segX + rootLinkBounds.left
+            right = segX + rootLinkBounds.right
+        }
+        var cursorIdx = 0
+        var t = 0
+        while (t + 2 < tk.size && cursorIdx < to) {
+            val tStart = tk[t]
+            val tLen = tk[t + 1]
+            val kind = tk[t + 2]
+            val tEnd = min(tStart + tLen, dl.rawLen)
+            if (tStart in 0..dl.rawLen && tEnd > tStart) {
+                val ds = dl.rawToDisp[tStart]
+                val de = dl.rawToDisp[tEnd]
+                if (de > cursorIdx) {
+                    val rs = max(ds, cursorIdx)
+                    if (rs > cursorIdx) visit(cursorIdx, rs, textPaint)
+                    visit(rs, de, tokenPaints[kind.coerceIn(0, 13)])
+                    cursorIdx = de
+                }
+            }
+            t += 3
+        }
+        if (cursorIdx < dl.display.length) visit(cursorIdx, dl.display.length, textPaint)
+        return if (left.isNaN() || right.isNaN()) null else Pair(left, right)
     }
 
     private fun drawSelectionHighlight(canvas: Canvas, dl: DisplayLine, lineStart: Int, top: Float, lh: Float) {
