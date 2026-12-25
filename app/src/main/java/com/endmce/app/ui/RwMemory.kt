@@ -36,7 +36,49 @@ object RwMemory {
         '.', '=', '(', ')', '\'', '"', '?', '|', '\\', '/', '[', ']', ':', ';',
     )
 
-    fun isValidType(raw: String): Boolean = TYPES.contains(raw.trim().lowercase(Locale.ROOT))
+    fun isValidType(raw: String): Boolean = canonicalType(raw) != null
+
+    /**
+     * Normalize a user type (`boolean`, `bool`, `number`, `float`, `text`,
+     * `string`, `unit`, and the `[]` array forms) to the game's internal
+     * ReturnType name, or null when the type is unknown.
+     */
+    fun canonicalType(raw: String): String? = when (raw.trim().lowercase(Locale.ROOT)) {
+        "boolean", "bool" -> "bool"
+        "float", "number" -> "number"
+        "unit" -> "unit"
+        "string", "text" -> "string"
+        "boolean[]", "bool[]" -> "boolArray"
+        "float[]", "number[]" -> "numberArray"
+        "unit[]" -> "unitArray"
+        else -> null
+    }
+
+    /** User-facing canonical type name (matches the game's ReturnType.toUserString). */
+    fun canonicalUser(rawOrCanonical: String): String = when (rawOrCanonical.trim().lowercase(Locale.ROOT)) {
+        "bool", "boolean" -> "boolean"
+        "number", "float" -> "number"
+        "unit" -> "unit"
+        "string", "text" -> "string"
+        "boolarray", "boolean[]", "bool[]" -> "boolean[]"
+        "numberarray", "number[]", "float[]" -> "number[]"
+        "unitarray", "unit[]" -> "unit[]"
+        else -> rawOrCanonical.trim()
+    }
+
+    fun isArrayType(canonical: String): Boolean =
+        canonical == "boolArray" || canonical == "numberArray" || canonical == "unitArray"
+
+    fun arrayBaseType(canonical: String): String? = when (canonical) {
+        "boolArray" -> "bool"
+        "numberArray" -> "number"
+        "unitArray" -> "unit"
+        else -> null
+    }
+
+    /** LogicBoolean.ReturnType.canBeNull: string / unit / arrays (number & bool cannot be null). */
+    fun canBeNull(canonical: String): Boolean =
+        canonical == "string" || canonical == "unit" || isArrayType(canonical)
 
     fun typeLabel(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
         "boolean", "bool" -> "布尔"
@@ -126,24 +168,67 @@ object RwMemory {
 
     data class MemoryWriterError(val message: String)
 
+    /** One comma-separated item of a `defineUnitMemory` value. */
+    data class DefineEntry(
+        val seg: String,
+        /** Offset of the item within the whole value string. */
+        val start: Int,
+        val end: Int,
+        val type: String,
+        val name: String,
+        val error: String?,
+    )
+
+    /**
+     * Split a `defineUnitMemory` value into trimmed entries with offsets and
+     * per-entry format/type/name validation (first error per entry).
+     */
+    fun parseDefineEntries(value: String): List<DefineEntry> {
+        val out = ArrayList<DefineEntry>()
+        var i = 0
+        val n = value.length
+        while (i <= n) {
+            var j = value.indexOf(',', i)
+            if (j < 0) j = n
+            var s = i
+            while (s < j && value[s].isWhitespace()) s++
+            var e = j
+            while (e > s && value[e - 1].isWhitespace()) e--
+            i = j + 1
+            if (e <= s) {
+                if (j == n) break
+                continue
+            }
+            val seg = value.substring(s, e)
+            val sp = seg.indexOfFirst { it.isWhitespace() }
+            if (sp <= 0) {
+                out.add(
+                    DefineEntry(
+                        seg, s, e, "", "",
+                        "内存定义格式错误：每项应为 “类型 变量名”（如 boolean nukeReady），当前为「${seg.take(28)}」",
+                    )
+                )
+            } else {
+                val typ = seg.substring(0, sp).trim()
+                val name = seg.substring(sp + 1).trim()
+                val err = when {
+                    !isValidType(typ) -> "未知的内存类型：$typ（可用：$TYPES_HINT）"
+                    else -> nameError(name)
+                }
+                out.add(DefineEntry(seg, s, e, typ, name, err))
+            }
+            if (j == n) break
+        }
+        return out
+    }
+
     /**
      * Validate a `defineUnitMemory` value (comma-separated `TYPE NAME` pairs).
      * Returns the first format error or null.
      */
     fun validateDefineList(value: String): String? {
-        for (raw in value.split(',')) {
-            val seg = raw.trim()
-            if (seg.isEmpty()) continue
-            val sp = seg.indexOfFirst { it.isWhitespace() }
-            if (sp <= 0) {
-                return "内存定义格式错误：每项应为 “类型 变量名”（如 boolean nukeReady），当前为「${seg.take(28)}」"
-            }
-            val typ = seg.substring(0, sp).trim()
-            val name = seg.substring(sp + 1).trim()
-            if (!isValidType(typ)) {
-                return "未知的内存类型：$typ（可用：$TYPES_HINT）"
-            }
-            nameError(name)?.let { return it }
+        for (entry in parseDefineEntries(value)) {
+            entry.error?.let { return it }
         }
         return null
     }

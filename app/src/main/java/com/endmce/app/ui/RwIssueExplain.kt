@@ -26,16 +26,32 @@ fun explainRwIssue(issue: RwIssue): RwIssueExplain {
             "模组内 .ini 单位必须包含基础节/键：[core] name/price/maxHp/mass/radius、[graphics] image、[attack] 与 [movement]。缺失项可点「填充」一键补齐；.txt 模板不检查整体完整性。",
         )
 
+        // ---- memory writers / arrays (more specific than definitions) ----
+        has("内存赋值", "shrinkArrays", "赋值类型错误", "不是数组类型", "数组变量", "未知内存变量", "数组下标", "不能设为 null", "仅支持 '='") -> RwIssueExplain(
+            "内存变量 / 赋值",
+            "updateUnitMemory / setUnitMemory 只能使用 名称=值；数组写 名称[下标]=值 或 名称=null，下标需为数值且值类型要匹配；shrinkArrays 只接受 number[]/unit[] 数组成员。变量需先在 [core] 用 @memory / defineUnitMemory 定义，「待填入」会索引当前文件已有变量。",
+        )
+
         // ---- memory definitions ----
-        has("@memory", "内存定义", "内存变量", "未知的内存类型") -> RwIssueExplain(
+        has("@memory", "内存定义", "内存变量", "未知的内存类型", "保留字") -> RwIssueExplain(
             "内存定义（@memory）",
-            "必须写在 [core] 节，格式 @memory 变量名: 类型；类型限 boolean/float/unit/string 及对应数组（如 boolean[]/unit[]）；一行只能定义一个变量，变量名不能用保留字或保留符号。",
+            "必须写在 [core] 节：@memory 变量名: 类型，或 defineUnitMemory: 类型 变量名, …；类型限 boolean/bool、number/float、unit、string/text 及 [] 数组；同名不同类型才算冲突，变量名不能用保留字或保留符号。",
         )
 
         // ---- macro definitions ----
         has("宏定义", "宏变量名") -> RwIssueExplain(
             "宏定义（@define）",
             "写法为 @define 名称: 值；名称只能由字母/数字/下划线组成且不能以数字开头；值不能为空，也不能在值里嵌套 \${...} / %{...} 宏引用（禁止套娃）。",
+        )
+
+        // ---- copyFromSection / references ----
+        has("@copyFromSection", "复制节") -> RwIssueExplain(
+            "复制节（@copyFromSection）",
+            "从当前 INI 已存在的节复制键：目标节必须存在且有键，多个用逗号分隔；不能引用自身或形成循环，嵌套最多 10 层。「待填入」会列出当前文件可复制的节。",
+        )
+        has("未找到炮塔", "未找到抛射物", "copyFrom", "altProjectileCondition", "basePositionFromTurret") -> RwIssueExplain(
+            "引用目标 / 互斥",
+            "炮塔写 turret_节名后缀（如 turret_1 → 1），没有 turret_ 节时默认 1；抛射物写 projectile_ 后缀。copyFrom 不能指向自身；Leg/Arm copyFrom 是 1 起始索引。altProjectile 需同时设置 altProjectileCondition。",
         )
 
         // ---- sections ----
@@ -67,9 +83,9 @@ fun explainRwIssue(issue: RwIssue): RwIssueExplain {
         )
 
         // ---- value types ----
-        has("值类型错误") -> RwIssueExplain(
+        has("值类型错误", "有效枚举值") -> RwIssueExplain(
             "值类型错误",
-            "值的格式与代码表类型不符：布尔需 true/false 或 if 条件；颜色用 #RRGGBB/#AARRGGBB 或颜色名；数字/时间/资源/枚举按字段要求填写，可用「待填入」查看允许值。",
+            "按 1.15 源码解析器校验：boolean 仅 true/false/1/0；LogicBoolean 才可用 if/and/or/not 表达式；float 为静态数值（不支持 s/ms）；time/rate 可带小写 s（不支持 ms）；color 仅 #RRGGBB/#AARRGGBB 或颜色名；枚举须是精确常量；整数/矩形/资源按字段类型。可用「待填入」查看允许值。",
         )
 
         // ---- macros / quotes / brackets in values ----
@@ -89,7 +105,7 @@ fun explainRwIssue(issue: RwIssue): RwIssueExplain {
         // ---- logic expressions ----
         has("逻辑错误：赋值符号") -> RwIssueExplain(
             "赋值/比较",
-            "逻辑条件中比较应使用 ==；单个 = 是赋值符号，不能用于 if/逻辑表达式比较。",
+            "逻辑条件中比较应使用 ==；单个 = 是赋值符号，不能用于 if/逻辑表达式比较（内存赋值字段除外）。",
         )
         has("if 缺少条件", "not 缺少条件", "缺少左侧条件", "缺少右侧条件") -> RwIssueExplain(
             "逻辑条件",
@@ -101,13 +117,13 @@ fun explainRwIssue(issue: RwIssue): RwIssueExplain {
         )
 
         // ---- semantic limits ----
-        has("语义错误") -> RwIssueExplain(
-            "语义限制",
-            "不符合游戏规则：strictLevel 只能填 0 或 1；techLevel 只能 1–3；[core] name 不能为 self 或以 self. 开头；copyFrom 路径不能包含 ..。",
+        has("语义错误", "超过 10 层", "循环引用") -> RwIssueExplain(
+            "语义限制 / 约束",
+            "按 1.15 源码校验：strictLevel 仅 0/1；techLevel 1–3；total_frames ≥1；autoTriggerCooldownTime 0–120s；maxTransportingUnits ≥0；ai_upgradePriority 为 -1 或 0–1；switchPriceWithStreamingCost 与 streamingCost/resourceRate 互斥；canNotBeDirectlyAttacked 与 tags 限制互斥；修复类 tags 需要 canRepairUnits/Buildings；teamColoringMode 与 teamColorsUseHue 互斥。",
         )
         has("重复的代码名") -> RwIssueExplain(
             "重复代码名",
-            "同一节内出现了重复的代码名；当 strictLevel: 1 时会报错。请删除多余重复行，或合并取值/改用不同代码名。",
+            "hiddenAction_* / canBuild_* 节内重复键始终报错；其他节仅 strictLevel: 1 时报错。请删除多余重复行，或合并取值/改用不同代码名。",
         )
 
         // ---- fallback ----

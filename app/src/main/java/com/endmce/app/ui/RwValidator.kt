@@ -27,18 +27,17 @@ data class RwIssue(
  *    LogicNumber in decals, …); old inline `action_N_*` / `canBuild_N_*` /
  *    `animation_TYPE_*` keys resolve to the corresponding section's key type;
  *  - values: missing values (strings/unit references may be empty), wrong value
- *    types aligned with the game parser:
- *      integer / float(+ optional `s`/`ms`) / time(`0s`, `1.5`, `250ms`) /
- *      boolean(`true`/`false` or `if …`) / LogicBoolean / color (`#RGB`,
- *      `#ARGB`, `#RRGGBB`, `#AARRGGBB`, or Android color names like `white`) /
- *      price(s) & resource settings (`value`, `res=value`, `res:value`,
- *      `,`/`|` separators, flag ranges) / enum options from the full code-table
- *      description, with list support;
+ *    types aligned with the 1.15 source parsers (`assets/rw_field_specs.tsv`):
+ *      strict boolean (true/false/1/0) vs LogicBoolean (if/and/or/not expression),
+ *      static float (no suffix), time/rate (optional lowercase `s`, no ms),
+ *      integer/32-bit, rect, color (`#RRGGBB`/`#AARRGGBB` or Android color names),
+ *      exact enum constants, price(s)/resource settings, tags and references;
  *    `${…}` / `%{…}` / `$var` macros and `IGNORE` are exempt, malformed `${`
  *    is still reported; `"""…"""` multiline strings/comments are handled;
- *  - light semantics: keys outside a section, `strictLevel: 1` duplicate keys,
- *    strictLevel range 0–1, core techLevel range 1–3, unit name cannot be
- *    `self` / start with `self.`, `copyFrom` cannot contain `..`;
+ *  - memory / sections / references: canonical type conflicts, memory writer
+ *    syntax (`=`, arrays, index, type/null rules), `shrinkArrays`, `memory.NAME`
+ *    references, `@copyFromSection` graph (missing/empty/self/cycle/depth),
+ *    turret/projectile/leg-arm references and cross-key constraints;
  *  - inline comments: everything from `#` to end of line is ignored (the RW
  *    Shell lexer already paints it grey); color values starting with `#`
  *    remain values on color-capable keys;
@@ -52,23 +51,27 @@ object RwValidator {
     private val SECTION_RE = Regex("^\\s*\\[([^\\[\\]]*)]\\s*$")
     private val DEFINE_RE = Regex("^@(define|global)\\s+([^\\s:=]+)\\s*[:=]\\s*(.*)$")
     private val INT_RE = Regex("^[+-]?\\d+$")
-    // Game parser: "expected a float with optional 's' or 'ms' postfix".
+    // IniReader.getFloat/getFloatWithDefault: Java Float.parseFloat, no unit suffix.
     private val FLOAT_RE = Regex(
-        "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?:ms|s)?$",
-        RegexOption.IGNORE_CASE,
+        "^[+-]?(?:NaN|Infinity|(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[fFdD]?)$",
     )
-    // Time values accept plain seconds, `s`, or `ms` (0s is valid).
+    // IniReader.getTime/getRate: parseTime() strips a lowercase 's' then Float.parseFloat.
+    // (The error string mentions ms, but the parser does NOT support an ms suffix.)
     private val TIME_RE = Regex(
-        "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?:ms|s)?$",
-        RegexOption.IGNORE_CASE,
+        "^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?s?$",
     )
-    private val COLOR_HEX_RE = Regex("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+    // Android Color.parseColor: #RRGGBB / #AARRGGBB (no #RGB/#ARGB) or named colors.
+    private val COLOR_HEX_RE = Regex("^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
     // Android Color.parseColor named colors (the game calls Color.parseColor).
     private val COLOR_NAMES = setOf(
         "black", "darkgray", "gray", "lightgray", "white", "red", "green", "blue",
         "yellow", "cyan", "magenta", "aqua", "fuchsia", "darkgrey", "grey",
         "lightgrey", "lime", "maroon", "navy", "olive", "purple", "silver", "teal",
+        "transparent",
     )
+    private val MEMORY_REF_RE = Regex("(?i)(?<![A-Za-z0-9_])memory\\.([A-Za-z_][A-Za-z0-9_]*)")
+    private val NUMBER_LITERAL_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$")
+    private val IDENT_ONLY_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
     private val PRICE_SPLIT_RE = Regex("[,，|]")
     private val PRICE_ITEM_RE = Regex("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*[:=]\\s*(.*)$")
     private val FLAG_RANGE_RE = Regex("^\\d+-\\d+$")
@@ -95,6 +98,7 @@ object RwValidator {
         val endCol: Int,
         val key: String,
         val section: String,
+        val always: Boolean = false,
     )
 
     private data class TripleScan(
@@ -120,10 +124,82 @@ object RwValidator {
         return false
     }
 
-    fun validate(fileName: String, text: String): List<RwIssue> {
+    private data class Resolved(val item: RwItem, val spec: RwSpec?, val kind: String)
+    private data class LegacyMatch(val item: RwItem, val specSection: String, val specKey: String)
+    private data class MemDefSeen(val canonical: String, val rawType: String, val line: Int)
+    private data class SectionVal(val value: String, val line: Int, val start: Int, val end: Int)
+    private data class CopyEdge(
+        val from: String,
+        val to: String,
+        val line: Int,
+        val start: Int,
+        val end: Int,
+    )
+    private data class MemErr(val start: Int, val end: Int, val message: String)
+    private data class Seg(val text: String, val start: Int, val end: Int)
+
+    private fun resolveKey(key: String, section: String): Resolved? {
+        val legacy = resolveLegacyMatch(key, section)
+        if (legacy != null) {
+            val spec = RwFieldSpecs.lookup(legacy.specSection, legacy.specKey)
+            val kind = spec?.kind?.takeIf { it.isNotEmpty() }
+                ?: RwFieldFill.kindFromType(legacy.item.type, key)
+            return Resolved(legacy.item, spec, kind)
+        }
+        val direct = RwCompletion.lookupKey(key, section)
+        val spec = RwFieldSpecs.lookup(section, key)
+        if (direct == null) {
+            if (spec == null) {
+                if (key.lowercase() in EXTRA_LOGIC_KEYS) {
+                    val item = RwItem("k", key, "$key: ", key.length + 2, key, "logic", "", scope = "")
+                    return Resolved(item, null, "logic_generic")
+                }
+                return null
+            }
+            val item = RwItem("k", key, "$key: ", key.length + 2, "", spec.kind, "", scope = "")
+            return Resolved(item, spec, spec.kind)
+        }
+        val kind = spec?.kind?.takeIf { it.isNotEmpty() } ?: RwFieldFill.kindFromType(direct.type, key)
+        return Resolved(direct, spec, kind)
+    }
+
+    private fun resolveLegacyMatch(key: String, section: String): LegacyMatch? {
+        val sec = section.lowercase()
+        if (sec == "core") {
+            LEGACY_ACTION_RE.matchEntire(key)?.let { m ->
+                val base = m.groupValues[1]
+                RwCompletion.lookupKey(base, "action_1")?.let {
+                    return LegacyMatch(it.copy(code = key), "action_1", base)
+                }
+            }
+            LEGACY_CANBUILD_RE.matchEntire(key)?.let { m ->
+                val base = m.groupValues[1]
+                RwCompletion.lookupKey(base, "canBuild_1")?.let {
+                    return LegacyMatch(it.copy(code = key), "canBuild_1", base)
+                }
+            }
+        }
+        if (sec == "graphics" && key.lowercase().startsWith("animation_")) {
+            val body = key.substring("animation_".length)
+            var idx = body.indexOf('_')
+            while (idx >= 0) {
+                val sub = body.substring(idx + 1)
+                if (sub.isNotEmpty()) {
+                    RwCompletion.lookupKey(sub, "animation_1")?.let {
+                        return LegacyMatch(it.copy(code = key), "animation_1", sub)
+                    }
+                }
+                idx = body.indexOf('_', idx + 1)
+            }
+        }
+        return null
+    }
+
+    fun validate(fileName: String, text: String, docContext: RwDocIndex? = null): List<RwIssue> {
         if (!isValidationTarget(fileName, text)) return emptyList()
-        val cleanText = if (text.startsWith("﻿")) text.substring(1) else text
+        val cleanText = if (text.startsWith("\uFEFF")) text.substring(1) else text
         val lines = cleanText.split('\n').map { it.removeSuffix("\r") }
+        val doc = docContext ?: RwDocIndex.parse(cleanText)
 
         // Pre-scan `"""` multiline strings/comments (outside comment_ sections).
         val triple = scanTripleRegions(lines)
@@ -142,7 +218,9 @@ object RwValidator {
         issues.addAll(triple.errors)
         val dups = ArrayList<DupCandidate>()
         val seenBySection = HashMap<String, HashSet<String>>()
-        val memoryDefs = HashMap<String, Pair<String, Int>>()
+        val memSeen = HashMap<String, MemDefSeen>()
+        val sectionValues = HashMap<String, HashMap<String, SectionVal>>()
+        val copyEdges = ArrayList<CopyEdge>()
         var section = ""
         var inCommentSection = false
         var strictLevel = 0
@@ -154,8 +232,6 @@ object RwValidator {
             if (trimmed.isEmpty()) continue
 
             if (inCommentSection) {
-                // Only a valid [section] header closes a comment_ section; other
-                // content is ignored verbatim (the game does not parse it).
                 if (SECTION_RE.matchEntire(trimmed) == null) continue
             }
 
@@ -277,12 +353,15 @@ object RwValidator {
                     }
                     if (!hasError && mem.name.isNotEmpty()) {
                         val lower = mem.name.lowercase()
-                        val type = mem.type.trim().lowercase()
-                        val old = memoryDefs[lower]
-                        if (old != null && old.first != type) {
-                            issues.add(RwIssue(lineNo, mem.nameStart, mem.nameEnd.coerceAtLeast(mem.nameStart + 1), "内存变量 ${mem.name} 已定义为 ${old.first}（第 ${old.second + 1} 行），不能改为 $type"))
-                        } else if (old == null) {
-                            memoryDefs[lower] = type to lineNo
+                        val rawType = mem.type.trim()
+                        val canon = RwMemory.canonicalType(rawType)
+                        if (canon != null) {
+                            val old = memSeen[lower]
+                            if (old != null && old.canonical != canon) {
+                                issues.add(RwIssue(lineNo, mem.nameStart, mem.nameEnd.coerceAtLeast(mem.nameStart + 1), "内存变量 ${mem.name} 已定义为 ${old.rawType}（第 ${old.line + 1} 行），不能改为 $rawType"))
+                            } else if (old == null) {
+                                memSeen[lower] = MemDefSeen(canon, rawType, lineNo)
+                            }
                         }
                     }
                 }
@@ -302,7 +381,6 @@ object RwValidator {
                 else -> -1
             }
             if (sep < 0) {
-                // Bare `if …` logic lines (code-table logic) are valid lines without a colon.
                 if (!isLogicLineStart(trimmed)) {
                     val end = line.substring(0, codeLimit).trimEnd().length
                     issues.add(
@@ -323,8 +401,8 @@ object RwValidator {
                 issues.add(RwIssue(lineNo, firstNonSpace, sep + 1, "缺少代码名"))
                 continue
             }
-            val item = lookupKeyOrFallback(key, section)
-            if (item == null) {
+            val resolved = resolveKey(key, section)
+            if (resolved == null) {
                 issues.add(
                     RwIssue(
                         lineNo,
@@ -335,14 +413,17 @@ object RwValidator {
                 )
                 continue
             }
+            val item = resolved.item
+            val spec = resolved.spec
+            val kind = resolved.kind
             if (section.isEmpty()) {
                 issues.add(RwIssue(lineNo, firstNonSpace, keyEnd.coerceAtLeast(firstNonSpace + 1), "代码不在任何 [节] 内"))
             }
-            // Duplicate key tracking (only reported when strictLevel: 1 is set).
             val keyLower = key.lowercase()
             val seen = seenBySection.getOrPut(section) { HashSet() }
             if (!seen.add(keyLower)) {
-                dups.add(DupCandidate(lineNo, firstNonSpace, keyEnd.coerceAtLeast(firstNonSpace + 1), key, section))
+                val always = section.startsWith("hiddenaction_") || section.startsWith("canbuild_")
+                dups.add(DupCandidate(lineNo, firstNonSpace, keyEnd.coerceAtLeast(firstNonSpace + 1), key, section, always))
             }
 
             // ---- value (respecting inline # comments and #RRGGBB color values) ----
@@ -350,13 +431,12 @@ object RwValidator {
             val valueSlice = parseValue(line, sep, type, key)
             val value = valueSlice.text
 
-            // Track strictLevel for duplicate semantics.
             if (keyLower == "strictlevel") {
                 value.toIntOrNull()?.let { strictLevel = it }
             }
 
             if (value.isEmpty()) {
-                if (allowsEmptyValue(type)) continue
+                if (allowsEmptyValue(type, kind)) continue
                 val missingEnd = if (valueSlice.commentStart >= 0) {
                     line.substring(0, valueSlice.commentStart).trimEnd().length
                 } else {
@@ -373,10 +453,8 @@ object RwValidator {
                 continue
             }
 
-            // Multiline triple-quoted values are free-form / dynamic.
             if (value.startsWith("\"\"\"")) continue
 
-            // Malformed macro syntax is reported even though macros are otherwise exempt.
             val macroError = macroBalanceError(value)
             if (macroError != null) {
                 issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, macroError))
@@ -384,11 +462,52 @@ object RwValidator {
             }
             if (isDynamicValue(value, macros)) continue
 
-            val err = validateValue(item, key, type, value)
+            sectionValues.getOrPut(section) { HashMap() }[keyLower] =
+                SectionVal(value, lineNo, valueSlice.start, valueSlice.end)
+
+            when (kind) {
+                "memories" -> {
+                    validateDefineMemoryEntries(value, valueSlice, lineNo, memSeen, issues)
+                    continue
+                }
+                "memory_set" -> {
+                    addMemErrors(validateMemoryWriter(value, doc, true), valueSlice, lineNo, issues)
+                    continue
+                }
+                "memory_kv" -> {
+                    addMemErrors(validateMemoryWriter(value, doc, false), valueSlice, lineNo, issues)
+                    continue
+                }
+                "memory_array_names" -> {
+                    addMemErrors(validateShrinkArrays(value, doc), valueSlice, lineNo, issues)
+                    continue
+                }
+                "section_ref" -> {
+                    validateCopyFromSectionValue(value, section, lineNo, valueSlice, doc, issues, copyEdges)
+                    continue
+                }
+                "turret_copy_ref" -> {
+                    validateTurretReference(value, section, copyFrom = true, lineNo, valueSlice, doc)?.let { issues.add(it) }
+                    continue
+                }
+                "leg_arm_copy_index" -> {
+                    validateLegArmCopy(value, section, lineNo, valueSlice, doc)?.let { issues.add(it) }
+                    continue
+                }
+            }
+
+            val err = validateValue(kind, key, section, item, spec, item.type, value)
             if (err != null) {
                 issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, err))
                 continue
             }
+
+            if (kind == "logic_bool" || kind == "logic_number" || kind == "logic_unit" ||
+                kind == "logic_generic" || kind == "logic_string"
+            ) {
+                validateMemoryRefs(value, valueSlice.start, lineNo, doc, issues)
+            }
+            validateReferenceTargets(kind, key, section, value, lineNo, valueSlice, doc)?.let { issues.add(it) }
 
             // Light semantic checks from the game parser / code-table notes.
             when {
@@ -414,7 +533,7 @@ object RwValidator {
                         )
                     }
                 }
-                keyLower == "copyfrom" && value.contains("..") -> {
+                keyLower == "copyfrom" && section == "core" && value.contains("..") -> {
                     issues.add(
                         RwIssue(
                             lineNo, valueSlice.start, valueSlice.end,
@@ -425,8 +544,18 @@ object RwValidator {
             }
         }
 
-        if (strictLevel >= 1) {
-            for (d in dups) {
+        issues.addAll(validateCopySectionGraph(copyEdges))
+        issues.addAll(validateCrossKeySemantics(sectionValues))
+
+        for (d in dups) {
+            if (d.always) {
+                issues.add(
+                    RwIssue(
+                        d.line, d.startCol, d.endCol,
+                        "重复的代码名：${d.key}（[${d.section}] 节不允许重复键）",
+                    )
+                )
+            } else if (strictLevel >= 1) {
                 issues.add(
                     RwIssue(
                         d.line, d.startCol, d.endCol,
@@ -437,15 +566,740 @@ object RwValidator {
         }
 
         issues.addAll(validateStructure(lines, triple.skipStructure))
-        // Mod-folder .ini unit files must contain the basic unit template pieces
-        // (name/price/maxHp/mass/radius, graphics image, attack flags, movementType,
-        // conditional moveSpeed). Plain .txt/.template files skip completeness.
         issues.addAll(RwUnitTemplate.validateBasics(fileName, cleanText))
 
         issues.sortWith(compareBy<RwIssue>({ it.line }, { it.startCol }))
         return if (issues.size > 200) issues.subList(0, 200) else issues
     }
 
+    private fun validateDefineMemoryEntries(
+        value: String,
+        slice: ValueSlice,
+        lineNo: Int,
+        memSeen: HashMap<String, MemDefSeen>,
+        issues: MutableList<RwIssue>,
+    ) {
+        for (e in RwMemory.parseDefineEntries(value)) {
+            val s = slice.start + e.start.coerceIn(0, value.length)
+            val en = (slice.start + e.end.coerceIn(0, value.length)).coerceAtLeast(s + 1)
+            if (e.error != null) {
+                issues.add(RwIssue(lineNo, s, en, e.error))
+                continue
+            }
+            val canon = RwMemory.canonicalType(e.type) ?: continue
+            val rawType = e.type.trim()
+            val lower = e.name.lowercase()
+            val old = memSeen[lower]
+            if (old != null && old.canonical != canon) {
+                issues.add(
+                    RwIssue(
+                        lineNo, s, en,
+                        "内存变量 ${e.name} 已定义为 ${old.rawType}（第 ${old.line + 1} 行），不能改为 $rawType",
+                    )
+                )
+            } else if (old == null) {
+                memSeen[lower] = MemDefSeen(canon, rawType, lineNo)
+            }
+        }
+    }
+
+    private fun addMemErrors(
+        errs: List<MemErr>,
+        slice: ValueSlice,
+        lineNo: Int,
+        issues: MutableList<RwIssue>,
+    ) {
+        val len = slice.text.length
+        for (e in errs) {
+            val s = slice.start + e.start.coerceIn(0, len)
+            val en = (slice.start + e.end.coerceIn(0, len)).coerceAtLeast(s + 1)
+            issues.add(RwIssue(lineNo, s, en, e.message))
+        }
+    }
+
+    // ---------------------------------------------------------- memory writers
+
+    private fun splitTopLevel(value: String, delim: Char = ','): List<Seg> {
+        val out = ArrayList<Seg>()
+        var depthParen = 0
+        var depthBracket = 0
+        var depthBrace = 0
+        var quote = '\u0000'
+        var escape = false
+        var start = 0
+        var i = 0
+        fun flush(endExclusive: Int) {
+            var s = start
+            var e = endExclusive
+            while (s < e && value[s].isWhitespace()) s++
+            while (e > s && value[e - 1].isWhitespace()) e--
+            if (e > s) out.add(Seg(value.substring(s, e), s, e))
+        }
+        while (i < value.length) {
+            val c = value[i]
+            if (quote != '\u0000') {
+                if (escape) {
+                    escape = false
+                } else if (c == '\\') {
+                    escape = true
+                } else if (c == quote) {
+                    quote = '\u0000'
+                }
+                i++
+                continue
+            }
+            when (c) {
+                '\'', '"', '`' -> quote = c
+                '(' -> depthParen++
+                ')' -> if (depthParen > 0) depthParen--
+                '[' -> depthBracket++
+                ']' -> if (depthBracket > 0) depthBracket--
+                '{' -> depthBrace++
+                '}' -> if (depthBrace > 0) depthBrace--
+                delim -> if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+                    flush(i)
+                    start = i + 1
+                }
+            }
+            i++
+        }
+        flush(value.length)
+        return out
+    }
+
+    private fun findTopLevelChar(s: String, target: Char): Int {
+        var depthParen = 0
+        var depthBracket = 0
+        var depthBrace = 0
+        var quote = '\u0000'
+        var escape = false
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (quote != '\u0000') {
+                if (escape) escape = false
+                else if (c == '\\') escape = true
+                else if (c == quote) quote = '\u0000'
+                i++
+                continue
+            }
+            when (c) {
+                '\'', '"', '`' -> quote = c
+                '(' -> depthParen++
+                ')' -> if (depthParen > 0) depthParen--
+                '[' -> depthBracket++
+                ']' -> if (depthBracket > 0) depthBracket--
+                '{' -> depthBrace++
+                '}' -> if (depthBrace > 0) depthBrace--
+                target -> if (depthParen == 0 && depthBracket == 0 && depthBrace == 0) return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    /**
+     * Validate `setUnitMemory` / `updateUnitMemory` (requireDefined=true) and
+     * `sendMessageWithData` (requireDefined=false, generic key-value writer)
+     * following VariableScope.CachedWriter.addWriterElements / MemoryWriterFactory.
+     */
+    private fun validateMemoryWriter(value: String, doc: RwDocIndex, requireDefined: Boolean): List<MemErr> {
+        val out = ArrayList<MemErr>()
+        fun err(seg: Seg, msg: String) = out.add(MemErr(seg.start, seg.end, msg))
+        for (seg in splitTopLevel(value, ',')) {
+            val text = seg.text
+            val eq = findTopLevelChar(text, '=')
+            if (eq < 0) {
+                err(seg, "内存赋值缺少 '='：${text.take(30)}（应为 名称=值 或 名称[下标]=值）")
+                continue
+            }
+            var lhs = text.substring(0, eq).trim()
+            val rhs = text.substring(eq + 1).trim()
+            if (lhs.isEmpty()) {
+                err(seg, "内存赋值缺少变量名")
+                continue
+            }
+            if (rhs.isEmpty()) {
+                err(seg, "内存赋值缺少值：$lhs=")
+                continue
+            }
+            var indexExpr: String? = null
+            var trailingOp = ""
+            val lb = lhs.indexOf('[')
+            if (lb >= 0) {
+                var depth = 0
+                var rb = -1
+                for (i in lb until lhs.length) {
+                    if (lhs[i] == '[') depth++
+                    else if (lhs[i] == ']') {
+                        depth--
+                        if (depth == 0) {
+                            rb = i
+                            break
+                        }
+                    }
+                }
+                if (rb < 0) {
+                    err(seg, "数组下标格式错误（缺少 ]）：$lhs")
+                    continue
+                }
+                indexExpr = lhs.substring(lb + 1, rb).trim()
+                val trailing = lhs.substring(rb + 1).trim()
+                if (trailing.isNotEmpty() && trailing.any { it != '+' && it != '-' && it != '*' && it != '/' }) {
+                    err(seg, "数组下标后有多余内容：${lhs.substring(rb + 1)}")
+                    continue
+                }
+                trailingOp = trailing
+                lhs = lhs.substring(0, lb).trim()
+            } else {
+                var t = lhs.length
+                while (t > 0 && (lhs[t - 1] == '+' || lhs[t - 1] == '-' || lhs[t - 1] == '*' || lhs[t - 1] == '/')) t--
+                if (t < lhs.length) {
+                    trailingOp = lhs.substring(t)
+                    lhs = lhs.substring(0, t).trim()
+                }
+            }
+            if (trailingOp.isNotEmpty()) {
+                err(seg, "内存赋值仅支持 '='（不支持 ${trailingOp.trim()}= 复合赋值）")
+                continue
+            }
+            if (lhs.isEmpty()) {
+                err(seg, "内存赋值缺少变量名")
+                continue
+            }
+            val bad = lhs.firstOrNull { it.isWhitespace() || it == '[' || it == ']' || it == '(' || it == ')' || it == '.' }
+            if (bad != null) {
+                err(seg, "内存变量名不能包含 '${bad}'：$lhs")
+                continue
+            }
+            if (indexExpr != null && indexExpr.isEmpty()) {
+                err(seg, "数组下标不能为空：$lhs[]")
+                continue
+            }
+            if (!requireDefined) {
+                if (indexExpr != null) {
+                    validateIndexExpression(indexExpr)?.let { err(seg, it) }
+                }
+                continue
+            }
+            val variable = doc.memory(lhs)
+            if (variable == null) {
+                err(seg, "未知内存变量：$lhs（未在 @memory / defineUnitMemory 中定义）")
+                continue
+            }
+            if (indexExpr != null) {
+                if (!RwMemory.isArrayType(variable.canonical)) {
+                    err(seg, "内存变量 $lhs 不是数组类型（${RwMemory.canonicalUser(variable.canonical)}），不能使用 [下标]")
+                    continue
+                }
+                val idxErr = validateIndexExpression(indexExpr)
+                if (idxErr != null) {
+                    err(seg, "$lhs[下标]：$idxErr")
+                    continue
+                }
+                val base = RwMemory.arrayBaseType(variable.canonical)
+                if (base != null) {
+                    checkRhsLiteralType(base, rhs, RwMemory.canBeNull(base))?.let {
+                        err(seg, "内存变量 $lhs（${RwMemory.canonicalUser(variable.canonical)}）赋值类型错误：$it")
+                    }
+                }
+            } else {
+                if (RwMemory.isArrayType(variable.canonical)) {
+                    if (!rhs.equals("null", true)) {
+                        err(seg, "数组变量 $lhs（${RwMemory.canonicalUser(variable.canonical)}）必须使用 $lhs[下标]=值 或 $lhs=null 格式")
+                    }
+                } else {
+                    checkRhsLiteralType(variable.canonical, rhs, RwMemory.canBeNull(variable.canonical))?.let {
+                        err(seg, "内存变量 $lhs（${RwMemory.canonicalUser(variable.canonical)}）赋值类型错误：$it")
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun validateIndexExpression(expr: String): String? {
+        val v = expr.trim()
+        if (v.isEmpty()) return "下标不能为空"
+        if (v.equals("true", true) || v.equals("false", true)) return "数组下标必须是数值表达式，不能是布尔值"
+        if (v.startsWith("\"") || v.startsWith("'")) return "数组下标必须是数值表达式，不能是文本"
+        if (CJK_RE.containsMatchIn(v)) return "数组下标必须是数值表达式"
+        if (IDENT_ONLY_RE.matches(v)) {
+            val lower = v.lowercase()
+            if (lower != "self" && lower != "game" && lower != "parent" && lower != "this" && lower != "memory") {
+                return "数组下标必须是数值表达式（$v 不是已定义数值/函数，请写数字或 self.xxx 这类表达式）"
+            }
+        }
+        return null
+    }
+
+    private fun checkRhsLiteralType(expected: String, rhsRaw: String, allowNull: Boolean): String? {
+        val rhs = rhsRaw.trim()
+        if (rhs.equals("null", true)) {
+            return if (allowNull) null else "类型 ${RwMemory.canonicalUser(expected)} 不能设为 null"
+        }
+        val quoted = (rhs.startsWith("\"") && rhs.endsWith("\"")) || (rhs.startsWith("'") && rhs.endsWith("'"))
+        if (quoted) {
+            return if (expected == "string" || expected == "unit") null
+            else "期望 ${RwMemory.canonicalUser(expected)} 类型，得到文本 $rhs"
+        }
+        if (rhs.equals("true", true) || rhs.equals("false", true)) {
+            return if (expected == "bool") null
+            else "期望 ${RwMemory.canonicalUser(expected)} 类型，得到布尔值 $rhs"
+        }
+        if (NUMBER_LITERAL_RE.matches(rhs)) {
+            return if (expected == "number") null
+            else "期望 ${RwMemory.canonicalUser(expected)} 类型，得到数值 $rhs"
+        }
+        // Complex logic expressions / function calls / self.* / memory.*: leave dynamic.
+        return null
+    }
+
+    /** ActionUnitMemoryAction: shrinkArrays names must be number[] / unit[] arrays. */
+    private fun validateShrinkArrays(value: String, doc: RwDocIndex): List<MemErr> {
+        val out = ArrayList<MemErr>()
+        for (seg in splitTopLevel(value, ',')) {
+            val t = seg.text.trim()
+            if (t.isEmpty()) continue
+            if (t.contains('[')) {
+                out.add(MemErr(seg.start, seg.end, "shrinkArrays 只能填写数组变量名，不能使用 [下标]：$t"))
+                continue
+            }
+            if (t.contains('=')) {
+                out.add(MemErr(seg.start, seg.end, "shrinkArrays 不能包含 '='：$t"))
+                continue
+            }
+            if (t.any { it.isWhitespace() || it == '(' || it == ')' || it == '.' }) {
+                out.add(MemErr(seg.start, seg.end, "shrinkArrays 变量名格式错误：$t"))
+                continue
+            }
+            val v = doc.memory(t)
+            if (v == null) {
+                out.add(MemErr(seg.start, seg.end, "未知内存变量：$t（未在 @memory / defineUnitMemory 中定义）"))
+                continue
+            }
+            if (!RwMemory.isArrayType(v.canonical)) {
+                out.add(MemErr(seg.start, seg.end, "内存变量 $t 不是数组类型（当前为 ${RwMemory.canonicalUser(v.canonical)}），shrinkArrays 需要数组"))
+                continue
+            }
+            if (v.canonical != "numberArray" && v.canonical != "unitArray") {
+                out.add(MemErr(seg.start, seg.end, "内存变量 $t 是 ${RwMemory.canonicalUser(v.canonical)}，shrinkArrays 仅支持 number[] / unit[] 数组"))
+            }
+        }
+        return out
+    }
+
+    private fun validateMemoryRefs(
+        value: String,
+        valueStart: Int,
+        lineNo: Int,
+        doc: RwDocIndex,
+        issues: MutableList<RwIssue>,
+    ) {
+        for (m in MEMORY_REF_RE.findAll(value)) {
+            val name = m.groupValues[1]
+            if (doc.memory(name) == null) {
+                val s = valueStart + m.range.first
+                val e = valueStart + m.range.last + 1
+                issues.add(
+                    RwIssue(
+                        lineNo, s, e.coerceAtLeast(s + 1),
+                        "未知内存变量：$name（未在 @memory / defineUnitMemory 中定义）",
+                    )
+                )
+            }
+        }
+    }
+
+    // --------------------------------------------------- copyFromSection graph
+
+    private fun validateCopyFromSectionValue(
+        value: String,
+        section: String,
+        lineNo: Int,
+        slice: ValueSlice,
+        doc: RwDocIndex,
+        issues: MutableList<RwIssue>,
+        edges: MutableList<CopyEdge>,
+    ) {
+        val from = section.lowercase()
+        for (seg in splitTopLevel(value, ',')) {
+            val target = seg.text.trim()
+            if (target.isEmpty()) continue
+            val s = slice.start + seg.start
+            val e = (slice.start + seg.end).coerceAtLeast(s + 1)
+            if (target.any { it.isWhitespace() || it == '[' || it == ']' || it == ':' }) {
+                issues.add(RwIssue(lineNo, s, e, "@copyFromSection 节名格式错误：$target"))
+                continue
+            }
+            val info = doc.section(target)
+            if (info == null) {
+                if (!hasCoreCopyFrom(doc)) {
+                    issues.add(RwIssue(lineNo, s, e, "@copyFromSection 目标节不存在：[$target]"))
+                }
+                continue
+            }
+            if (info.keys.isEmpty()) {
+                issues.add(RwIssue(lineNo, s, e, "@copyFromSection 目标节没有任何键：[$target]"))
+                continue
+            }
+            if (target.lowercase() == from) {
+                issues.add(RwIssue(lineNo, s, e, "@copyFromSection 不能引用自身：[$target]（会循环复制）"))
+                continue
+            }
+            edges.add(CopyEdge(from, target.lowercase(), lineNo, s, e))
+        }
+    }
+
+    private fun validateCopySectionGraph(edges: List<CopyEdge>): List<RwIssue> {
+        val out = ArrayList<RwIssue>()
+        if (edges.isEmpty()) return out
+        val byFrom = edges.groupBy { it.from }
+        fun reaches(from: String, target: String): Boolean {
+            val visited = HashSet<String>()
+            val stack = ArrayDeque<String>()
+            stack.add(from)
+            while (stack.isNotEmpty()) {
+                val cur = stack.removeLast()
+                if (!visited.add(cur)) continue
+                if (cur == target) return true
+                for (e in byFrom[cur].orEmpty()) stack.add(e.to)
+            }
+            return false
+        }
+        fun maxDepth(from: String, visiting: HashSet<String>): Int {
+            if (!visiting.add(from)) return Int.MAX_VALUE
+            var best = 0
+            for (e in byFrom[from].orEmpty()) {
+                val d = maxDepth(e.to, visiting)
+                if (d != Int.MAX_VALUE) best = maxOf(best, 1 + d)
+            }
+            visiting.remove(from)
+            return best
+        }
+        for (e in edges) {
+            if (reaches(e.to, e.from)) {
+                out.add(RwIssue(e.line, e.start, e.end, "@copyFromSection 存在循环引用：${e.from} → ${e.to}"))
+            } else if (maxDepth(e.from, HashSet()) > 10) {
+                out.add(RwIssue(e.line, e.start, e.end, "@copyFromSection 嵌套超过 10 层（最多 10 层）"))
+            }
+        }
+        return out
+    }
+
+    // -------------------------------------------------------- typed references
+
+    private fun hasCoreCopyFrom(doc: RwDocIndex): Boolean {
+        val v = doc.section("core")?.keys?.get("copyfrom")?.value?.trim().orEmpty()
+        return v.isNotEmpty() && !v.equals("IGNORE", true) && !v.equals("NONE", true)
+    }
+
+    private fun turretNames(doc: RwDocIndex): List<String> {
+        val list = doc.sectionsWithPrefixes(listOf("turret_")).map { it.second }
+        return if (list.isEmpty()) listOf("1") else list
+    }
+
+    private fun projectileNames(doc: RwDocIndex): List<String> {
+        val list = doc.sectionsWithPrefixes(listOf("projectile_")).map { it.second }
+        return if (list.isEmpty()) listOf("1") else list
+    }
+
+    private fun validateTurretReference(
+        value: String,
+        section: String,
+        copyFrom: Boolean,
+        lineNo: Int,
+        slice: ValueSlice,
+        doc: RwDocIndex,
+    ): RwIssue? {
+        val v = value.trim()
+        if (v.isEmpty() || v.equals("NONE", true) || v.equals("IGNORE", true)) return null
+        if (v.any { it.isWhitespace() }) {
+            return RwIssue(lineNo, slice.start, slice.end, "炮塔名称不能包含空格：$v")
+        }
+        val cur = section.lowercase()
+        val selfSuffix = if (cur.startsWith("turret_")) cur.substring("turret_".length) else null
+        if (copyFrom && selfSuffix != null && v.equals(selfSuffix, true)) {
+            return RwIssue(lineNo, slice.start, slice.end, "炮塔 copyFrom 不能复制自身：$v（会无限循环）")
+        }
+        val names = turretNames(doc)
+        if (names.none { it.equals(v, true) } && !hasCoreCopyFrom(doc)) {
+            val avail = names.joinToString(", ")
+            return RwIssue(
+                lineNo, slice.start, slice.end,
+                "未找到炮塔：$v（当前文件可用炮塔：$avail；没有 turret_ 节时默认为 1）",
+            )
+        }
+        return null
+    }
+
+    private fun validateTurretCopyFrom(
+        value: String,
+        section: String,
+        lineNo: Int,
+        slice: ValueSlice,
+        doc: RwDocIndex,
+    ): RwIssue? = validateTurretReference(value, section, copyFrom = true, lineNo, slice, doc)
+
+    private fun validateLegArmCopy(
+        value: String,
+        section: String,
+        lineNo: Int,
+        slice: ValueSlice,
+        doc: RwDocIndex,
+    ): RwIssue? {
+        val v = value.trim()
+        val n = v.toIntOrNull()
+            ?: return RwIssue(lineNo, slice.start, slice.end, "值类型错误：需要 integer（Leg/Arm copyFrom 索引），当前为「${value.take(24)}」")
+        val cur = section.lowercase()
+        val prefix = when {
+            cur.startsWith("leg_") -> "leg_"
+            cur.startsWith("arm_") -> "arm_"
+            else -> ""
+        }
+        if (prefix.isEmpty()) return null
+        if (n == 0) return null
+        val count = doc.sectionsWithPrefixes(listOf(prefix)).size
+        if ((n < 1 || n > count) && !hasCoreCopyFrom(doc)) {
+            val range = if (count == 0) "当前文件没有 $prefix 节" else "当前共 $count 个 $prefix 节，索引 1–$count"
+            return RwIssue(
+                lineNo, slice.start, slice.end,
+                "Leg/Arm copyFrom 索引超出范围：$n（$range）",
+            )
+        }
+        // A leg/arm list is loaded before parsing its own @copyFromSection; no self check in source.
+        return null
+    }
+
+    private fun validateReferenceTargets(
+        kind: String,
+        key: String,
+        section: String,
+        value: String,
+        lineNo: Int,
+        slice: ValueSlice,
+        doc: RwDocIndex,
+    ): RwIssue? {
+        val lowerKey = key.lowercase()
+        if (kind == "turret_ref") {
+            val checked = when {
+                section == "core" && lowerKey == "fireturretxatselfondeath" -> true
+                section == "attack" && lowerKey == "setmainturretas" -> true
+                section.startsWith("turret_") && lowerKey in setOf("attachedto", "linkdelaywithturret") -> true
+                (section.startsWith("action_") || section.startsWith("hiddenaction_")) &&
+                    lowerKey in setOf("whenbuilding_rotateto_rotateturretx", "fireturretxatground") -> true
+                section.startsWith("decal_") && lowerKey == "basepositionfromturret" -> true
+                else -> false
+            }
+            if (checked) {
+                val err = validateTurretReference(value, section, copyFrom = false, lineNo, slice, doc)
+                if (err != null) return err
+            }
+        }
+        if (kind == "projectile_ref") {
+            val checked = when {
+                section.startsWith("turret_") && lowerKey in setOf("projectile", "altprojectile") -> true
+                (section.startsWith("action_") || section.startsWith("hiddenaction_")) &&
+                    lowerKey == "fireturretxatground_withprojectile" -> true
+                else -> false
+            }
+            if (checked) {
+                val v = value.trim()
+                if (!v.equals("IGNORE", true)) {
+                    val names = projectileNames(doc)
+                    val zeroAlias = section.lowercase().startsWith("turret_") &&
+                        lowerKey == "projectile" && v == "0" && names == listOf("1")
+                    if (!zeroAlias && names.none { it.equals(v, true) } && !hasCoreCopyFrom(doc)) {
+                        return RwIssue(
+                            lineNo, slice.start, slice.end,
+                            "未找到抛射物：$v（当前文件可用抛射物：${names.joinToString(", ")}；没有 projectile_ 节时默认为 1）",
+                        )
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    // ------------------------------------------------------- cross-key checks
+
+    private fun validateCrossKeySemantics(
+        values: Map<String, Map<String, SectionVal>>,
+    ): List<RwIssue> {
+        val out = ArrayList<RwIssue>()
+        fun sec(name: String): Map<String, SectionVal>? = values[name.lowercase()]
+        fun present(v: SectionVal?): Boolean =
+            v != null && v.value.isNotBlank() && !v.value.equals("IGNORE", true)
+        fun add(v: SectionVal, msg: String) {
+            out.add(RwIssue(v.line, v.start, v.end, "语义错误：$msg"))
+        }
+        fun addAt(v: SectionVal, length: Int, msg: String) {
+            out.add(RwIssue(v.line, v.start, (v.start + length).coerceAtLeast(v.start + 1), "语义错误：$msg"))
+        }
+        fun boolVal(v: SectionVal?): Boolean? = when (v?.value?.trim()?.lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        fun floatVal(v: SectionVal?): Float? {
+            val raw = v?.value?.trim() ?: return null
+            if (raw.contains('$') || raw.contains("{")) return null
+            return raw.toFloatOrNull()
+        }
+        fun secondsVal(v: SectionVal?): Float? {
+            val raw = v?.value?.trim() ?: return null
+            if (raw.contains('$') || raw.contains("{")) return null
+            if (!TIME_RE.matches(raw)) return null
+            val s = if (raw.endsWith("s")) raw.dropLast(1) else raw
+            return s.toFloatOrNull()
+        }
+        fun dynamic(v: SectionVal?): Boolean {
+            val t = v?.value ?: return false
+            return t.contains('$') || t.contains("%{")
+        }
+
+        val core = sec("core")
+        val graphics = sec("graphics")
+        val attack = sec("attack")
+        val ai = sec("ai")
+
+        // strictLevel / techLevel already checked inline; total_frames must be >= 1.
+        graphics?.get("total_frames")?.let { tf ->
+            if (present(tf)) {
+                val n = tf.value.trim().toIntOrNull()
+                if (n != null && n < 1) add(tf, "TOTAL_FRAMES 必须为 1 或更大（当前 $n）")
+            }
+        }
+
+        core?.get("autotriggercooldowntime")?.let { ct ->
+            if (present(ct)) {
+                val t = secondsVal(ct)
+                if (t != null) {
+                    if (t < 0f) {
+                        add(ct, "autoTriggerCooldownTime 不能小于 0")
+                    } else if (t > 120f) {
+                        add(ct, "autoTriggerCooldownTime 不能大于 120 秒")
+                    } else if (t < 5f) {
+                        // Source throws without autoTriggerCooldownTime_allowDangerousHighCPU, but
+                        // the game's own official flare_10s.ini uses 0.1s without the flag, so do
+                        // not flag it as a hard error (待填入 explains the source rule).
+                    }
+                }
+            }
+        }
+
+        core?.let { c ->
+            val switch = boolVal(c["switchpricewithstreamingcost"]) == true
+            if (switch) {
+                c["streamingcost"]?.let { sc ->
+                    if (present(sc)) add(sc, "streamingCost 与 switchPriceWithStreamingCost=true 不能同时使用")
+                }
+                c["resourcerate"]?.let { rr ->
+                    if (present(rr)) {
+                        val f = floatVal(rr)
+                        if (f != null && f != 0f) add(rr, "resourceRate 不能与 switchPriceWithStreamingCost=true 同时使用")
+                    }
+                }
+            }
+            c["cannotbedirectlyattacked"]?.let { cn ->
+                if (boolVal(cn) == true) {
+                    c["canonlybeattackedbyunitswithtags"]?.let { tags ->
+                        if (present(tags)) add(tags, "canNotBeDirectlyAttacked 与 canOnlyBeAttackedByUnitsWithTags 不能同时使用")
+                    }
+                }
+            }
+            val repairUnits = c["canrepairunits"]
+            val repairBuildings = c["canrepairbuildings"]
+            val repairDyn = dynamic(repairUnits) || dynamic(repairBuildings)
+            val canRepair = boolVal(repairUnits) == true || boolVal(repairBuildings) == true
+            if (!repairDyn && !canRepair) {
+                c["canreclaimunitsonlywithtags"]?.let { t ->
+                    if (present(t)) add(t, "canReclaimUnitsOnlyWithTags 需要 canRepairUnits: true 或 canRepairBuildings: true")
+                }
+                c["canrepairunitsonlywithtags"]?.let { t ->
+                    if (present(t)) add(t, "canRepairUnitsOnlyWithTags 需要 canRepairUnits: true 或 canRepairBuildings: true")
+                }
+            }
+            c["maxtransportingunits"]?.let { mt ->
+                if (present(mt)) {
+                    val n = mt.value.trim().toIntOrNull()
+                    if (n != null && n < 0) add(mt, "maxTransportingUnits 不能小于 0（当前 $n）")
+                }
+            }
+        }
+
+        graphics?.let { g ->
+            if (present(g["teamcoloringmode"]) && present(g["teamcolorsusehue"])) {
+                g["teamcolorsusehue"]?.let { add(it, "teamColoringMode 与 teamColorsUseHue 不能同时使用") }
+            }
+        }
+
+        ai?.get("ai_upgradepriority")?.let { p ->
+            if (present(p)) {
+                val f = floatVal(p)
+                if (f != null && f != -1f && (f < 0f || f > 1f)) {
+                    add(p, "ai_upgradePriority 必须在 0–1 之间，或 -1 表示默认")
+                }
+            }
+        }
+
+        // Per-action checks.
+        for ((secName, map) in values) {
+            if (!secName.startsWith("action_") && !secName.startsWith("hiddenaction_")) continue
+            map["forceunloadtransportnow_onlyonslot"]?.let { slot ->
+                if (present(slot)) {
+                    val n = slot.value.trim().toIntOrNull()
+                    if (n != null && n != -1) {
+                        val flag = map["forceunloadtransportnow"]
+                        val fv = boolVal(flag)
+                        if (fv != true && !dynamic(flag)) {
+                            add(slot, "forceUnloadTransportNow_onlyOnSlot 需要 forceUnloadTransportNow: true")
+                        }
+                    }
+                }
+            }
+            map["autotriggeroneventrecursionlimit"]?.let { lim ->
+                if (present(lim)) {
+                    val n = lim.value.trim().toIntOrNull()
+                    if (n != null) {
+                        if (n < 0) add(lim, "autoTriggerOnEventRecursionLimit 不能小于 0")
+                        else if (n > 50) add(lim, "autoTriggerOnEventRecursionLimit 不能大于 50（源码报错上限；范围 0–50）")
+                    }
+                }
+            }
+            if (boolVal(map["switchpricewithstreamingcost"]) == true) {
+                map["streamingcost"]?.let { sc ->
+                    if (present(sc)) add(sc, "streamingCost 与 switchPriceWithStreamingCost=true 不能同时使用")
+                }
+            }
+        }
+
+        // Per-turret checks: altProjectile requires altProjectileCondition.
+        for ((secName, map) in values) {
+            if (!secName.startsWith("turret_")) continue
+            val ap = map["altprojectile"]
+            if (present(ap)) {
+                val cond = map["altprojectilecondition"]
+                if (!present(cond)) add(ap!!, "altProjectile 需要同时设置 altProjectileCondition")
+            }
+        }
+
+        // Per-decal checks: basePositionFromTurret / basePositionFromLegEnd / basePosition exclusive.
+        for ((secName, map) in values) {
+            if (!secName.startsWith("decal_")) continue
+            val fromTurret = map["basepositionfromturret"]
+            val fromLeg = map["basepositionfromlegend"]
+            val basePos = map["baseposition"]
+            if (present(fromTurret) && present(fromLeg)) {
+                add(fromTurret!!, "basePositionFromTurret 与 basePositionFromLegEnd 不能同时使用")
+            }
+            if ((present(fromTurret) || present(fromLeg)) && present(basePos)) {
+                add(basePos!!, "basePosition 不能与 basePositionFromTurret / basePositionFromLegEnd 同时使用")
+            }
+        }
+
+        return out
+    }
     /**
      * Scan `"""` multiline regions. Returns lines to skip completely (delimiter /
      * body lines) and lines whose structural scanning should be skipped (key
@@ -595,7 +1449,22 @@ object RwValidator {
     }
 
     /** Empty values are accepted for free-form strings and unit/code references (official units do this). */
-    private fun allowsEmptyValue(type: String): Boolean {
+    private fun allowsEmptyValue(type: String, kind: String = ""): Boolean {
+        val k = kind.trim().lowercase()
+        if (k.isNotEmpty()) {
+            return when (k) {
+                "string", "string_list", "file", "file_list", "file_enum", "copy_file", "tags",
+                "unit_ref", "unit_ref_list", "turret_ref", "turret_copy_ref", "projectile_ref",
+                "projectile_ref_list", "effect_ref", "effect_ref_list", "action_ref",
+                "action_ref_list", "animation_ref", "animation_ref_list", "resource_ref",
+                "resource_ref_list", "attachment_ref", "attachment_ref_list", "decal_ref",
+                "placement_rule_ref", "section_ref", "bool_effect", "bool_resource",
+                "special", "memory", "memories", "memory_set", "memory_kv", "memory_array_names",
+                "price_list", "resource_setting", "logic_string", "logic_generic",
+                "logic_function", "enum_setting" -> true
+                else -> false
+            }
+        }
         val t = type.trim().lowercase()
         if (t.isEmpty()) return false
         return t.contains("string") || t == "file" || t == "file(s)" || t == "file/enum" ||
@@ -975,66 +1844,173 @@ object RwValidator {
         return false
     }
 
-    private fun validateBooleanLike(value: String): String? {
-        val lv = value.trim().lowercase()
-        if (lv == "true" || lv == "false") return null
-        if (lv == "if" || lv.startsWith("if ") || lv.startsWith("if\t") || lv.startsWith("if(")) return null
-        return "值类型错误：需要 boolean（true / false 或 if 条件表达式），当前为「${value.take(24)}」"
+    private fun validateLogicBoolValue(value: String): String? {
+        val v = value.trim()
+        val lv = v.lowercase()
+        if (lv == "true" || lv == "false" || lv == "1" || lv == "0") return null
+        // `if ...` conditions plus bare boolean expressions (operators / calls / properties / memory refs).
+        if (lv.startsWith("if ") || lv.startsWith("if\t") || lv.startsWith("if(") || lv == "if" ||
+            lv.startsWith("not ") || lv.startsWith("not(")
+        ) return null
+        if (v.any { it == '(' || it == ')' || it == '.' || it == '>' || it == '<' || it == '=' ||
+                it == '!' || it == '&' || it == '|' || it == '?' || it == ' ' || it == '\t' || it == ','
+            }
+        ) return null
+        if (CJK_RE.containsMatchIn(v)) {
+            return "值类型错误：需要 boolean（true / false / LogicBoolean 表达式），当前为「${value.take(24)}」"
+        }
+        // A single bare word (e.g. `maybe`) is not a valid boolean literal / logic expression.
+        if (IDENT_ONLY_RE.matches(v)) {
+            return "值类型错误：需要 boolean（true / false / if 条件或 LogicBoolean 表达式），当前为「${value.take(24)}」"
+        }
+        return "值类型错误：需要 boolean（true / false / LogicBoolean 表达式），当前为「${value.take(24)}」"
+    }
+
+    private fun validateLogicNumberValue(value: String, typeLabel: String): String? {
+        val v = value.trim()
+        if (CJK_RE.containsMatchIn(v) || !LOGIC_SAFE_RE.matches(v)) {
+            return "值类型错误：需要逻辑数值表达式（$typeLabel），当前为「${value.take(24)}」"
+        }
+        if (NUMBER_LITERAL_RE.matches(v)) return null
+        if (v.any { it == '.' || it == '(' || it == ')' || it == '+' || it == '-' || it == '*' ||
+                it == '/' || it == '%' || it == '>' || it == '<' || it == '=' || it == '!' ||
+                it == '&' || it == '|' || it == '?' || it == ' ' || it == '\t' || it == ','
+            }
+        ) return null
+        val lower = v.lowercase()
+        if (lower.startsWith("self") || lower.startsWith("game") || lower.startsWith("parent") ||
+            lower.startsWith("this") || lower.startsWith("unit") || lower.startsWith("memory")
+        ) return null
+        if (IDENT_ONLY_RE.matches(v)) {
+            return "值类型错误：需要逻辑数值表达式（$typeLabel），当前为「${value.take(24)}」"
+        }
+        return null
     }
 
     private fun validateColor(value: String): String? {
         val v = value.trim()
         if (v.startsWith("#")) {
             return if (COLOR_HEX_RE.matches(v)) null else
-                "值类型错误：需要 color（#RGB / #ARGB / #RRGGBB / #AARRGGBB），当前为「${v.take(24)}」"
+                "值类型错误：需要 color（#RRGGBB / #AARRGGBB，Android Color.parseColor 不支持 #RGB/#ARGB），当前为「${v.take(24)}」"
         }
         if (v.lowercase() in COLOR_NAMES) return null
         return "值类型错误：需要 color（#RRGGBB / #AARRGGBB 或颜色名如 white），当前为「${v.take(24)}」"
     }
 
-    private fun validateValue(item: RwItem, key: String, type: String, value: String): String? {
+    private fun validateValue(
+        kind: String,
+        key: String,
+        section: String,
+        item: RwItem,
+        spec: RwSpec?,
+        type: String,
+        value: String,
+    ): String? {
         if (value == "IGNORE") return null
+        val k = kind.trim().lowercase()
         val special = RwCompletion.specialValues()
-        val isStringLike = type.isEmpty() || type.contains("string") || type.contains("file") ||
-            type.contains("path") || type.contains("code name") || type.contains("unit") ||
-            type.contains("enum") || type.contains("special") || type.contains("特殊") ||
-            type.contains("list") || type.contains("tags") || type.contains("memory") ||
-            type.contains("resources") || type.contains("location") || type.contains("eventdata")
-        if (isStringLike && value.lowercase() in special) return null
+        val stringLikeKinds = setOf(
+            "string", "string_list", "file", "file_list", "file_enum", "copy_file", "tags",
+            "unit_ref", "unit_ref_list", "turret_ref", "projectile_ref", "projectile_ref_list",
+            "effect_ref", "effect_ref_list", "action_ref", "action_ref_list", "animation_ref",
+            "animation_ref_list", "resource_ref", "resource_ref_list", "attachment_ref",
+            "attachment_ref_list", "decal_ref", "placement_rule_ref", "section_ref",
+            "bool_effect", "bool_resource", "special", "memory", "memories", "memory_set",
+            "memory_kv", "memory_array_names", "logic_string", "logic_generic", "logic_function",
+            "price_list", "resource_setting", "enum_setting",
+        )
+        if (k in stringLikeKinds && value.lowercase() in special) return null
 
-        return when {
-            type == "integer" -> if (INT_RE.matches(value)) null else
-                "值类型错误：需要 integer（整数），当前为「${value.take(24)}」"
-            type == "integer(s)" || type == "integers" ->
-                validateList(value, "integer 列表") { INT_RE.matches(it) }
-            type == "float" -> if (FLOAT_RE.matches(value)) null else
-                "值类型错误：需要 float（数值，可带 s / ms 后缀），当前为「${value.take(24)}」"
-            type == "time" -> if (TIME_RE.matches(value)) null else
-                "值类型错误：需要 time（秒数，可带 s / ms 后缀，如 0s / 1.5 / 250ms），当前为「${value.take(24)}」"
-            type == "boolean" || type == "logicbooleanean" || type == "logicboolean" || type == "booleanean" ->
-                validateBooleanLike(value)
-            type == "color" -> validateColor(value)
-            type == "price(s)" -> validatePriceList(value, "price(s)")
-            type == "(global) resource code name setting(s)" -> validateResourceSettings(value)
-            type == "enum" -> validateEnum(item, key, value, single = true)
-            type == "enum(s)" -> validateEnum(item, key, value, single = false)
-            type == "boolean/enum" -> {
-                if (value.equals("true", true) || value.equals("false", true)) null
-                else validateEnum(item, key, value, single = true, label = "boolean/enum")
+        return when (k) {
+            "bool", "bool_flag" -> {
+                val lv = value.trim().lowercase()
+                if (lv == "true" || lv == "false" || lv == "1" || lv == "0") null
+                else "值类型错误：需要 boolean（仅 true / false / 1 / 0），当前为「${value.take(24)}」"
             }
-            type == "integer/enum" -> {
-                if (INT_RE.matches(value)) null
-                else validateEnum(item, key, value, single = true, label = "integer/enum")
+            "int" -> {
+                val n = value.trim().toIntOrNull()
+                if (INT_RE.matches(value.trim()) && n != null) null
+                else "值类型错误：需要 integer（32 位静态整数），当前为「${value.take(24)}」"
             }
-            type == "logicinteger" || type == "logicnumber" || type == "logicfloat" -> {
+            "int_list" -> validateList(value, "integer 列表") { INT_RE.matches(it) && it.toIntOrNull() != null }
+            "float" -> {
+                if (FLOAT_RE.matches(value.trim())) null
+                else "值类型错误：需要 float（静态数值，不支持 s/ms 后缀），当前为「${value.take(24)}」"
+            }
+            "time" -> {
+                if (TIME_RE.matches(value.trim())) null
+                else "值类型错误：需要 time（秒数，可带小写 s，如 0s / 1.5 / 5s；不支持 ms），当前为「${value.take(24)}」"
+            }
+            "rate" -> {
+                if (TIME_RE.matches(value.trim())) null
+                else "值类型错误：需要 time / rate（秒数或速率，可带小写 s，如 0s / 1.5 / 5s；不支持 ms），当前为「${value.take(24)}」"
+            }
+            "color" -> validateColor(value)
+            "price_list" -> validatePriceList(value, "price(s)")
+            "resource_setting" -> validateResourceSettings(value)
+            "enum" -> validateEnum(spec, item, key, value, single = true)
+            "enum_list" -> validateEnum(spec, item, key, value, single = false)
+            "bool_enum" -> {
+                val lv = value.trim().lowercase()
+                if (lv == "true" || lv == "false" || lv == "1" || lv == "0") null
+                else validateEnum(spec, item, key, value, single = true, label = "boolean/enum")
+            }
+            "int_enum" -> {
+                if (INT_RE.matches(value.trim())) null
+                else validateEnum(spec, item, key, value, single = true, label = "integer/enum")
+            }
+            "logic_bool" -> validateLogicBoolValue(value)
+            "logic_number" -> validateLogicNumberValue(value, "LogicNumber")
+            "logic_unit" -> {
                 if (CJK_RE.containsMatchIn(value) || !LOGIC_SAFE_RE.matches(value)) {
-                    "值类型错误：需要逻辑数值表达式（${item.type}），当前为「${value.take(24)}」"
+                    "值类型错误：需要逻辑单位表达式（LogicUnit），当前为「${value.take(24)}」"
                 } else null
             }
-            type == "memories" -> RwMemory.validateDefineList(value)
-            type == "enum setting(s)" || type.contains("setting(s)") -> null
-            else -> null
+            "logic_generic", "logic_function" -> {
+                if (CJK_RE.containsMatchIn(value) || !LOGIC_SAFE_RE.matches(value)) {
+                    "值类型错误：需要逻辑表达式，当前为「${value.take(24)}」"
+                } else null
+            }
+            "rect" -> validateRect(value)
+            "enum_setting" -> null
+            "string", "string_list", "file", "file_list", "file_enum", "copy_file", "tags",
+            "unit_ref", "unit_ref_list", "turret_ref", "projectile_ref", "projectile_ref_list",
+            "effect_ref", "effect_ref_list", "action_ref", "action_ref_list", "animation_ref",
+            "animation_ref_list", "resource_ref", "resource_ref_list", "attachment_ref",
+            "attachment_ref_list", "decal_ref", "placement_rule_ref", "special",
+            "memory", "logic_string" -> null
+            "memory_set", "memory_kv", "memory_array_names", "memories", "section_ref",
+            "turret_copy_ref", "leg_arm_copy_index" -> null
+            else -> {
+                // Legacy type fallback (for keys resolved only through the code table).
+                val t = type.trim().lowercase()
+                when {
+                    t == "integer" -> if (INT_RE.matches(value.trim())) null else
+                        "值类型错误：需要 integer（整数），当前为「${value.take(24)}」"
+                    t == "float" -> if (FLOAT_RE.matches(value.trim())) null else
+                        "值类型错误：需要 float（静态数值），当前为「${value.take(24)}」"
+                    t == "time" -> if (TIME_RE.matches(value.trim())) null else
+                        "值类型错误：需要 time（秒数，可带小写 s；不支持 ms），当前为「${value.take(24)}」"
+                    t == "boolean" -> {
+                        val lv = value.trim().lowercase()
+                        if (lv == "true" || lv == "false" || lv == "1" || lv == "0") null
+                        else "值类型错误：需要 boolean（仅 true / false / 1 / 0），当前为「${value.take(24)}」"
+                    }
+                    t == "color" -> validateColor(value)
+                    t == "price(s)" -> validatePriceList(value, "price(s)")
+                    t.startsWith("logic") -> validateLogicBoolValue(value)
+                    else -> null
+                }
+            }
         }
+    }
+
+    private fun validateRect(value: String): String? {
+        val parts = value.split(',').map { it.trim() }
+        if (parts.size != 4 || parts.any { !INT_RE.matches(it) || it.toIntOrNull() == null }) {
+            return "值类型错误：需要 rect（四个整数：左,上,右,下，如 -1,-1,1,1），当前为「${value.take(24)}」"
+        }
+        return null
     }
 
     private fun validateList(value: String, label: String, ok: (String) -> Boolean): String? {
@@ -1072,7 +2048,7 @@ object RwValidator {
                 }
                 continue
             }
-            if (INT_RE.matches(p)) continue
+            if (INT_RE.matches(p) || FLOAT_RE.matches(p)) continue
             return "值类型错误：需要 $label（数值或 资源=数值 / 资源:数值，支持 , 或 | 分隔），当前为「${value.take(24)}」"
         }
         return null
@@ -1085,25 +2061,33 @@ object RwValidator {
     }
 
     /**
-     * Validate enum values against the ASCII option tokens present in the full
-     * code table description (options/可填 lists are English identifiers in the
-     * sheet). Descriptions with no ASCII option tokens skip enum checking to
-     * avoid false positives; complex arguments like func(withTag=x) are skipped.
+     * Validate enum values against the exact constants carried by the source
+     * spec (`spec.arg`, e.g. MovementType) or, when the code table has no
+     * explicit constant list, the ASCII option tokens in the description.
+     * Complex arguments like func(withTag=x) are skipped.
      */
     private fun validateEnum(
-        item: RwItem, key: String, value: String, single: Boolean, label: String = "enum",
+        spec: RwSpec?,
+        item: RwItem,
+        key: String,
+        value: String,
+        single: Boolean,
+        label: String = "enum",
     ): String? {
-        val options = ASCII_WORD_RE.findAll(item.desc)
-            .map { it.value.lowercase() }
-            .toSet()
+        val arg = spec?.arg.orEmpty().trim()
+        val options: Set<String> = if (arg.isNotEmpty()) {
+            arg.split('|').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            ASCII_WORD_RE.findAll(item.desc).map { it.value.lowercase() }.toSet()
+        }
         if (options.isEmpty()) return null
         val parts = if (single) listOf(value.trim()) else value.split(LIST_SPLIT_RE).filter { it.isNotEmpty() }
         if (parts.isEmpty()) return "值类型错误：需要 $label（${item.type}）"
         for (p in parts) {
-            // Complex arguments such as func(withTag=x) or expressions are accepted.
             if (p.any { it == '(' || it == ')' || it == '=' || it == '[' || it == ']' }) continue
             if (p.lowercase() !in options) {
-                return "值类型错误：不是 $key 的有效枚举值（${item.type}），当前为「${p.take(24)}」"
+                val expect = options.joinToString(", ").take(90)
+                return "值类型错误：不是 $key 的有效枚举值（${item.type}；期望：$expect），当前为「${p.take(24)}」"
             }
         }
         return null

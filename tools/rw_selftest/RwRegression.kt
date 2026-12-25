@@ -52,11 +52,11 @@ isBuilder: true
         """
 [effect_test]
 color: white
-lightColor: #8FFF
+lightColor: #88FFFFFF
 drawType: displacement
 stripIndex: projectiles2
 [effect_short]
-color: #abc
+color: #aabbcc
 stripIndex: 7
 [effect_long]
 color: #112233
@@ -102,7 +102,7 @@ shootDelay: 5s
 canAttackFlyingUnits: if not self.flying
 [projectile_1]
 wobbleFrequency: 0.4s
-life: 250ms
+life: 0.25s
 [core]
 buildSpeed: 0s
 name: x
@@ -168,6 +168,8 @@ isVisible: ${'$'}flag
 description: %{self.hp}
 @copyFromSection: action_selectSlot1
 @copyFrom_skipThisSection: true
+[action_selectSlot1]
+text: Select Slot 1
 """.trimIndent(),
     )
 
@@ -385,12 +387,268 @@ private fun validateOfficial(tsvLoaded: Boolean, dirs: List<String>): Int {
     return if (filesWithIssues == 0) 0 else 1
 }
 
+private fun runRw32Checks() {
+    var checks = 0
+    fun ok(cond: Boolean, msg: () -> String) {
+        checks++
+        check(cond, msg)
+    }
+    fun issues(text: String, file: String = "rw32.ini") = RwValidator.validate(file, text)
+
+    // ---- source-derived field specs (section-aware) ----
+    ok(RwFieldSpecs.lookup("core", "maxHp")?.kind == "int") { "core maxHp int" }
+    ok(RwFieldSpecs.lookup("core", "isLocked")?.kind == "bool") { "core isLocked bool" }
+    ok(RwFieldSpecs.lookup("action_a", "isLocked")?.kind == "logic_bool") { "action isLocked logic_bool" }
+    ok(RwFieldSpecs.lookup("core", "buildSpeed")?.kind == "rate") { "core buildSpeed rate" }
+    ok(RwFieldSpecs.lookup("attack", "shootDelay")?.kind == "time") { "attack shootDelay time" }
+    ok(RwFieldSpecs.lookup("projectile_1", "wobbleFrequency")?.kind == "time") { "projectile wobbleFrequency time" }
+    ok(RwFieldSpecs.lookup("projectile_1", "life")?.kind == "time") { "projectile life time" }
+    ok(RwFieldSpecs.lookup("projectile_1", "friendlyFire")?.kind == "bool") { "projectile friendlyFire bool" }
+    ok(RwFieldSpecs.lookup("leg_1", "targetHeightRelative")?.kind == "bool") { "leg targetHeightRelative bool" }
+    ok(RwFieldSpecs.lookup("decal_1", "basePosition")?.kind == "logic_unit") { "decal basePosition logic_unit" }
+    ok(RwFieldSpecs.lookup("core", "footprint")?.kind == "rect") { "core footprint rect" }
+    ok(RwFieldSpecs.lookup("movement", "movementType")?.arg?.contains("OVER_CLIFF_WATER") == true) { "movementType enum arg" }
+    ok(RwFieldSpecs.lookup("action_x", "setUnitMemory")?.kind == "memory_set") { "setUnitMemory spec" }
+    ok(RwFieldSpecs.lookup("action_x", "shrinkArrays")?.kind == "memory_array_names") { "shrinkArrays spec" }
+    ok(RwFieldSpecs.lookup("core", "updateUnitMemory")?.kind == "memory_set") { "updateUnitMemory spec" }
+    ok(RwFieldSpecs.lookup("turret_1", "copyFrom")?.kind == "turret_copy_ref") { "turret copyFrom spec" }
+    ok(RwFieldSpecs.lookup("leg_1", "copyFrom")?.kind == "leg_arm_copy_index") { "leg copyFrom spec" }
+    ok(RwFieldSpecs.lookup("decal_1", "onlyTeam")?.arg?.contains("allyNotOwn") == true) { "decal onlyTeam enum" }
+    ok(RwFieldSpecs.lookup("core", "maxHpp") == null) { "unknown key has no spec" }
+
+    // ---- strict source parser types ----
+    ok(issues("""
+        [core]
+        name: strictTypes
+        price: 1
+        maxHp: 1
+        mass: 1
+        radius: 1
+        isLocked: 1
+        strictLevel: 0
+        buildSpeed: 1s
+        [graphics]
+        image: a.png
+        total_frames: 1
+        teamColoringMode: hueAdd
+        [attack]
+        canAttack: true
+        [movement]
+        movementType: OVER_CLIFF_WATER
+        [effect_a]
+        color: transparent
+        [projectile_1]
+        friendlyFire: 0
+        life: 1.5s
+        wobbleFrequency: 0.5s
+        areaRadius: 10
+        [leg_1]
+        targetHeightRelative: true
+        moveWarmUp: 0.1s
+        targetHeight: 1.5
+    """.trimIndent()).isEmpty()) { "strict source-typed positive fixture: ${issues("""
+        [core]
+        name: strictTypes
+        isLocked: 1
+        buildSpeed: 1s
+    """.trimIndent())}" }
+    ok(issues("[core]\nisLocked: if self.hp > 0\n").any { it.message.contains("需要 boolean（仅") }) { "strict bool rejects logic" }
+    ok(issues("[graphics]\nimageScale: 1s\n").any { it.message.contains("需要 float") }) { "float rejects s suffix" }
+    ok(issues("[core]\nbuildSpeed: 250ms\n").any { it.message.contains("需要 time") }) { "time rejects ms" }
+    ok(issues("[projectile_1]\nlife: 2S\n").any { it.message.contains("需要 time") }) { "time rejects uppercase S" }
+    ok(issues("[effect_a]\ncolor: #abc\n").any { it.message.contains("需要 color") }) { "color rejects #RGB" }
+    ok(issues("[effect_a]\ncolor: #8fff\n").any { it.message.contains("需要 color") }) { "color rejects #ARGB" }
+    ok(issues("[movement]\nmovementType: FLY\n").any { it.message.contains("有效枚举值") }) { "movementType exact enum" }
+    ok(issues("[core]\nfootprint: 1,2,3\n").any { it.message.contains("需要 rect") }) { "rect four ints" }
+    ok(issues("[decal_a]\nframe: maybe\n").any { it.message.contains("逻辑数值表达式") }) { "logic number rejects bare word" }
+    ok(issues("[core]\nisLocked: 0\n").isEmpty()) { "strict bool accepts 0" }
+
+    // ---- memory definitions / writers / shrinkArrays / memory refs ----
+    val memDoc = """
+        [core]
+        name: memUnit
+        defineUnitMemory: boolean ready, number score, unit target, string note, number[] nums, unit[] units, boolean[] flags
+        @memory extra: boolean
+    """.trimIndent()
+    fun withAction(actionBody: String): String = memDoc + "\n[action_a]\n" + actionBody + "\n"
+    ok(issues(memDoc).isEmpty()) { "memory definitions valid: ${issues(memDoc)}" }
+    ok(issues("[core]\ndefineUnitMemory: boolean same\n@memory same: bool\n").isEmpty()) { "boolean/bool canonical same memory type" }
+    ok(issues("[core]\ndefineUnitMemory: boolean same\n@memory same: number\n").any { it.message.contains("不能改为 number") }) { "define/@memory conflict" }
+    ok(issues(memDoc + "\n[action_a]\nsetUnitMemory: ready=true, score=10, target=null, note=\"hi\", nums[0]=5, units[0]=null, units=null, flags[0]=false\n").isEmpty()) {
+        "valid memory writer: ${issues(memDoc + "\n[action_a]\nsetUnitMemory: ready=true, score=10, target=null, note=\"hi\", nums[0]=5, units[0]=null, units=null, flags[0]=false\n")}"
+    }
+    ok(issues(memDoc + "\n[core]\nupdateUnitMemory: ready = true, score = score + 1, nums[0] = 2\n").isEmpty()) {
+        "valid updateUnitMemory: ${issues(memDoc + "\n[core]\nupdateUnitMemory: ready = true, score = score + 1, nums[0] = 2\n")}"
+    }
+    ok(issues(withAction("setUnitMemory: missing=1")).any { it.message.contains("未知内存变量：missing") }) { "memory writer unknown var" }
+    ok(issues(withAction("setUnitMemory: nums=5")).any { it.message.contains("必须使用 nums[下标]=值 或 nums=null") }) { "array needs index" }
+    ok(issues(withAction("setUnitMemory: ready[0]=true")).any { it.message.contains("不是数组类型") }) { "scalar cannot index" }
+    ok(issues(withAction("setUnitMemory: nums[abc]=5")).any { it.message.contains("数组下标必须是数值表达式") }) { "array index bare word" }
+    ok(issues(withAction("setUnitMemory: nums[0]=true")).any { it.message.contains("赋值类型错误") }) { "array element type mismatch" }
+    ok(issues(withAction("setUnitMemory: ready=1")).any { it.message.contains("赋值类型错误") }) { "bool var rejects number literal" }
+    ok(issues(withAction("setUnitMemory: ready=null")).any { it.message.contains("不能设为 null") }) { "bool var cannot null" }
+    ok(issues(withAction("setUnitMemory: ready=true, score+=1")).any { it.message.contains("仅支持 '='") }) { "compound assign unsupported" }
+    ok(issues(withAction("setUnitMemory: ready")).any { it.message.contains("缺少 '='") }) { "memory writer missing =" }
+    ok(issues(withAction("setUnitMemory: ready=")).any { it.message.contains("缺少值") }) { "memory writer missing value" }
+    ok(issues(withAction("sendMessageWithData: data1=hello, other=5")).isEmpty()) { "generic key-value writer allows undefined keys: ${issues(withAction("sendMessageWithData: data1=hello, other=5"))}" }
+    ok(issues(withAction("shrinkArrays: nums, units")).isEmpty()) { "shrinkArrays valid" }
+    ok(issues(withAction("shrinkArrays: flags")).any { it.message.contains("仅支持 number[] / unit[]") }) { "shrinkArrays bool array rejected" }
+    ok(issues(withAction("shrinkArrays: ready")).any { it.message.contains("不是数组类型") }) { "shrinkArrays scalar rejected" }
+    ok(issues(withAction("shrinkArrays: missing")).any { it.message.contains("未知内存变量：missing") }) { "shrinkArrays unknown" }
+    ok(issues(withAction("shrinkArrays: nums[0]")).any { it.message.contains("不能使用 [下标]") }) { "shrinkArrays no index" }
+    ok(issues(withAction("isLocked: if memory.ready and memory.extra and memory.score > 1")).isEmpty()) {
+        "logic memory refs valid: ${issues(withAction("isLocked: if memory.ready and memory.extra and memory.score > 1"))}"
+    }
+    ok(issues(withAction("isLocked: if memory.nope")).any { it.message.contains("未知内存变量：nope") }) { "logic memory ref unknown" }
+
+    // ---- @copyFromSection indexing/cycle ----
+    ok(issues("[core]\nname: t\n[action_a]\ntext: A\n[action_b]\n@copyFromSection: action_a\n").isEmpty()) { "copyFromSection valid" }
+    ok(issues("[core]\nname: t\n[action_b]\n@copyFromSection: action_missing\n").any { it.message.contains("目标节不存在") }) { "copyFromSection missing" }
+    ok(issues("[core]\nname: t\n[action_empty]\n[action_b]\n@copyFromSection: action_empty\n").any { it.message.contains("没有任何键") }) { "copyFromSection empty" }
+    ok(issues("[core]\nname: t\n[action_a]\ntext: A\n[action_a]\n").isEmpty()) { "duplicate section header tolerated for copy?" }
+    ok(issues("[core]\nname: t\n[action_a]\n@copyFromSection: action_a\n").any { it.message.contains("不能引用自身") }) { "copyFromSection self" }
+    ok(issues("[core]\nname: t\n[action_a]\ntext: A\n[action_b]\n@copyFromSection: action_a\n[action_c]\n@copyFromSection: action_b\n[action_d]\n@copyFromSection: action_c\n").isEmpty()) { "copyFromSection chain valid" }
+    ok(issues("[core]\nname: t\n[action_a]\n@copyFromSection: action_b\n[action_b]\n@copyFromSection: action_a\n").any { it.message.contains("循环引用") }) { "copyFromSection cycle" }
+    val chain = StringBuilder("[core]\nname: t\n")
+    for (i in 0..11) {
+        chain.append("[action_").append(i).append("]\n")
+        if (i < 11) chain.append("@copyFromSection: action_").append(i + 1).append("\n") else chain.append("text: end\n")
+    }
+    ok(issues(chain.toString()).any { it.message.contains("超过 10 层") }) { "copyFromSection depth limit" }
+
+    // ---- turret / projectile / leg-arm references ----
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\nprojectile: 1\naltProjectile: 1\naltProjectileCondition: if self.hp > 0\n[turret_2]\nx: 0\ny: 0\ncopyFrom: 1\n[projectile_1]\nspeed: 1\n").isEmpty()) {
+        "turret refs valid: ${issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\nprojectile: 1\naltProjectile: 1\naltProjectileCondition: if self.hp > 0\n[turret_2]\nx: 0\ny: 0\ncopyFrom: 1\n[projectile_1]\nspeed: 1\n")}"
+    }
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\n[turret_2]\nx: 0\ny: 0\ncopyFrom: 2\n").any { it.message.contains("不能复制自身") }) { "turret copy self" }
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\n[turret_2]\nx: 0\ny: 0\ncopyFrom: 9\n").any { it.message.contains("未找到炮塔：9") }) { "turret copy missing" }
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\nprojectile: 9\n[projectile_1]\nspeed: 1\n").any { it.message.contains("未找到抛射物：9") }) { "turret projectile missing" }
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\naltProjectile: 1\n[projectile_1]\nspeed: 1\n").any { it.message.contains("altProjectileCondition") }) { "altProjectile requires condition" }
+    ok(issues("[core]\nname: t\n[leg_1]\nx: 0\ny: 0\n[leg_2]\nx: 0\ny: 0\ncopyFrom: 1\n").isEmpty()) { "leg copyFrom valid" }
+    ok(issues("[core]\nname: t\n[leg_1]\nx: 0\ny: 0\n[leg_2]\nx: 0\ny: 0\ncopyFrom: 5\n").any { it.message.contains("索引超出范围") }) { "leg copyFrom range" }
+    ok(issues("[core]\nname: t\nfireTurretXAtSelfOnDeath: NONE\n").isEmpty()) { "fireTurret NONE" }
+    ok(issues("[core]\nname: t\nfireTurretXAtSelfOnDeath: 9\n").any { it.message.contains("未找到炮塔：9") }) { "fireTurret missing" }
+    ok(issues("[core]\nname: t\n[attack]\ncanAttack: true\nsetMainTurretAs: 9\n[turret_1]\nx: 0\ny: 0\n").any { it.message.contains("未找到炮塔：9") }) { "setMainTurretAs missing" }
+
+    // ---- cross-key semantic constraints ----
+    ok(issues("[core]\nname: t\n[graphics]\ntotal_frames: 0\n").any { it.message.contains("TOTAL_FRAMES") }) { "total_frames >= 1" }
+    ok(issues("[core]\nname: t\nautoTriggerCooldownTime: -1s\n").any { it.message.contains("不能小于 0") }) { "cooldown negative" }
+    ok(issues("[core]\nname: t\nautoTriggerCooldownTime: 130\n").any { it.message.contains("不能大于 120") }) { "cooldown > 120" }
+    ok(issues("[core]\nname: t\nswitchPriceWithStreamingCost: true\nstreamingCost: 100\n").any { it.message.contains("streamingCost 与 switchPriceWithStreamingCost") }) { "streamingCost conflict" }
+    ok(issues("[core]\nname: t\nswitchPriceWithStreamingCost: true\nresourceRate: 1\n").any { it.message.contains("resourceRate 不能与 switchPriceWithStreamingCost") }) { "resourceRate conflict" }
+    ok(issues("[core]\nname: t\nswitchPriceWithStreamingCost: true\nresourceRate: 0\n").isEmpty()) { "switchPrice with resourceRate 0 ok" }
+    ok(issues("[core]\nname: t\ncanNotBeDirectlyAttacked: true\ncanOnlyBeAttackedByUnitsWithTags: tagA\n").any { it.message.contains("不能同时使用") }) { "canNotBeDirectlyAttacked conflict" }
+    ok(issues("[core]\nname: t\ncanReclaimUnitsOnlyWithTags: tagA\n").any { it.message.contains("canReclaimUnitsOnlyWithTags 需要") }) { "reclaim tags require repair" }
+    ok(issues("[core]\nname: t\ncanRepairUnits: true\ncanReclaimUnitsOnlyWithTags: tagA\n").isEmpty()) { "reclaim tags with repair ok" }
+    ok(issues("[core]\nname: t\ncanRepairUnitsOnlyWithTags: tagA\n").any { it.message.contains("canRepairUnitsOnlyWithTags 需要") }) { "repair tags require repair" }
+    ok(issues("[core]\nname: t\nmaxTransportingUnits: -1\n").any { it.message.contains("maxTransportingUnits 不能小于 0") }) { "maxTransportingUnits >= 0" }
+    ok(issues("[core]\nname: t\n[graphics]\nteamColoringMode: hueAdd\nteamColorsUseHue: true\n").any { it.message.contains("teamColoringMode 与 teamColorsUseHue") }) { "teamColoringMode conflict" }
+    ok(issues("[core]\nname: t\n[ai]\nai_upgradePriority: 1.5\n").any { it.message.contains("ai_upgradePriority") }) { "ai_upgradePriority range" }
+    ok(issues("[core]\nname: t\n[ai]\nai_upgradePriority: -1\n").isEmpty()) { "ai_upgradePriority -1 ok" }
+    ok(issues("[core]\nname: t\n[action_a]\nforceUnloadTransportNow_onlyOnSlot: 1\n").any { it.message.contains("forceUnloadTransportNow_onlyOnSlot 需要") }) { "onlyOnSlot requires flag" }
+    ok(issues("[core]\nname: t\n[action_a]\nforceUnloadTransportNow: true\nforceUnloadTransportNow_onlyOnSlot: 1\n").isEmpty()) { "onlyOnSlot with flag ok" }
+    ok(issues("[core]\nname: t\n[action_a]\nautoTriggerOnEvent: tookDamage\nautoTriggerOnEventRecursionLimit: 60\n").any { it.message.contains("autoTriggerOnEventRecursionLimit") }) { "recursion limit > 50" }
+    ok(issues("[core]\nname: t\n[action_a]\nswitchPriceWithStreamingCost: true\nstreamingCost: 100\n").any { it.message.contains("streamingCost 与 switchPriceWithStreamingCost") }) { "action streamingCost conflict" }
+    ok(issues("[core]\nname: t\n[turret_1]\nx: 0\ny: 0\naltProjectile: 1\naltProjectileCondition: if self.hp > 0\n[projectile_1]\nspeed: 1\n").isEmpty()) { "altProjectile with condition" }
+    ok(issues("[core]\nname: t\n[decal_a]\nbasePositionFromTurret: 1\nbasePositionFromLegEnd: 1\n[turret_1]\nx: 0\ny: 0\n").any { it.message.contains("不能同时使用") }) { "decal basePosition conflict" }
+    ok(issues("[core]\nname: t\n[hiddenAction_a]\nisVisible: true\nisVisible: false\n").any { it.message.contains("不允许重复键") }) { "hiddenAction duplicate always error" }
+    ok(issues("[core]\nname: t\n[canBuild_a]\nname: tank\nname: builder\n").any { it.message.contains("不允许重复键") }) { "canBuild duplicate always error" }
+    ok(issues("[core]\nstrictLevel: 0\nname: a\nname: b\n").isEmpty()) { "strictLevel 0 duplicate allowed" }
+    ok(issues("[core]\nstrictLevel: 1\nname: a\nname: b\n").any { it.message.contains("重复的代码名") }) { "strictLevel 1 duplicate error" }
+
+    // ---- 待填入 with current-file index ----
+    val docText = """
+        [core]
+        name: myUnit
+        defineUnitMemory: boolean ready, number score, unit target, string note, number[] nums, unit[] units, boolean[] flags
+        @memory extra: bool
+        [action_a]
+        text: A
+        [action_b]
+        @copyFromSection: action_a
+        [turret_1]
+        x: 0
+        [turret_2]
+        x: 0
+        [projectile_1]
+        speed: 1
+        [effect_boom]
+        life: 1
+        [resource_gold]
+        displayName: Gold
+    """.trimIndent()
+    val doc = RwDocIndex.parse(docText)
+    val secFill = RwFieldFill.analyzeLine("@copyFromSection: ", 19, null, "action_b", doc)
+    ok(secFill != null && secFill.typeLabel == "复制节") { "copyFromSection fill type: $secFill" }
+    ok(secFill!!.options.map { it.value }.containsAll(listOf("core", "action_a", "turret_1", "effect_boom"))) {
+        "copyFromSection options index current file: ${secFill.options.map { it.value }}"
+    }
+    ok(secFill.options.none { it.value == "action_b" }) { "copyFromSection excludes self" }
+    ok(RwFieldFill.analyzeLine("@copyFrom_skipThisSection: ", 28, null, "action_a", doc)?.typeLabel == "布尔值") { "copyFrom skip fill" }
+
+    val memFill = RwFieldFill.analyzeLine("setUnitMemory: ", 15, null, "action_a", doc)
+    ok(memFill != null && memFill.typeLabel == "内存赋值") { "memory set fill type: $memFill" }
+    val memOpts = memFill!!.options.map { it.value }
+    ok(memOpts.containsAll(listOf("ready=true", "score=0", "target=null", "nums[0]=0", "nums=null", "units[0]=null", "units=null", "flags[0]=true", "flags=null"))) {
+        "memory set options index current variables: $memOpts"
+    }
+    ok(memFill.hint.contains("已定义 8 个内存变量")) { "memory set hint count: ${memFill.hint}" }
+    val updFill = RwFieldFill.analyzeLine("updateUnitMemory: ", 19, null, "core", doc)
+    ok(updFill != null && updFill.typeLabel == "内存赋值" && updFill.options.any { it.value == "ready=true" }) { "updateUnitMemory fill: $updFill" }
+    val kvFill = RwFieldFill.analyzeLine("sendMessageWithData: ", 20, null, "action_a", doc)
+    ok(kvFill != null && kvFill.typeLabel == "数据键值" && kvFill.options.any { it.value.startsWith("ready=") } && kvFill.options.any { it.value == "key=value" }) {
+        "sendMessageWithData fill: $kvFill"
+    }
+    val shrFill = RwFieldFill.analyzeLine("shrinkArrays: ", 14, null, "action_a", doc)
+    ok(shrFill != null && shrFill.typeLabel == "数组内存名") { "shrinkArrays fill type: $shrFill" }
+    val shrOpts = shrFill!!.options.map { it.value }
+    ok(shrOpts.containsAll(listOf("nums", "units")) && !shrOpts.contains("flags") && !shrOpts.contains("ready")) {
+        "shrinkArrays options only number/unit arrays: $shrOpts"
+    }
+    val logicFill = RwFieldFill.analyzeLine("isLocked: ", 10, null, "action_a", doc)
+    ok(logicFill != null && logicFill.typeLabel == "逻辑表达式") { "logic bool fill type: $logicFill" }
+    val logicOpts = logicFill!!.options.map { it.value }
+    ok(logicOpts.containsAll(listOf("true", "false", "memory.ready", "memory.extra", "memory.flags")) &&
+        !logicOpts.contains("memory.score")) { "logic bool memory var options: $logicOpts" }
+    val numFill = RwFieldFill.analyzeLine("setBodyRotation: ", 17, null, "action_a", doc)
+    ok(numFill != null && numFill.typeLabel == "逻辑数值表达式" && numFill.options.any { it.value == "memory.score" } && numFill.options.none { it.value == "memory.ready" }) {
+        "logic number memory var options: ${numFill?.options}"
+    }
+    val tcopy = RwFieldFill.analyzeLine("copyFrom: ", 10, null, "turret_2", doc)
+    ok(tcopy != null && tcopy.typeLabel == "炮塔引用" && tcopy.options.map { it.value } == listOf("1")) { "turret copyFrom runtime fill: $tcopy" }
+    val tproj = RwFieldFill.analyzeLine("projectile: ", 12, null, "turret_1", doc)
+    ok(tproj != null && tproj.typeLabel == "抛射物引用" && tproj.options.any { it.value == "1" }) { "turret projectile fill: $tproj" }
+    val unitFill = RwFieldFill.analyzeLine("textAddUnitName: ", 17, null, "action_a", doc)
+    ok(unitFill != null && unitFill.options.any { it.value == "myUnit" && it.group == "当前单位" }) { "unit fill current unit: ${unitFill?.options}" }
+    val enumFill = RwFieldFill.analyzeLine("movementType: ", 14, null, "movement", null)
+    ok(enumFill != null && enumFill.typeLabel == "枚举" && enumFill.options.map { it.value }.containsAll(listOf("NONE", "LAND", "OVER_CLIFF_WATER"))) {
+        "enum fill values: $enumFill"
+    }
+    val timeFill = RwFieldFill.analyzeLine("life: ", 6, null, "projectile_1", null)
+    ok(timeFill != null && timeFill.typeLabel == "时间（秒）" && timeFill.hint.contains("不支持 ms") && timeFill.options.any { it.value == "0s" }) {
+        "time fill hint: $timeFill"
+    }
+    val floatFill = RwFieldFill.analyzeLine("imageScale: ", 12, null, "graphics", null)
+    ok(floatFill != null && floatFill.typeLabel == "数值" && floatFill.hint.contains("不支持 s/ms")) { "float fill hint: $floatFill" }
+    val boolFill = RwFieldFill.analyzeLine("isLocked: ", 10, null, "core", null)
+    ok(boolFill != null && boolFill.typeLabel == "布尔值" && boolFill.hint.contains("1 / 0")) { "strict bool fill hint: $boolFill" }
+    val copyFileFill = RwFieldFill.analyzeLine("copyFrom: ", 10, null, "core", null)
+    ok(copyFileFill != null && copyFileFill.typeLabel == "复制文件路径" && copyFileFill.options.any { it.value == "ROOT:common.ini" }) { "copy file fill: $copyFileFill" }
+    val priceFill = RwFieldFill.analyzeLine("price: ", 7, null, "core", doc)
+    ok(priceFill != null && priceFill.options.any { it.value == "gold=100" }) { "price fill current resources: ${priceFill?.options}" }
+    val fillResult = RwFieldFill.fillLine("@copyFromSection: ", secFill, "action_a")
+    ok(fillResult.first.trim() == "@copyFromSection: action_a") { "copyFromSection fillLine: ${fillResult.first}" }
+
+    println("RW32 checks=$checks ok")
+}
+
 fun main(args: Array<String>) {
-    if (args.isEmpty()) {
-        println("usage: RwRegressionKt <rw_codes.tsv> [official dirs...]")
+    if (args.size < 2) {
+        println("usage: RwRegressionKt <rw_codes.tsv> <rw_field_specs.tsv> [official dirs...]")
         return
     }
     RwCompletion.loadTableFromTsv(File(args[0]).readText(Charsets.UTF_8))
+    RwFieldSpecs.loadFromTsv(File(args[1]).readText(Charsets.UTF_8))
 
     // Completion lookup sanity: section-aware duplicate key types.
     check(RwCompletion.lookupKey("drawType", "effect_x")?.type == "enum") { "effect drawType should be enum" }
@@ -570,13 +828,15 @@ fun main(args: Array<String>) {
         val defMem = RwFieldFill.analyzeLine("defineUnitMemory: ", 18)
         check(defMem != null && defMem.typeLabel == "内存定义列表" && defMem.options.isNotEmpty()) { "defineUnitMemory fill: $defMem" }
         check(RwFieldFill.analyzeLine("setUnitMemory: ", 15)?.typeLabel == "内存赋值") { "setUnitMemory hint" }
-        check(RwFieldFill.analyzeLine("updateUnitMemory: ", 19)?.typeLabel == "内存定义列表") { "updateUnitMemory hint" }
+        check(RwFieldFill.analyzeLine("updateUnitMemory: ", 19)?.typeLabel == "内存赋值") { "updateUnitMemory hint: ${RwFieldFill.analyzeLine("updateUnitMemory: ", 19)}" }
         check(RwFieldFill.analyzeLine("@memory ready", 13)?.options?.isEmpty() == true) { "bare @memory shows format hint only" }
         check(RwAnnotations.describe("@memory ready: boolean").contains("内存定义 ready") && RwAnnotations.describe("@memory ready: number[]").contains("数值数组")) { "memory annotation" }
         println("MEMORY_DEF checks=18 ok")
     } finally {
         modDir.deleteRecursively()
     }
+
+    runRw32Checks()
 
     var failed = 0
     val cases = buildCases()
@@ -597,6 +857,6 @@ fun main(args: Array<String>) {
         }
     }
     println("REGRESSION cases=${cases.size} failed=$failed")
-    val officialFailed = if (args.size > 1) validateOfficial(true, args.drop(1)) else 0
+    val officialFailed = if (args.size > 2) validateOfficial(true, args.drop(2)) else 0
     if (failed > 0 || officialFailed > 0) kotlin.system.exitProcess(1)
 }

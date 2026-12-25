@@ -103,6 +103,7 @@ fun EditorScreen(state: AppState) {
     val editorRef = remember { mutableStateOf<CodeEditorView?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val hostView = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(Unit) { RwCompletion.ensureLoaded(context) }
     var searchEdit by remember { mutableStateOf<EditText?>(null) }
 
     // Leaving the editor (back to browser / activity destroyed) must not leave the
@@ -175,26 +176,29 @@ fun EditorScreen(state: AppState) {
         val rev = meta?.revision
         if (!rwFile || rev == null) {
             diagnostics = emptyList()
+            editorRef.value?.setRwDocIndex(null)
             editorRef.value?.setDiagnostics(emptyList())
             return@LaunchedEffect
         }
         val docId = tab.docId
         val fileName = tab.path.ifEmpty { tab.title }
-        val issues = withContext(Dispatchers.Default) {
+        val result = withContext(Dispatchers.Default) {
             try {
                 val count = NativeBridge.nativeDocCharCount(docId)
                 if (count <= 0 || count > 600_000) {
-                    emptyList()
+                    Pair(emptyList<RwIssue>(), null as RwDocIndex?)
                 } else {
                     val text = NativeBridge.nativeGetText(docId, 0, count)
-                    RwValidator.validate(fileName, text)
+                    val ctx = RwDocIndex.parse(text)
+                    Pair(RwValidator.validate(fileName, text, ctx), ctx)
                 }
             } catch (e: Exception) {
-                emptyList()
+                Pair(emptyList<RwIssue>(), null as RwDocIndex?)
             }
         }
-        diagnostics = issues
-        editorRef.value?.setDiagnostics(issues)
+        diagnostics = result.first
+        editorRef.value?.setRwDocIndex(result.second)
+        editorRef.value?.setDiagnostics(result.first)
     }
 
     // 「待填入」面板只要在屏幕上（折叠或展开都算）就通知这里为 true，代码检查悬浮面板

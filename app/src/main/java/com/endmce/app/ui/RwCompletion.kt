@@ -63,6 +63,7 @@ object RwCompletion {
     fun hasCjk(s: String): Boolean = cjkRegex.containsMatchIn(s)
 
     fun ensureLoaded(context: Context) {
+        sContext = context.applicationContext
         if (loaded) return
         var tsv: String? = null
         try {
@@ -71,6 +72,10 @@ object RwCompletion {
             // Missing asset simply disables completion.
         }
         if (tsv != null) loadTableFromTsv(tsv)
+        try {
+            RwFieldSpecs.ensureLoaded(context)
+        } catch (_: Throwable) {
+        }
     }
 
     /**

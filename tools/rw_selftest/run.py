@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TSV = ROOT / "app" / "src" / "main" / "assets" / "rw_codes.tsv"
+SPECS = ROOT / "app" / "src" / "main" / "assets" / "rw_field_specs.tsv"
 MAIN = ROOT / "app" / "src" / "main" / "java" / "com" / "endmce" / "app" / "ui"
 HARNESS = Path(__file__).resolve().parent / "RwRegression.kt"
 
@@ -109,6 +110,8 @@ def main():
             str(MAIN / "RwUnitCatalog.kt"),
             str(MAIN / "RwPathResolver.kt"),
             str(MAIN / "RwMemory.kt"),
+            str(MAIN / "RwFieldSpecs.kt"),
+            str(MAIN / "RwDocIndex.kt"),
             str(MAIN / "RwAnnotations.kt"),
             str(MAIN / "RwUnitTemplate.kt"),
             str(MAIN / "RwFieldFill.kt"),
@@ -128,7 +131,7 @@ def main():
         run_cp = os.pathsep.join([str(out_jar), stdlib, android_jar])
         cmd = [
             "java", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", run_cp,
-            "com.endmce.app.ui.RwRegressionKt", str(TSV), *targets,
+            "com.endmce.app.ui.RwRegressionKt", str(TSV), str(SPECS), *targets,
         ]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         print(r.stdout, end="")

@@ -1,0 +1,1329 @@
+core	name	string		
+core	altNames	string_list		
+core	class	string		"""CustomUnitMetadata"""
+core	strictLevel	int		0
+core	price	price_list		
+core	mass	int		
+core	techLevel	int		1
+core	buildSpeed	rate		1
+core	radius	int		
+core	isBio	bool		false
+core	isBug	bool		false
+core	isBuilder	bool		
+core	streamingCost	price_list		
+core	switchPriceWithStreamingCost	bool		false
+core	maxHp	int		
+core	selfRegenRate	float		0
+core	maxShield	int		0
+core	startShieldAtZero	bool		false
+core	shieldRegen	float		0.25
+core	energyMax	float		0
+core	startEnergyAtZero	bool		false
+core	energyRegen	float		0
+core	energyRegenWhenRecharging	float		
+core	energyStartingPercentage	float		1
+core	energyNeedsToRechargeToFull	bool		false
+core	energyDisplayName	string		
+core	armour	float		0
+core	armourMinDamageToKeep	float		1
+core	borrowResourcesWhileAlive	price_list		
+core	borrowResourcesWhileBuilt	price_list		
+core	generation_resources	price_list		
+core	generation_active	logic_bool		true
+core	generation_credits	int		0
+core	generation_delay	int		40
+core	showInEditor	bool		true
+core	displayText	string		
+core	displayText_[Language]	string		
+core	displayDescription	string		
+core	displayDescription_[Language]	string		
+core	displayLocaleKey	string_list		
+core	displayRadius	int		
+core	uiTargetRadius	float		f3
+core	shieldRenderRadius	int		
+core	shieldDisplayOnlyDeflection	bool		false
+core	shieldDeflectionDisplayRate	float		4
+core	showOnMinimap	bool		true
+core	showOnMinimapToEnemies	bool		
+core	showActionsWithMixedSelectionIfOtherUnitsHaveTag	tags		
+core	isBuilding	bool		false
+core	footprint	rect		
+core	constructionFootprint	rect		
+core	displayFootprint	rect		
+core	buildingSelectionOffset	int		0
+core	buildingToFootprintOffsetX	float		10
+core	buildingToFootprintOffsetY	float		10
+core	placeOnlyOnResPool	bool		false
+core	selfBuildRate	rate		0
+core	ignoreInUnitCapCalculation	bool		
+core	copyFrom	copy_file		
+core	dont_load	bool		false
+core	overrideAndReplace	string_list		
+core	overrideResourceLoadPath	string		
+core	logIfCreditResourceUsed	bool		false
+core	onNewMapSpawn	enum	emptyResourcePools_asNeutral|emptyOrOccupiedResourcePools_asNeutral|mapCenter_asNeutral|mapCenter_eachActiveTeam|spawnPoint_eachActiveTeam	
+core	globalScale	float		1
+core	isLocked	bool		false
+core	isLockedIfGameModeNoNuke	bool		false
+core	experimental	bool		false
+core	stayNeutral	bool		false
+core	createOnNeutralTeam	bool		false
+core	createNeutral	bool		false
+core	createOnAggressiveTeam	bool		false
+core	tags	string_list		
+core	defineUnitMemory	memories		
+core	@memory	memory		
+core	updateUnitMemory	memory_set		
+core	updateUnitMemoryRate	time		60
+core	fogOfWarSightRange	int		15
+core	fogOfWarSightRangeWhileNotBuilt	int		-1
+core	softCollisionOnAll	int		0
+core	disableAllUnitCollisions	bool		false
+core	availableInDemo	bool		true
+core	isUnrepairableUnit	bool		false
+core	isUnselectable	bool		false
+core	isUnselectableAsTarget	bool		
+core	isPickableStartingUnit	bool		false
+core	startFallingWhenStartingUnit	bool		false
+core	soundOnAttackOrder	file_list		
+core	soundOnMoveOrder	file_list		
+core	soundOnNewSelection	file_list		
+core	canNotBeDirectlyAttacked	bool		false
+core	canNotBeDamaged	bool		
+core	canNotBeGivenOrdersByPlayer	bool		false
+core	canOnlyBeAttackedByUnitsWithTags	tags		
+core	allowCaptureWhenNeutralByAI	bool		false
+core	transportSlotsNeeded	int		1
+core	maxTransportingUnits	int		0
+core	transportUnitsRequireTag	string_list		
+core	transportUnitsRequireMovementType	enum_list	NONE|LAND|BUILDING|AIR|WATER|HOVER|OVER_CLIFF|OVER_CLIFF_WATER	
+core	transportUnitsBlockAirAndWaterUnits	bool		
+core	transportUnitsKeepBuiltUnits	logic_bool		false
+core	transportUnitsCanUnloadUnits	logic_bool		
+core	transportUnitsAddUnloadOption	bool		
+core	transportUnitsUnloadDelayBetweenEachUnit	time		30
+core	transportUnitsKillOnDeath	logic_bool		true
+core	transportUnitsHealBy	float		0
+core	transportUnitsBlockOtherTransports	bool		true
+core	whileNeutralTransportAnyTeam	bool		false
+core	whileNeutralConvertToTransportedTeam	bool		false
+core	convertToNeutralIfNotTransporting	bool		false
+core	transportUnitsOnTeamChangeKeepCurrentTeam	bool		
+core	transportUnitsEachUnitAlwaysUsesSingleSlot	bool		false
+core	transportUnitsKeepWaypoints	logic_bool		false
+core	resourceRate	float		0
+core	similarResourcesHaveTag	tags		
+core	resourceMaxConcurrentReclaimingThis	int		MAX_VALUE
+core	reclaimPrice	price_list		
+core	canReclaimResources	bool		false
+core	canReclaimResourcesNextSearchRange	int		500
+core	canReclaimResourcesOnlyWithTags	tags		
+core	resourceReclaimMultiplier	float		1
+core	nanoUnbuildSpeed	float		1
+core	canRepairBuildings	bool		false
+core	canRepairUnits	bool		false
+core	autoRepair	bool		false
+core	canReclaimUnitsOnlyWithTags	tags		
+core	canRepairUnitsOnlyWithTags	tags		
+core	nanoRange	int		-1
+core	nanoRepairSpeed	float		0.2
+core	nanoBuildSpeed	float		1
+core	nanoReclaimSpeed	float		
+core	nanoRangeForRepairIsMelee	bool		false
+core	nanoRangeForReclaimIsMelee	bool		false
+core	nanoRangeForRepair	int		-1
+core	nanoRangeForReclaim	int		-1
+core	nanoFactorySpeed	float		1
+core	extraBuildRangeWhenBuildingThis	float		0
+core	builtFrom_#_name	string_list		
+core	builtFrom_#_pos	float		
+core	builtFrom_#_forceNano	bool		
+core	builtFrom_#_isLocked	logic_bool		
+core	builtFrom_#_isLockedMessage	string		
+core	builtFrom_name	string_list		
+core	builtFrom_pos	float		
+core	builtFrom_forceNano	bool		
+core	builtFrom_isLocked	logic_bool		
+core	builtFrom_isLockedMessage	string		
+core	exit_x	float		0
+core	exit_y	float		9
+core	exit_dirOffset	float		
+core	exit_heightOffset	float		0
+core	exit_moveAwayAmount	float		70
+core	exitHeightIgnoreParent	bool		false
+core	dieOnConstruct	bool		false
+core	dieOnZeroEnergy	bool		false
+core	numBitsOnDeath	int		i
+core	fireOnDeath	int		0
+core	nukeOnDeath	bool		false
+core	nukeOnDeathRange	float		250
+core	nukeOnDeathDamage	float		5400
+core	nukeOnDeathDisableWhenNoNuke	bool		false
+core	fireTurretXAtSelfOnDeath	turret_ref	turret_	
+core	explodeOnDeath	bool		true
+core	explodeOnDeathGroundCollision	bool		
+core	effectOnDeath	effect_ref_list	effect_	
+core	effectOnDeathGroundCollision	effect_ref_list	effect_	
+core	explodeOnDeathGroundCollosion	bool		true
+core	effectOnDeathGroundCollosion	effect_ref_list	effect_	
+core	unitsSpawnedOnDeath	string_list		
+core	unitsSpawnedOnDeath_setToTeamOfLastAttacker	bool		false
+core	hideScorchMark	bool		false
+core	soundOnDeath	file_list		
+core	explodeTypeOnDeath	enum	verysmall|small|normal|large|largeUnit|building|buildingNoShockwaveOrSmoke|verylargeBuilding	
+core	effectOnDeathIfUnbuilt	effect_ref_list	effect_	
+core	disableDeathOnZeroHp	bool		false
+core	autoTriggerCooldownTime	time		60
+core	autoTriggerCooldownTime_allowDangerousHighCPU	bool		false
+core	autoTriggerCheckWhileNotBuilt	bool		false
+core	autoTriggerCheckRate	enum	everyFrame|every4Frames|every8Frames	
+core	action_#_[actionKey]	special		
+core	canBuild_#_[canBuildKey]	special		
+canBuild_NAME	name	string_list		
+canBuild_NAME	pos	float		
+canBuild_NAME	tech	int		
+canBuild_NAME	forceNano	bool		
+canBuild_NAME	isVisible	logic_bool		
+canBuild_NAME	isLocked	logic_bool		
+canBuild_NAME	isLockedMessage	string		
+canBuild_NAME	isLockedMessage_[Language]	string		
+canBuild_NAME	isLockedAlt	logic_bool		
+canBuild_NAME	isLockedAltMessage	string		
+canBuild_NAME	isLockedAlt2	logic_bool		
+canBuild_NAME	isLockedAlt2Message	string		
+canBuild_NAME	addResources	price_list		
+canBuild_NAME	price	price_list		
+canBuild_NAME	isGuiBlinking	logic_bool		
+canBuild_NAME	extraLagHidingInUI	bool		
+canBuild_NAME	type	string		
+graphics	image	file		
+graphics	image_back	file		
+graphics	image_back_always_use_full_image	bool		false
+graphics	image_wreak	file		
+graphics	image_shield	file		
+graphics	image_offsetX	int		0
+graphics	image_offsetY	int		0
+graphics	image_offsetH	float		0
+graphics	isVisible	logic_bool		
+graphics	isVisibleToEnemies	bool		true
+graphics	teamColorsUseHue	bool		
+graphics	teamColoringMode	enum	disabled|hueShift|hueAdd|pureGreen	
+graphics	scaleImagesTo	float		-1
+graphics	imageScale	float		1
+graphics	drawLayer	enum		
+graphics	whenBeingBuiltMakeTransparentTill	float		1
+graphics	icon_zoomed_out	file		
+graphics	icon_zoomed_out_neverShow	bool		false
+graphics	icon_build	file		
+graphics	image_floatingPointSize	bool		false
+graphics	showSelectionIndicator	bool		true
+graphics	image_turret	file		
+graphics	turretImageScale	float		1
+graphics	teamColorsOnTurret	bool		false
+graphics	scaleTurretImagesTo	float		-1
+graphics	lock_body_rotation_with_main_turret	bool		false
+graphics	lock_leg_rotation_with_main_turret	bool		false
+graphics	image_shadow	file_enum		"""NONE"""
+graphics	shadowOffsetX	float		0
+graphics	shadowOffsetY	float		0
+graphics	image_shadow_frames	bool		false
+graphics	lock_shadow_rotation_with_main_turret	bool		
+graphics	total_frames	int		1
+graphics	default_frame	int		0
+graphics	frame_width	int		-1
+graphics	frame_height	int		-1
+graphics	splastEffect	bool		false
+graphics	dustEffect	bool		false
+graphics	splastEffectReverse	bool		true
+graphics	dustEffectReverse	bool		true
+graphics	movementEffect	effect_ref_list	effect_	
+graphics	movementEffectReverse	effect_ref_list	effect_	
+graphics	movementEffectRate	float		11
+graphics	movementEffectReverseFlipEffects	bool		false
+graphics	repairEffect	effect_ref_list	effect_	
+graphics	repairEffectAtTarget	effect_ref_list	effect_	
+graphics	repairEffectRate	float		5
+graphics	reclaimEffect	effect_ref_list	effect_	
+graphics	reclaimEffectAtTarget	effect_ref_list	effect_	
+graphics	reclaimEffectRate	float		5
+graphics	rotate_with_direction	bool		true
+graphics	animation_direction_useMainTurret	bool		
+graphics	animation_direction_units	float		
+graphics	animation_direction_strideX	int		
+graphics	animation_direction_strideY	int		
+graphics	animation_direction_starting	float		
+graphics	disableLowHpFire	bool		
+graphics	disableLowHpSmoke	bool		
+graphics	showTransportBar	bool		true
+graphics	showHealthBar	bool		true
+graphics	showHealthBarChanges	bool		true
+graphics	showEnergyBar	bool		true
+graphics	showShieldBar	bool		true
+graphics	showQueueBar	bool		true
+graphics	showShotDelayBar	bool		true
+graphics	imageSmoothing	bool		false
+graphics	imageSmoothingWhenZoomedIn	bool		false
+graphics	animation_TYPE_[animationKey]	special		
+attack	maxAttackRange	float		
+attack	canAttack	bool		
+attack	canAttackFlyingUnits	logic_bool		false
+attack	canAttackLandUnits	logic_bool		false
+attack	canAttackUnderwaterUnits	logic_bool		false
+attack	canAttackNotTouchingWaterUnits	logic_bool		
+attack	canOnlyAttackUnitsWithTags	tags		
+attack	canOnlyAttackUnitsWithoutTags	tags		
+attack	setMainTurretAs	turret_ref	turret_	
+attack	turretMultiTargeting	bool		false
+attack	isMelee	bool		false
+attack	meleeEngangementDistance	float		
+attack	turretRotateWithBody	bool		true
+attack	attackMovement	string		"""normal"""
+attack	dieOnAttack	bool		false
+attack	removeOnAttack	bool		false
+attack	isFixedFiring	bool		false
+attack	aimOffsetSpread	float		0.6
+attack	stopTargetingAfterFiring	bool		false
+attack	disablePassiveTargeting	bool		false
+attack	showRangeUIGuide	bool		
+attack	shootDelayMultiplier	float		1
+attack	shootDamageMultiplier	float		1
+attack	turretSize	float		1
+attack	turretTurnSpeed	float		8
+attack	shootDelay	time		50
+attack	attackMovementSpeed	float		1
+attack	attackMovementSpread	float		1
+turret_NAME	x	float		
+turret_NAME	y	float		
+turret_NAME	height	float		
+turret_NAME	copyFrom	turret_copy_ref	turret_	
+turret_NAME	projectile	projectile_ref	projectile_	
+turret_NAME	altProjectile	projectile_ref	projectile_	
+turret_NAME	altProjectileCondition	logic_bool		
+turret_NAME	barrelX	float		
+turret_NAME	barrelY	float		
+turret_NAME	barrelHeight	float		
+turret_NAME	size	float		
+turret_NAME	turnSpeed	float		
+turret_NAME	turnSpeedAcceleration	float		
+turret_NAME	turnSpeedDeceleration	float		
+turret_NAME	idleDir	float		
+turret_NAME	idleDirReversing	float		
+turret_NAME	shouldResetTurret	bool		
+turret_NAME	idleSweepAngle	float		
+turret_NAME	idleSweepDelay	float		
+turret_NAME	idleSweepSpeed	float		
+turret_NAME	idleSweepCondition	logic_bool		
+turret_NAME	idleSweepAddRandomDelay	float		
+turret_NAME	idleSweepAddRandomAngle	float		
+turret_NAME	attachedTo	turret_ref	turret_	
+turret_NAME	slave	bool		
+turret_NAME	isMainNanoTurret	bool		
+turret_NAME	energyUsage	float		
+turret_NAME	resourceUsage	price_list		
+turret_NAME	delay	time		
+turret_NAME	linkDelayWithTurret	turret_ref	turret_	
+turret_NAME	warmup	time		
+turret_NAME	warmupCallDownRate	float		
+turret_NAME	warmupNoReset	bool		
+turret_NAME	warmupShootDelayTransfer	float		
+turret_NAME	onShoot_freezeBodyMovementFor	time		
+turret_NAME	barrelOffsetX_onOddShots	float		
+turret_NAME	yAxisScaling	float		
+turret_NAME	canShoot	bool		
+turret_NAME	canAttack	bool		
+turret_NAME	canAttackFlyingUnits	logic_bool		
+turret_NAME	canAttackLandUnits	logic_bool		
+turret_NAME	canAttackUnderwaterUnits	logic_bool		
+turret_NAME	canAttackNotTouchingWaterUnits	logic_bool		
+turret_NAME	canOnlyAttackUnitsWithTags	tags		
+turret_NAME	canOnlyAttackUnitsWithoutTags	tags		
+turret_NAME	canAttackCondition	logic_bool		
+turret_NAME	clearTurretTargetAfterFiring	bool		
+turret_NAME	limitingRange	float		
+turret_NAME	limitingAngle	float		
+turret_NAME	limitingMinRange	float		
+turret_NAME	canAttackMaxAngle	float		
+turret_NAME	interceptProjectiles_withTags	string_list		
+turret_NAME	interceptProjectiles_andTargetingGroundUnderDistance	float		
+turret_NAME	interceptProjectiles_andUnderDistance	float		
+turret_NAME	interceptProjectiles_andOverHeight	float		
+turret_NAME	laserDefenceEnergyUse	float		
+turret_NAME	aimOffsetSpread	float		
+turret_NAME	invisible	logic_bool		
+turret_NAME	image	file		
+turret_NAME	image_applyTeamColors	bool		
+turret_NAME	image_drawOffsetX	float		
+turret_NAME	image_drawOffsetY	float		
+turret_NAME	chargeEffectImage	file		
+turret_NAME	warmupStartEffect	effect_ref_list	effect_	
+turret_NAME	shoot_sound	file_list		
+turret_NAME	shoot_sound_vol	float		
+turret_NAME	shoot_flame	effect_ref_list	effect_	
+turret_NAME	shoot_light	color		
+turret_NAME	idleSpin	float		
+turret_NAME	onShoot_playAnimation	animation_ref_list	animation_	
+turret_NAME	onShoot_triggerActions	action_ref_list	action_|hiddenAction_	
+turret_NAME	unloadUpToXUnitsAndGiveAttackOrder	int		
+turret_NAME	recoilOffset	float		
+turret_NAME	recoilOutTime	float		
+turret_NAME	recoilReturnTime	time		
+turret_NAME	showRangeUIGuide	bool		
+projectile_NAME	life	time		
+projectile_NAME	delayedStartTimer	time		
+projectile_NAME	interceptProjectile_removeTargetLifeOnly	bool		
+projectile_NAME	deflectionPower	float		
+projectile_NAME	explodeOnEndOfLife	bool		
+projectile_NAME	autoTargetingOnDeadTarget	bool		
+projectile_NAME	autoTargetingOnDeadTargetRange	float		
+projectile_NAME	autoTargetingOnDeadTargetLead	float		
+projectile_NAME	unloadUpToXUnitsFromSource	int		
+projectile_NAME	teleportSource	bool		
+projectile_NAME	spawnUnit	unit_ref_list		
+projectile_NAME	convertHitToSourceTeam	bool		
+projectile_NAME	tags	string_list		
+projectile_NAME	flameWeapon	bool		
+projectile_NAME	spawnProjectilesOnEndOfLife	projectile_ref_list	projectile_	
+projectile_NAME	spawnProjectilesOnExplode	projectile_ref_list	projectile_	
+projectile_NAME	spawnProjectilesOnCreate	projectile_ref_list	projectile_	
+projectile_NAME	directDamage	int		
+projectile_NAME	areaDamage	int		
+projectile_NAME	areaRadius	int		
+projectile_NAME	areaDamageNoFalloff	bool		
+projectile_NAME	areaRadiusFromEdge	bool		
+projectile_NAME	areaExpandTime	float		
+projectile_NAME	areaHitAirAndLandAtSameTime	bool		
+projectile_NAME	areaHitUnderwaterAlways	bool		
+projectile_NAME	areaIgnoreUnitsCloserThan	float		
+projectile_NAME	buildingDamageMultiplier	float		
+projectile_NAME	shieldDamageMultiplier	float		
+projectile_NAME	shieldDefectionMultiplier	float		
+projectile_NAME	hullDamageMultiplier	float		
+projectile_NAME	ignoreParentShootDamageMultiplier	bool		
+projectile_NAME	armourIgnoreAmount	float		
+projectile_NAME	friendlyFire	bool		
+projectile_NAME	mutatorX_ifUnitWithTags	string_list		
+projectile_NAME	mutatorX_ifUnitWithoutTags	string_list		
+projectile_NAME	mutatorX_directDamageMultiplier	float		
+projectile_NAME	mutatorX_areaDamageMultiplier	float		
+projectile_NAME	mutatorX_changedExplodeEffect	effect_ref_list	effect_	
+projectile_NAME	mutatorX_addResourcesDirectHit	resource_ref_list	resource_|global_resource_	
+projectile_NAME	mutatorX_addResourcesAreaHit	resource_ref_list	resource_|global_resource_	
+projectile_NAME	targetGround	bool		
+projectile_NAME	targetGroundSpread	float		
+projectile_NAME	targetGround_includeTargetHeight	bool		
+projectile_NAME	targetGroundHeightOffset	float		
+projectile_NAME	speed	float		
+projectile_NAME	targetSpeed	float		
+projectile_NAME	targetSpeedAcceleration	float		
+projectile_NAME	ballistic	bool		
+projectile_NAME	ballistic_delaymove_height	float		
+projectile_NAME	ballistic_height	float		
+projectile_NAME	speedSpread	float		
+projectile_NAME	instant	bool		
+projectile_NAME	instantReuseLast	bool		
+projectile_NAME	instantReuseLast_alsoChangeTurretAim	bool		
+projectile_NAME	instantReuseLast_keepAreaDamageList	bool		
+projectile_NAME	disableLeadTargeting	bool		
+projectile_NAME	leadTargetingSpeedCalculation	float		
+projectile_NAME	initialUnguidedSpeedHeight	float		
+projectile_NAME	initialUnguidedSpeedX	float		
+projectile_NAME	initialUnguidedSpeedY	float		
+projectile_NAME	gravity	float		
+projectile_NAME	trueGravity	float		
+projectile_NAME	turnSpeed	float		
+projectile_NAME	turnSpeedWhenNear	float		
+projectile_NAME	wobbleAmplitude	float		
+projectile_NAME	wobbleFrequency	time		
+projectile_NAME	pushForce	float		
+projectile_NAME	pushVelocity	float		
+projectile_NAME	moveWithParent	bool		
+projectile_NAME	sweepOffset	float		
+projectile_NAME	sweepSpeed	float		
+projectile_NAME	sweepOffsetFromTargetRadius	float		
+projectile_NAME	retargetingInFlight	bool		
+projectile_NAME	retargetingInFlightSearchDelay	float		
+projectile_NAME	retargetingInFlightSearchRange	float		
+projectile_NAME	retargetingInFlightSearchLead	float		
+projectile_NAME	retargetingInFlightSearchOnlyTags	tags		
+projectile_NAME	color	color		
+projectile_NAME	teamColorRatio	float		
+projectile_NAME	teamColorRatio_sourceRatio	float		
+projectile_NAME	invisible	bool		
+projectile_NAME	image	file		
+projectile_NAME	shadowFrame	int		
+projectile_NAME	shadowImage	file		
+projectile_NAME	drawType	int		
+projectile_NAME	drawSize	float		
+projectile_NAME	frame	int		
+projectile_NAME	hitSound	bool		
+projectile_NAME	explodeEffect	effect_ref_list	effect_	
+projectile_NAME	explodeEffectOnShield	effect_ref_list	effect_	
+projectile_NAME	drawUnderUnits	bool		
+projectile_NAME	effectOnCreate	effect_ref_list	effect_	
+projectile_NAME	shouldRevealFog	bool		
+projectile_NAME	alwaysVisibleInFog	bool		
+projectile_NAME	nukeWeapon	bool		
+projectile_NAME	trailEffect	bool_effect		
+projectile_NAME	trailEffectRate	float		
+projectile_NAME	lightSize	float		
+projectile_NAME	lightColor	color		
+projectile_NAME	lightCastOnGround	bool		
+projectile_NAME	largeHitEffect	bool		
+projectile_NAME	lightingEffect	bool		
+projectile_NAME	laserEffect	bool		
+projectile_NAME	beamImage	file		
+projectile_NAME	beamImageOffsetRate	float		
+projectile_NAME	beamImageStart	file		
+projectile_NAME	beamImageEnd	file		
+projectile_NAME	beamImageStartRotated	bool		
+projectile_NAME	beamImageEndRotated	bool		
+movement	movementType	enum	NONE|LAND|BUILDING|AIR|WATER|HOVER|OVER_CLIFF|OVER_CLIFF_WATER	
+movement	moveSpeed	float		1
+movement	moveAccelerationSpeed	float		1
+movement	moveDecelerationSpeed	float		1
+movement	reverseSpeedPercentage	float		0.6
+movement	landOnGround	bool_enum		"""false"""
+movement	targetHeight	float		f4
+movement	targetHeightDrift	float		f5
+movement	startingHeightOffset	float		0
+movement	maxTurnSpeed	float		1
+movement	turnAcceleration	float		1
+movement	moveSlidingMode	bool		false
+movement	moveIgnoringBody	bool		false
+movement	moveSlidingDir	int		-1
+movement	joinsGroupFormations	bool		true
+movement	ignoreMoveOrders	bool		
+movement	moveYAxisScaling	float		1
+movement	slowDeathFall	bool		false
+movement	slowDeathFallSmoke	bool		true
+movement	heightChangeRate	float		
+movement	fallingAcceleration	float		
+movement	fallingAccelerationDead	float		
+ai	useAsBuilder	bool		
+ai	useAsTransport	bool		
+ai	useAsAttacker	bool		true
+ai	useAsHarvester	bool		
+ai	disableUse	bool		false
+ai	ai_upgradePriority	float		
+ai	buildPriority	float		0.05
+ai	noneInBaseExtraPriority	float		
+ai	noneGlobalExtraPriority	float		
+ai	nonInBaseExtraPriority	float		0.04
+ai	nonGlobalExtraPriority	float		0
+ai	recommendedInEachBaseNum	int		0
+ai	recommendedInEachBasePriorityIfUnmet	float		0.5
+ai	upgradedFrom	string		
+ai	maxGlobal	int		-1
+ai	maxEachBase	int		
+ai	notPassivelyTargetedByOtherUnits	bool		false
+ai	lowPriorityTargetForOtherUnits	bool		false
+ai	whenUsingAsHarvester_recommendedInEachBase	int		-1
+ai	whenUsingAsHarvester_recommendedGlobal	int		-1
+ai	whenUsingAsHarvester_includeOtherHarvesterCounts	bool		false
+ai	onlyUseAsHarvester_ifBaseHasUnitTagged	tags		
+leg_#	x	float		
+arm_#	x	float		
+leg_#	y	float		
+arm_#	y	float		
+leg_#	alpha	float		
+arm_#	alpha	float		
+leg_#	copyFrom	leg_arm_copy_index		
+arm_#	copyFrom	leg_arm_copy_index		
+leg_#	attach_x	float		
+arm_#	attach_x	float		
+leg_#	attach_y	float		
+arm_#	attach_y	float		
+leg_#	rotateSpeed	float		
+arm_#	rotateSpeed	float		
+leg_#	endDirOffset	float		
+arm_#	endDirOffset	float		
+leg_#	lockMovement	bool		
+arm_#	lockMovement	bool		
+leg_#	heightSpeed	float		
+arm_#	heightSpeed	float		
+leg_#	moveSpeed	float		
+arm_#	moveSpeed	float		
+leg_#	moveWarmUp	time		
+arm_#	moveWarmUp	time		
+leg_#	holdDisMin	float		
+arm_#	holdDisMin	float		
+leg_#	holdDisMax	float		
+arm_#	holdDisMax	float		
+leg_#	holdDisMin_maxMovingLegs	int		
+arm_#	holdDisMin_maxMovingLegs	int		
+leg_#	hold_moveOnlyIfFurthest	bool		
+arm_#	hold_moveOnlyIfFurthest	bool		
+leg_#	holdDisMin_checkNeighbours	bool		
+arm_#	holdDisMin_checkNeighbours	bool		
+leg_#	hardLimit	float		
+arm_#	hardLimit	float		
+leg_#	estimatingPositionMultiplier	float		
+arm_#	estimatingPositionMultiplier	float		
+leg_#	hidden	logic_bool		
+arm_#	hidden	logic_bool		
+leg_#	image_end	file		
+arm_#	image_end	file		
+leg_#	image_end_shadow	file		
+arm_#	image_end_shadow	file		
+leg_#	image_end_teamColors	bool		
+arm_#	image_end_teamColors	bool		
+leg_#	image_foot	file		
+arm_#	image_foot	file		
+leg_#	image_foot_shadow	file		
+arm_#	image_foot_shadow	file		
+leg_#	image_middle	file		
+arm_#	image_middle	file		
+leg_#	image_leg	file		
+arm_#	image_leg	file		
+leg_#	liftingHeightOffset	float		
+arm_#	liftingHeightOffset	float		
+leg_#	targetHeight	float		
+arm_#	targetHeight	float		
+leg_#	targetHeightRelative	bool		
+arm_#	targetHeightRelative	bool		
+leg_#	image_middle_teamColors	bool		
+arm_#	image_middle_teamColors	bool		
+leg_#	draw_foot_on_top	bool		
+arm_#	draw_foot_on_top	bool		
+leg_#	drawOverBody	bool		
+arm_#	drawOverBody	bool		
+leg_#	drawUnderAllUnits	bool		
+arm_#	drawUnderAllUnits	bool		
+leg_#	drawDirOffset	float		
+arm_#	drawDirOffset	float		
+leg_#	dust_effect	bool		
+arm_#	dust_effect	bool		
+leg_#	spinRate	float		
+arm_#	spinRate	float		
+leg_#	favourOppositeSideNeighbours	bool		
+arm_#	favourOppositeSideNeighbours	bool		
+leg_#	drawLegWhenZoomedOut	bool		
+arm_#	drawLegWhenZoomedOut	bool		
+leg_#	drawFootWhenZoomedOut	bool		
+arm_#	drawFootWhenZoomedOut	bool		
+leg_#	explodeOnDeath	bool		
+arm_#	explodeOnDeath	bool		
+leg_#	resetAngle	float		
+arm_#	resetAngle	float		
+attachment_NAME	x	float		
+attachment_NAME	y	float		
+attachment_NAME	height	float		
+attachment_NAME	lockDir	bool		
+attachment_NAME	idleDir	float		
+attachment_NAME	idleDirReversing	float		
+attachment_NAME	isVisible	bool		
+attachment_NAME	onCreateSpawnUnitOf	unit_ref		
+attachment_NAME	canBeAttackedAndDamaged	bool		
+attachment_NAME	isUnselectable	bool		
+attachment_NAME	isUnselectableAsTarget	bool		
+attachment_NAME	lockLegMovement	bool		
+attachment_NAME	freezeLegMovement	bool		
+attachment_NAME	showMiniHp	bool		
+attachment_NAME	hideHp	bool		
+attachment_NAME	hidden	bool		
+attachment_NAME	keepAliveWhenParentDies	bool		
+attachment_NAME	setDrawLayerOnTop	bool		
+attachment_NAME	setDrawLayerOnBottom	bool		
+attachment_NAME	addTransportedUnits	bool		
+attachment_NAME	lockRotation	bool		
+attachment_NAME	rotateWithParent	bool		
+attachment_NAME	resetRotationWhenNotAttacking	bool		
+attachment_NAME	deattachIfWantingToMove	bool		
+attachment_NAME	unloadInCurrentPosition	bool		
+attachment_NAME	prioritizeParentsMainTarget	bool		
+attachment_NAME	alwaysAllowedToAttackParentsMainTarget	bool		
+attachment_NAME	onlyAttackParentsMainTarget	bool		
+attachment_NAME	canAttack	bool		
+attachment_NAME	onParentTeamChangeKeepCurrentTeam	bool		
+attachment_NAME	smoothlyBlendPositionWhenExistingUnitAdded	bool		
+attachment_NAME	keepWaypointsNeedingMovement	bool		
+attachment_NAME	showAllActionsFrom	logic_bool		
+attachment_NAME	createIncompleteIfParentIs	bool		
+attachment_NAME	onConvertKeepExistingUnitInSameSlot	bool		
+attachment_NAME	redirectDamageToParent	bool		
+attachment_NAME	redirectDamageToParent_shieldOnly	bool		
+effect_NAME	life	float		
+effect_NAME	lifeRandom	float		
+effect_NAME	alsoEmitEffectsOnDeath	effect_ref_list	effect_	
+effect_NAME	alsoEmitEffects	effect_ref_list	effect_	
+effect_NAME	ifSpawnFailsEmitEffects	effect_ref_list	effect_	
+effect_NAME	alsoPlaySound	file_list		
+effect_NAME	createWhenOffscreen	bool		
+effect_NAME	createWhenZoomedOut	bool		
+effect_NAME	createWhenOverLiquid	bool		
+effect_NAME	createWhenOverLand	bool		
+effect_NAME	spawnChance	float		
+effect_NAME	showInFog	bool		
+effect_NAME	delayedStartTimer	time		
+effect_NAME	delayedStartTimerRandom	float		
+effect_NAME	liveAfterAttachedDies	bool		
+effect_NAME	priority	enum		
+effect_NAME	attachedToUnit	bool		
+effect_NAME	alwayStartDirAtZero	bool		
+effect_NAME	atmospheric	bool		
+effect_NAME	physics	bool		
+effect_NAME	physicsGravity	float		
+effect_NAME	xOffsetRelative	float		
+effect_NAME	yOffsetRelative	float		
+effect_NAME	xOffsetRelativeRandom	float		
+effect_NAME	yOffsetRelativeRandom	float		
+effect_NAME	xOffsetAbsolute	float		
+effect_NAME	yOffsetAbsolute	float		
+effect_NAME	xOffsetAbsoluteRandom	float		
+effect_NAME	yOffsetAbsoluteRandom	float		
+effect_NAME	xSpeedRelative	float		
+effect_NAME	ySpeedRelative	float		
+effect_NAME	xSpeedRelativeRandom	float		
+effect_NAME	ySpeedRelativeRandom	float		
+effect_NAME	xSpeedAbsolute	float		
+effect_NAME	ySpeedAbsolute	float		
+effect_NAME	xSpeedAbsoluteRandom	float		
+effect_NAME	ySpeedAbsoluteRandom	float		
+effect_NAME	hOffset	float		
+effect_NAME	hOffsetRandom	float		
+effect_NAME	hSpeed	float		
+effect_NAME	hSpeedRandom	float		
+effect_NAME	dirOffset	float		
+effect_NAME	dirOffsetRandom	float		
+effect_NAME	dirSpeed	float		
+effect_NAME	dirSpeedRandom	float		
+effect_NAME	pivotOffset	float		
+effect_NAME	pivotOffsetRandom	float		
+effect_NAME	frameIndex	int		
+effect_NAME	frameIndexRandom	int		
+effect_NAME	stripIndex	int_enum		
+effect_NAME	image	file		
+effect_NAME	imageShadow	file		
+effect_NAME	scaleTo	float		
+effect_NAME	scaleFrom	float		
+effect_NAME	color	color		
+effect_NAME	teamColorRatio	float		
+effect_NAME	drawType	enum		
+effect_NAME	drawUnderUnits	bool		
+effect_NAME	fadeInTime	float		
+effect_NAME	fadeOut	bool		
+effect_NAME	alpha	float		
+effect_NAME	trailEffect	effect_ref_list	effect_	
+effect_NAME	trailEffectRate	time		
+effect_NAME	shadow	bool		
+effect_NAME	frame_width	int		
+effect_NAME	frame_height	int		
+effect_NAME	total_frames	int		
+effect_NAME	animateFrameStart	int		
+effect_NAME	animateFrameEnd	int		
+effect_NAME	animateFramePingPong	bool		
+effect_NAME	animateFrameSpeed	time		
+effect_NAME	animateFrameSpeedRandom	time		
+effect_NAME	animateFrameLooping	bool		
+effect_NAME	animateFrameStartRandomAdd	int		
+animation_NAME	onActions	enum_list		
+animation_NAME	onActionsQueuedUnitPlayAt	float		
+animation_NAME	blendIn	rate		
+animation_NAME	blendOut	rate		
+animation_NAME	pingPong	bool		
+animation_NAME	playbackRate	logic_number		
+animation_NAME	KeyframeTimeScale	float		
+animation_NAME	arm#_[time]	string_list		
+animation_NAME	leg#_[time]	string_list		
+animation_NAME	body_[time]	string_list		
+animation_NAME	effect#_[time]	string_list		
+animation_NAME	turret#_[time]	string_list		
+animation_NAME	direction_useMainTurret	bool		
+animation_NAME	direction_units	float		
+animation_NAME	direction_strideX	int		
+animation_NAME	direction_strideY	int		
+animation_NAME	direction_starting	float		
+animation_NAME	start	int		
+animation_NAME	end	int		
+animation_NAME	scale_start	float		
+animation_NAME	scale_end	float		
+animation_NAME	speed	float		
+action_NAME	text	string		
+hiddenAction_NAME	text	string		
+action_NAME	textPostFix	string		
+hiddenAction_NAME	textPostFix	string		
+action_NAME	text_[Language]	string		
+hiddenAction_NAME	text_[Language]	string		
+action_NAME	description	string		
+hiddenAction_NAME	description	string		
+action_NAME	description_[Language]	string		
+hiddenAction_NAME	description_[Language]	string		
+action_NAME	displayType	enum	none|rally|upgrade|queueUnit|building|action|infoOnly|infoOnlyNoBox|infoOnlyStockpile	
+hiddenAction_NAME	displayType	enum	none|rally|upgrade|queueUnit|building|action|infoOnly|infoOnlyNoBox|infoOnlyStockpile	
+action_NAME	displayRemainingStockpile	bool		
+hiddenAction_NAME	displayRemainingStockpile	bool		
+action_NAME	pos	float		
+hiddenAction_NAME	pos	float		
+action_NAME	iconImage	file		
+hiddenAction_NAME	iconImage	file		
+action_NAME	iconExtraImage	file		
+hiddenAction_NAME	iconExtraImage	file		
+action_NAME	iconExtraColor	color		
+hiddenAction_NAME	iconExtraColor	color		
+action_NAME	iconExtraIsVisible	logic_bool		
+hiddenAction_NAME	iconExtraIsVisible	logic_bool		
+action_NAME	unitShownInUI	unit_ref		
+hiddenAction_NAME	unitShownInUI	unit_ref		
+action_NAME	setBuilt	float		
+hiddenAction_NAME	setBuilt	float		
+action_NAME	guiBuildUnit	unit_ref		
+hiddenAction_NAME	guiBuildUnit	unit_ref		
+action_NAME	tags	string_list		
+hiddenAction_NAME	tags	string_list		
+action_NAME	id	string		
+hiddenAction_NAME	id	string		
+action_NAME	aiTags	string_list		
+hiddenAction_NAME	aiTags	string_list		
+action_NAME	textAddUnitName	unit_ref		
+hiddenAction_NAME	textAddUnitName	unit_ref		
+action_NAME	descriptionAddFromUnit	unit_ref		
+hiddenAction_NAME	descriptionAddFromUnit	unit_ref		
+action_NAME	descriptionAddUnitStats	unit_ref		
+hiddenAction_NAME	descriptionAddUnitStats	unit_ref		
+action_NAME	unitShownInUIWithHpBar	bool		
+hiddenAction_NAME	unitShownInUIWithHpBar	bool		
+action_NAME	unitShownInUIWithProgressBar	bool		
+hiddenAction_NAME	unitShownInUIWithProgressBar	bool		
+action_NAME	price	price_list		
+hiddenAction_NAME	price	price_list		
+action_NAME	isActive	logic_bool		
+hiddenAction_NAME	isActive	logic_bool		
+action_NAME	isVisible	logic_bool		
+hiddenAction_NAME	isVisible	logic_bool		
+action_NAME	isLocked	logic_bool		
+hiddenAction_NAME	isLocked	logic_bool		
+action_NAME	isLockedMessage	string		
+hiddenAction_NAME	isLockedMessage	string		
+action_NAME	isLockedAlt	logic_bool		
+hiddenAction_NAME	isLockedAlt	logic_bool		
+action_NAME	isLockedAltMessage	string		
+hiddenAction_NAME	isLockedAltMessage	string		
+action_NAME	isLockedAlt2	logic_bool		
+hiddenAction_NAME	isLockedAlt2	logic_bool		
+action_NAME	isLockedAlt2Message	string		
+hiddenAction_NAME	isLockedAlt2Message	string		
+action_NAME	allowMultipleInQueue	bool		
+hiddenAction_NAME	allowMultipleInQueue	bool		
+action_NAME	onlyOneUnitAtATime	bool		
+hiddenAction_NAME	onlyOneUnitAtATime	bool		
+action_NAME	isGuiBlinking	logic_bool		
+hiddenAction_NAME	isGuiBlinking	logic_bool		
+action_NAME	alwaysSinglePress	bool		
+hiddenAction_NAME	alwaysSinglePress	bool		
+action_NAME	isAlsoViewableByAllies	bool		
+hiddenAction_NAME	isAlsoViewableByAllies	bool		
+action_NAME	isAlsoViewableByEnemies	bool		
+hiddenAction_NAME	isAlsoViewableByEnemies	bool		
+action_NAME	extraLagHidingInUI	bool		
+hiddenAction_NAME	extraLagHidingInUI	bool		
+action_NAME	streamingCost	price_list		
+hiddenAction_NAME	streamingCost	price_list		
+action_NAME	switchPriceWithStreamingCost	bool		
+hiddenAction_NAME	switchPriceWithStreamingCost	bool		
+action_NAME	aiUse	enum	auto|disabled|upgrade|movementChange|sameAsBuilding|launch|launchAmmo	
+hiddenAction_NAME	aiUse	enum	auto|disabled|upgrade|movementChange|sameAsBuilding|launch|launchAmmo	
+action_NAME	ai_isDisabled	logic_bool		
+hiddenAction_NAME	ai_isDisabled	logic_bool		
+action_NAME	ai_isHighPriority	logic_bool		
+hiddenAction_NAME	ai_isHighPriority	logic_bool		
+action_NAME	ai_considerSameAsBuilding	unit_ref		
+hiddenAction_NAME	ai_considerSameAsBuilding	unit_ref		
+action_NAME	autoTriggerOnEvent	enum_list		
+hiddenAction_NAME	autoTriggerOnEvent	enum_list		
+action_NAME	alsoTriggerOrQueueActionWithTarget	logic_unit		
+hiddenAction_NAME	alsoTriggerOrQueueActionWithTarget	logic_unit		
+action_NAME	autoTriggerOnEventRecursionLimit	int		
+hiddenAction_NAME	autoTriggerOnEventRecursionLimit	int		
+action_NAME	autoTrigger	logic_bool		
+hiddenAction_NAME	autoTrigger	logic_bool		
+action_NAME	autoTriggerCheckRate	enum	everyFrame|every4Frames|every8Frames	
+hiddenAction_NAME	autoTriggerCheckRate	enum	everyFrame|every4Frames|every8Frames	
+action_NAME	buildSpeed	rate		
+hiddenAction_NAME	buildSpeed	rate		
+action_NAME	buildSpeed_ignoreFactorySpeedModifiers	bool		
+hiddenAction_NAME	buildSpeed_ignoreFactorySpeedModifiers	bool		
+action_NAME	refundAllQueuedItems	bool		
+hiddenAction_NAME	refundAllQueuedItems	bool		
+action_NAME	removeAllQueuedItemsWithoutRefund	bool		
+hiddenAction_NAME	removeAllQueuedItemsWithoutRefund	bool		
+action_NAME	highPriorityQueue	bool		
+hiddenAction_NAME	highPriorityQueue	bool		
+action_NAME	canPlayerCancel	bool		
+hiddenAction_NAME	canPlayerCancel	bool		
+action_NAME	whenBuilding_cannotMove	bool		
+hiddenAction_NAME	whenBuilding_cannotMove	bool		
+action_NAME	whenBuilding_playAnimation	animation_ref_list	animation_	
+hiddenAction_NAME	whenBuilding_playAnimation	animation_ref_list	animation_	
+action_NAME	whenBuilding_rotateTo	float		
+hiddenAction_NAME	whenBuilding_rotateTo	float		
+action_NAME	whenBuilding_rotateTo_orBackwards	bool		
+hiddenAction_NAME	whenBuilding_rotateTo_orBackwards	bool		
+action_NAME	whenBuilding_rotateTo_waitTillRotated	bool		
+hiddenAction_NAME	whenBuilding_rotateTo_waitTillRotated	bool		
+action_NAME	whenBuilding_temporarilyConvertTo	unit_ref		
+hiddenAction_NAME	whenBuilding_temporarilyConvertTo	unit_ref		
+action_NAME	whenBuilding_temporarilyConvertTo_keepFields	enum_list		
+hiddenAction_NAME	whenBuilding_temporarilyConvertTo_keepFields	enum_list		
+action_NAME	whenBuilding_triggerAction	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	whenBuilding_triggerAction	action_ref_list	action_|hiddenAction_	
+action_NAME	whenBuilding_rotateTo_aimAtActionTarget	bool		
+hiddenAction_NAME	whenBuilding_rotateTo_aimAtActionTarget	bool		
+action_NAME	whenBuilding_rotateTo_rotateTurretX	turret_ref	turret_	
+hiddenAction_NAME	whenBuilding_rotateTo_rotateTurretX	turret_ref	turret_	
+action_NAME	spawnEffectsOnQueue	effect_ref_list	effect_	
+hiddenAction_NAME	spawnEffectsOnQueue	effect_ref_list	effect_	
+action_NAME	playSoundToPlayerOnQueue	file_list		
+hiddenAction_NAME	playSoundToPlayerOnQueue	file_list		
+action_NAME	requireConditional	logic_bool		
+hiddenAction_NAME	requireConditional	logic_bool		
+action_NAME	convertTo	unit_ref		
+hiddenAction_NAME	convertTo	unit_ref		
+action_NAME	convertTo_keepCurrentTags	bool		
+hiddenAction_NAME	convertTo_keepCurrentTags	bool		
+action_NAME	convertTo_keepCurrentFields	enum_list		
+hiddenAction_NAME	convertTo_keepCurrentFields	enum_list		
+action_NAME	addEnergy	float		
+hiddenAction_NAME	addEnergy	float		
+action_NAME	addResources	resource_setting		
+hiddenAction_NAME	addResources	resource_setting		
+action_NAME	addResourcesScaledByAIHandicaps	bool_resource		
+hiddenAction_NAME	addResourcesScaledByAIHandicaps	bool_resource		
+action_NAME	addResourcesWithLogic	resource_setting		
+hiddenAction_NAME	addResourcesWithLogic	resource_setting		
+action_NAME	setResourcesWithLogic	resource_setting		
+hiddenAction_NAME	setResourcesWithLogic	resource_setting		
+action_NAME	deleteSelf	bool		
+hiddenAction_NAME	deleteSelf	bool		
+action_NAME	resetCustomTimer	logic_bool		
+hiddenAction_NAME	resetCustomTimer	logic_bool		
+action_NAME	setBodyRotation	logic_number		
+hiddenAction_NAME	setBodyRotation	logic_number		
+action_NAME	setHeight	logic_number		
+hiddenAction_NAME	setHeight	logic_number		
+action_NAME	setUnitStats	enum_setting		
+hiddenAction_NAME	setUnitStats	enum_setting		
+action_NAME	resetUnitStats	bool		
+hiddenAction_NAME	resetUnitStats	bool		
+action_NAME	shrinkArrays	memory_array_names		
+hiddenAction_NAME	shrinkArrays	memory_array_names		
+action_NAME	setUnitMemory	memory_set		
+hiddenAction_NAME	setUnitMemory	memory_set		
+action_NAME	alsoTriggerAction	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	alsoTriggerAction	action_ref_list	action_|hiddenAction_	
+action_NAME	alsoTriggerActionRepeat	logic_number		
+hiddenAction_NAME	alsoTriggerActionRepeat	logic_number		
+action_NAME	alsoQueueAction	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	alsoQueueAction	action_ref_list	action_|hiddenAction_	
+action_NAME	alsoTriggerOrQueueActionConditional	logic_bool		
+hiddenAction_NAME	alsoTriggerOrQueueActionConditional	logic_bool		
+action_NAME	playSoundAtUnit	file_list		
+hiddenAction_NAME	playSoundAtUnit	file_list		
+action_NAME	playSoundGlobally	file_list		
+hiddenAction_NAME	playSoundGlobally	file_list		
+action_NAME	playSoundToPlayer	file_list		
+hiddenAction_NAME	playSoundToPlayer	file_list		
+action_NAME	fireTurretXAtGround	turret_ref	turret_	
+hiddenAction_NAME	fireTurretXAtGround	turret_ref	turret_	
+action_NAME	fireTurretXAtGround_withOffset	int_list		
+hiddenAction_NAME	fireTurretXAtGround_withOffset	int_list		
+action_NAME	fireTurretXAtGround_withProjectile	projectile_ref	projectile_	
+hiddenAction_NAME	fireTurretXAtGround_withProjectile	projectile_ref	projectile_	
+action_NAME	fireTurretXAtGround_showGuideDecals	decal_ref	decal_	
+hiddenAction_NAME	fireTurretXAtGround_showGuideDecals	decal_ref	decal_	
+action_NAME	fireTurretXAtGround_withTarget	logic_unit		
+hiddenAction_NAME	fireTurretXAtGround_withTarget	logic_unit		
+action_NAME	fireTurretXAtGround_count	int		
+hiddenAction_NAME	fireTurretXAtGround_count	int		
+action_NAME	fireTurretXAtGround_onlyOverPassableTileOf	enum		
+hiddenAction_NAME	fireTurretXAtGround_onlyOverPassableTileOf	enum		
+action_NAME	spawnUnits	unit_ref_list		
+hiddenAction_NAME	spawnUnits	unit_ref_list		
+action_NAME	spawnEffects	effect_ref_list	effect_	
+hiddenAction_NAME	spawnEffects	effect_ref_list	effect_	
+action_NAME	produceUnits	unit_ref_list		
+hiddenAction_NAME	produceUnits	unit_ref_list		
+action_NAME	offsetSelfAbsolute	int_list		
+hiddenAction_NAME	offsetSelfAbsolute	int_list		
+action_NAME	teleportTo	logic_unit		
+hiddenAction_NAME	teleportTo	logic_unit		
+action_NAME	transportTargetNow	logic_unit		
+hiddenAction_NAME	transportTargetNow	logic_unit		
+action_NAME	addUnitsIntoTransport	unit_ref_list		
+hiddenAction_NAME	addUnitsIntoTransport	unit_ref_list		
+action_NAME	deleteNumUnitsFromTransport	int		
+hiddenAction_NAME	deleteNumUnitsFromTransport	int		
+action_NAME	deleteNumUnitsFromTransport_onlyWithTags	string_list		
+hiddenAction_NAME	deleteNumUnitsFromTransport_onlyWithTags	string_list		
+action_NAME	startUnloadingTransport	bool		
+hiddenAction_NAME	startUnloadingTransport	bool		
+action_NAME	forceUnloadTransportNow	bool		
+hiddenAction_NAME	forceUnloadTransportNow	bool		
+action_NAME	forceUnloadTransportNow_onlyOnSlot	int		
+hiddenAction_NAME	forceUnloadTransportNow_onlyOnSlot	int		
+action_NAME	clearAllWaypoints	bool		
+hiddenAction_NAME	clearAllWaypoints	bool		
+action_NAME	clearActiveWaypoint	bool		
+hiddenAction_NAME	clearActiveWaypoint	bool		
+action_NAME	addWaypoint_type	enum	move|attack|build|repair|loadInto|unloadAt|reclaim|attackMove|loadUp|patrol|guard|guardAt|touchTarget|follow|triggerAction|triggerActionWhenInRange|setPassiveTarget	
+hiddenAction_NAME	addWaypoint_type	enum	move|attack|build|repair|loadInto|unloadAt|reclaim|attackMove|loadUp|patrol|guard|guardAt|touchTarget|follow|triggerAction|triggerActionWhenInRange|setPassiveTarget	
+action_NAME	addWaypoint_unitType	unit_ref		
+hiddenAction_NAME	addWaypoint_unitType	unit_ref		
+action_NAME	addWaypoint_prepend	bool		
+hiddenAction_NAME	addWaypoint_prepend	bool		
+action_NAME	addWaypoint_triggerActionIfFailed	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	addWaypoint_triggerActionIfFailed	action_ref_list	action_|hiddenAction_	
+action_NAME	addWaypoint_triggerActionIfMatched	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	addWaypoint_triggerActionIfMatched	action_ref_list	action_|hiddenAction_	
+action_NAME	addWaypoint_maxTime	time		
+hiddenAction_NAME	addWaypoint_maxTime	time		
+action_NAME	addWaypoint_target_nearestUnit_tagged	tags		
+hiddenAction_NAME	addWaypoint_target_nearestUnit_tagged	tags		
+action_NAME	addWaypoint_target_nearestUnit_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+hiddenAction_NAME	addWaypoint_target_nearestUnit_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+action_NAME	addWaypoint_target_nearestUnit_maxRange	float		
+hiddenAction_NAME	addWaypoint_target_nearestUnit_maxRange	float		
+action_NAME	addWaypoint_target_mapMustBeReachable	bool		
+hiddenAction_NAME	addWaypoint_target_mapMustBeReachable	bool		
+action_NAME	addWaypoint_target_fromReference	logic_unit		
+hiddenAction_NAME	addWaypoint_target_fromReference	logic_unit		
+action_NAME	addWaypoint_position_offsetFromSelf	int_list		
+hiddenAction_NAME	addWaypoint_position_offsetFromSelf	int_list		
+action_NAME	addWaypoint_position_fromAction	bool		
+hiddenAction_NAME	addWaypoint_position_fromAction	bool		
+action_NAME	addWaypoint_position_randomOffsetFromSelf	int_list		
+hiddenAction_NAME	addWaypoint_position_randomOffsetFromSelf	int_list		
+action_NAME	addWaypoint_position_relativeOffsetFromSelf	int_list		
+hiddenAction_NAME	addWaypoint_position_relativeOffsetFromSelf	int_list		
+action_NAME	addWaypoint_target_randomUnit_tagged	unit_ref		
+hiddenAction_NAME	addWaypoint_target_randomUnit_tagged	unit_ref		
+action_NAME	addWaypoint_target_randomUnit_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+hiddenAction_NAME	addWaypoint_target_randomUnit_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+action_NAME	addWaypoint_target_randomUnit_maxRange	float		
+hiddenAction_NAME	addWaypoint_target_randomUnit_maxRange	float		
+action_NAME	addAllActionCooldownsTime	time		
+hiddenAction_NAME	addAllActionCooldownsTime	time		
+action_NAME	addAllActionCooldownsFor	time		
+hiddenAction_NAME	addAllActionCooldownsFor	time		
+action_NAME	addActionCooldownTime	time		
+hiddenAction_NAME	addActionCooldownTime	time		
+action_NAME	addActionCooldownFor	time		
+hiddenAction_NAME	addActionCooldownFor	time		
+action_NAME	addActionCooldownApplyToActions	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	addActionCooldownApplyToActions	action_ref_list	action_|hiddenAction_	
+action_NAME	clearAllActionCooldowns	bool		
+hiddenAction_NAME	clearAllActionCooldowns	bool		
+action_NAME	playAnimation	animation_ref_list	animation_	
+hiddenAction_NAME	playAnimation	animation_ref_list	animation_	
+action_NAME	playAnimation_lowPriority	bool		
+hiddenAction_NAME	playAnimation_lowPriority	bool		
+action_NAME	playAnimationIfNotPlaying	animation_ref_list	animation_	
+hiddenAction_NAME	playAnimationIfNotPlaying	animation_ref_list	animation_	
+action_NAME	finishPlayingLastAnimation	bool		
+hiddenAction_NAME	finishPlayingLastAnimation	bool		
+action_NAME	stopLastAnimation	bool		
+hiddenAction_NAME	stopLastAnimation	bool		
+action_NAME	switchToNeutralTeam	bool		
+hiddenAction_NAME	switchToNeutralTeam	bool		
+action_NAME	switchToAggressiveTeam	bool		
+hiddenAction_NAME	switchToAggressiveTeam	bool		
+action_NAME	switchToTeam	logic_number		
+hiddenAction_NAME	switchToTeam	logic_number		
+action_NAME	takeResources	price_list		
+hiddenAction_NAME	takeResources	price_list		
+action_NAME	takeResources_includeUnitsInTransport	bool		
+hiddenAction_NAME	takeResources_includeUnitsInTransport	bool		
+action_NAME	takeResources_includeParent	bool		
+hiddenAction_NAME	takeResources_includeParent	bool		
+action_NAME	takeResources_includeReference	logic_unit		
+hiddenAction_NAME	takeResources_includeReference	logic_unit		
+action_NAME	takeResources_triggerActionForEach	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	takeResources_triggerActionForEach	action_ref_list	action_|hiddenAction_	
+action_NAME	takeResources_includeUnitsWithinRange	float		
+hiddenAction_NAME	takeResources_includeUnitsWithinRange	float		
+action_NAME	takeResources_includeUnitsWithinRange_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+hiddenAction_NAME	takeResources_includeUnitsWithinRange_team	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+action_NAME	takeResources_excludeUnitsWithoutTags	tags		
+hiddenAction_NAME	takeResources_excludeUnitsWithoutTags	tags		
+action_NAME	takeResources_excludeUnitsWithoutCustomTarget1EqualTo	unit_ref		
+hiddenAction_NAME	takeResources_excludeUnitsWithoutCustomTarget1EqualTo	unit_ref		
+action_NAME	takeResources_excludeUnitsWithTheseResources	resource_ref_list	resource_|global_resource_	
+hiddenAction_NAME	takeResources_excludeUnitsWithTheseResources	resource_ref_list	resource_|global_resource_	
+action_NAME	takeResources_excludeUnitsWithoutAllResources	bool		
+hiddenAction_NAME	takeResources_excludeUnitsWithoutAllResources	bool		
+action_NAME	takeResources_triggerActionIfAnyCollected	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	takeResources_triggerActionIfAnyCollected	action_ref_list	action_|hiddenAction_	
+action_NAME	takeResources_triggerActionIfNoneCollected	action_ref_list	action_|hiddenAction_	
+hiddenAction_NAME	takeResources_triggerActionIfNoneCollected	action_ref_list	action_|hiddenAction_	
+action_NAME	takeResources_discardCollected	bool		
+hiddenAction_NAME	takeResources_discardCollected	bool		
+action_NAME	takeResources_keepResourcesOnTarget	bool		
+hiddenAction_NAME	takeResources_keepResourcesOnTarget	bool		
+action_NAME	takeResources_maxUnits	int		
+hiddenAction_NAME	takeResources_maxUnits	int		
+action_NAME	takeResources_directTransferStoppingAtZero	bool		
+hiddenAction_NAME	takeResources_directTransferStoppingAtZero	bool		
+action_NAME	takeResources_searchOnly	bool		
+hiddenAction_NAME	takeResources_searchOnly	bool		
+action_NAME	takeResources_saveFirstUnitToCustomTarget1	bool		
+hiddenAction_NAME	takeResources_saveFirstUnitToCustomTarget1	bool		
+action_NAME	takeResources_saveFirstUnitToCustomTarget2	bool		
+hiddenAction_NAME	takeResources_saveFirstUnitToCustomTarget2	bool		
+action_NAME	convertResource_from	resource_ref	resource_|global_resource_	
+hiddenAction_NAME	convertResource_from	resource_ref	resource_|global_resource_	
+action_NAME	convertResource_to	resource_ref	resource_|global_resource_	
+hiddenAction_NAME	convertResource_to	resource_ref	resource_|global_resource_	
+action_NAME	convertResource_minAmount	float		
+hiddenAction_NAME	convertResource_minAmount	float		
+action_NAME	convertResource_maxAmount	float		
+hiddenAction_NAME	convertResource_maxAmount	float		
+action_NAME	convertResource_multiplyAmountBy	float		
+hiddenAction_NAME	convertResource_multiplyAmountBy	float		
+action_NAME	resourceAmount	resource_ref	resource_|global_resource_	
+hiddenAction_NAME	resourceAmount	resource_ref	resource_|global_resource_	
+action_NAME	resourceAmount_setValue	float		
+hiddenAction_NAME	resourceAmount_setValue	float		
+action_NAME	resourceAmount_addOtherResource	resource_ref	resource_|global_resource_	
+hiddenAction_NAME	resourceAmount_addOtherResource	resource_ref	resource_|global_resource_	
+action_NAME	resourceAmount_multiplyBy	float		
+hiddenAction_NAME	resourceAmount_multiplyBy	float		
+action_NAME	attachments_addNewUnits	unit_ref_list		
+hiddenAction_NAME	attachments_addNewUnits	unit_ref_list		
+action_NAME	attachments_deleteNumUnits	int		
+hiddenAction_NAME	attachments_deleteNumUnits	int		
+action_NAME	attachments_onlyOnSlots	attachment_ref	attachment_	
+hiddenAction_NAME	attachments_onlyOnSlots	attachment_ref	attachment_	
+action_NAME	disconnectFromParent	bool		
+hiddenAction_NAME	disconnectFromParent	bool		
+action_NAME	attachments_unload	bool		
+hiddenAction_NAME	attachments_unload	bool		
+action_NAME	attachments_disconnect	bool		
+hiddenAction_NAME	attachments_disconnect	bool		
+action_NAME	temporarilyAddTags	tags		
+hiddenAction_NAME	temporarilyAddTags	tags		
+action_NAME	temporarilyRemoveTags	tags		
+hiddenAction_NAME	temporarilyRemoveTags	tags		
+action_NAME	resetToDefaultTags	bool		
+hiddenAction_NAME	resetToDefaultTags	bool		
+action_NAME	addGlobalTeamTags	tags		
+hiddenAction_NAME	addGlobalTeamTags	tags		
+action_NAME	removeGlobalTeamTags	tags		
+hiddenAction_NAME	removeGlobalTeamTags	tags		
+action_NAME	showMessageToPlayer	string		
+hiddenAction_NAME	showMessageToPlayer	string		
+action_NAME	showMessageToPlayer_[Language]	string		
+hiddenAction_NAME	showMessageToPlayer_[Language]	string		
+action_NAME	showMessageToAllPlayers	string		
+hiddenAction_NAME	showMessageToAllPlayers	string		
+action_NAME	showMessageToAllEnemyPlayers	string		
+hiddenAction_NAME	showMessageToAllEnemyPlayers	string		
+action_NAME	showQuickWarLogToPlayer	string		
+hiddenAction_NAME	showQuickWarLogToPlayer	string		
+action_NAME	showQuickWarLogToAllPlayers	string		
+hiddenAction_NAME	showQuickWarLogToAllPlayers	string		
+action_NAME	debugMessage	string		
+hiddenAction_NAME	debugMessage	string		
+action_NAME	sendMessageTo	logic_unit		
+hiddenAction_NAME	sendMessageTo	logic_unit		
+action_NAME	sendMessageWithData	memory_kv		
+hiddenAction_NAME	sendMessageWithData	memory_kv		
+action_NAME	sendMessageWithTags	tags		
+hiddenAction_NAME	sendMessageWithTags	tags		
+action_NAME	setCustomTarget1	logic_unit		
+hiddenAction_NAME	setCustomTarget1	logic_unit		
+action_NAME	setCustomTarget2	logic_unit		
+hiddenAction_NAME	setCustomTarget2	logic_unit		
+action_NAME	swapCustomTarget1And2	bool		
+hiddenAction_NAME	swapCustomTarget1And2	bool		
+action_NAME	neutralTeam	bool		
+hiddenAction_NAME	neutralTeam	bool		
+action_NAME	aggressiveTeam	bool		
+hiddenAction_NAME	aggressiveTeam	bool		
+action_NAME	setToTeamOfLastAttacker	bool		
+hiddenAction_NAME	setToTeamOfLastAttacker	bool		
+action_NAME	spawnChance	float		
+hiddenAction_NAME	spawnChance	float		
+action_NAME	spawnSource	unit_ref		
+hiddenAction_NAME	spawnSource	unit_ref		
+action_NAME	maxSpawnLimit	int		
+hiddenAction_NAME	maxSpawnLimit	int		
+action_NAME	gridAlign	bool		
+hiddenAction_NAME	gridAlign	bool		
+action_NAME	skipIfOverlapping	bool		
+hiddenAction_NAME	skipIfOverlapping	bool		
+action_NAME	falling	bool		
+hiddenAction_NAME	falling	bool		
+action_NAME	offsetX	float		
+hiddenAction_NAME	offsetX	float		
+action_NAME	offsetY	float		
+hiddenAction_NAME	offsetY	float		
+action_NAME	offsetRandomX	float		
+hiddenAction_NAME	offsetRandomX	float		
+action_NAME	offsetRandomY	float		
+hiddenAction_NAME	offsetRandomY	float		
+action_NAME	offsetRandomXY	float		
+hiddenAction_NAME	offsetRandomXY	float		
+action_NAME	offsetRandomDir	float		
+hiddenAction_NAME	offsetRandomDir	float		
+action_NAME	offsetHeight	int		
+hiddenAction_NAME	offsetHeight	int		
+action_NAME	offsetDir	float		
+hiddenAction_NAME	offsetDir	float		
+action_NAME	transportedUnitsToTransfer	int		
+hiddenAction_NAME	transportedUnitsToTransfer	int		
+action_NAME	copyWaypointsFrom	unit_ref		
+hiddenAction_NAME	copyWaypointsFrom	unit_ref		
+action_NAME	alwaysStartDirAtZero	bool		
+hiddenAction_NAME	alwaysStartDirAtZero	bool		
+action_NAME	alwayStartDirAtZero	bool		
+hiddenAction_NAME	alwayStartDirAtZero	bool		
+action_NAME	techLevel	int		
+hiddenAction_NAME	techLevel	int		
+action_NAME	recursionLimit	int		
+hiddenAction_NAME	recursionLimit	int		
+action_NAME	xOffsetRelative	float		
+hiddenAction_NAME	xOffsetRelative	float		
+action_NAME	yOffsetRelative	float		
+hiddenAction_NAME	yOffsetRelative	float		
+action_NAME	xOffsetAbsolute	float		
+hiddenAction_NAME	xOffsetAbsolute	float		
+action_NAME	yOffsetAbsolute	float		
+hiddenAction_NAME	yOffsetAbsolute	float		
+placementRule_NAME	anyRuleInGroup	string		
+placementRule_NAME	searchTags	tags		
+placementRule_NAME	searchTeam	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+placementRule_NAME	searchOffsetX	float		
+placementRule_NAME	searchOffsetY	float		
+placementRule_NAME	searchDistance	float		
+placementRule_NAME	excludeIncompleteBuildings	bool		
+placementRule_NAME	excludeNonBuildings	bool		
+placementRule_NAME	minCount	int		
+placementRule_NAME	maxCount	int		
+placementRule_NAME	blocksPlacement	bool		
+placementRule_NAME	cannotPlaceMessage	string		
+placementRule_NAME	cannotPlaceMessage_[Language]	string		
+placementRule_NAME	checkEachTile	bool		
+placementRule_NAME	aiSuggestionOnly	bool		
+placementRule_NAME	credits	string_list		
+placementRule_NAME	energy	string_list		
+placementRule_NAME	hp	string_list		
+placementRule_NAME	shield	string_list		
+placementRule_NAME	ammo	int		
+placementRule_NAME	setFlag	int		
+placementRule_NAME	unsetFlag	int		
+placementRule_NAME	hasFlag	int		
+placementRule_NAME	hasMissingFlag	int		
+global_resource_NAME	stackHorizontal	bool		
+global_resource_NAME	displayName	string		
+global_resource_NAME	displayNameShort	string		
+global_resource_NAME	hidden	bool		
+global_resource_NAME	priority	float		
+global_resource_NAME	displayColor	color		
+global_resource_NAME	displayRoundedDown	bool		
+global_resource_NAME	displayWhenZero	bool		
+global_resource_NAME	iconImageUseInText	bool		
+global_resource_NAME	iconImage	file		
+global_resource_NAME	displayNameHideWhenIconShownInText	bool		
+global_resource_NAME	displayNameHideWhenIconShownInHUD	bool		
+global_resource_NAME	displayColorUseInText	bool		
+global_resource_NAME	appendResourceInHUD	resource_ref	resource_|global_resource_	
+global_resource_NAME	displayPrefixInHUD	string		
+global_resource_NAME	displayPostfixInHUD	string		
+global_resource_NAME	displayTextAppendResourceWithGap	bool		
+global_resource_NAME	appendResourceInHUD_whenThisZero	bool		
+global_resource_NAME	includeInStats	bool		
+global_resource_NAME	valueInStats	float		
+global_resource_NAME	displayInHud	bool		
+global_resource_NAME	displayDigitGrouping	enum	none|space|comma	
+global_resource_NAME	displayTextAppendResource	resource_ref	resource_|global_resource_	
+global_resource_NAME	displayPos	int		
+global_resource_NAME	displayWithRounding	bool		
+global_resource_NAME	displayTextPrefix	string		
+global_resource_NAME	displayTextPostfix	string		
+resource_NAME	stackHorizontal	bool		
+resource_NAME	displayName	string		
+resource_NAME	displayNameShort	string		
+resource_NAME	hidden	bool		
+resource_NAME	equivalentGlobalResourceForAI	resource_ref_list	resource_|global_resource_	
+resource_NAME	displayRoundedDown	bool		
+resource_NAME	iconImageUseInText	bool		
+resource_NAME	iconImage	file		
+resource_NAME	displayNameHideWhenIconShownInText	bool		
+resource_NAME	displayNameHideWhenIconShownInHUD	bool		
+resource_NAME	displayColorUseInText	bool		
+resource_NAME	appendResourceInHUD	resource_ref	resource_|global_resource_	
+resource_NAME	displayPrefixInHUD	string		
+resource_NAME	displayPostfixInHUD	string		
+resource_NAME	displayTextAppendResourceWithGap	bool		
+resource_NAME	appendResourceInHUD_whenThisZero	bool		
+resource_NAME	includeInStats	bool		
+resource_NAME	valueInStats	float		
+resource_NAME	displayTextAppendResource	resource_ref	resource_|global_resource_	
+resource_NAME	displayDigitGrouping	enum	none|space|comma	
+resource_NAME	displayPos	int		
+resource_NAME	displayWithRounding	bool		
+resource_NAME	displayTextPrefix	string		
+resource_NAME	displayTextPostfix	string		
+decal_NAME	layer	enum	shadow|beforeBody|afterBody|onTop|beforeUI|inactive	
+decal_NAME	order	float		
+decal_NAME	onlyWhenSelectedByOwnPlayer	bool		
+decal_NAME	onlyWhenSelectedByEnemyPlayer	bool		
+decal_NAME	onlyWhenSelectedByAllyNotOwnPlayer	bool		
+decal_NAME	onlyWhenSelectedByAnyPlayer	bool		
+decal_NAME	includeParentsSelection	bool		
+decal_NAME	onlyPlayersWithUnitControl	bool		
+decal_NAME	onlyTeam	enum	own|ally|allyNotOwn|enemy|neutral|any|notOwn	
+decal_NAME	onlyWithZoomLevelOrMore	float		
+decal_NAME	onlyWhileActive	bool		
+decal_NAME	onlyOnBodyFrameOf	int		
+decal_NAME	onlyWhileAlive	bool		
+decal_NAME	onlyInPreview	bool		
+decal_NAME	onlyOnNonPreview	bool		
+decal_NAME	imageScale	logic_number		
+decal_NAME	imageScaleX	logic_number		
+decal_NAME	imageScaleY	logic_number		
+decal_NAME	image	file		
+decal_NAME	teamColors	bool		
+decal_NAME	imageStack	file		
+decal_NAME	stack_hOffset	float		
+decal_NAME	stack_frameOffset	int		
+decal_NAME	stack_drawInReverseOrder	bool		
+decal_NAME	stack_indexStart	logic_number		
+decal_NAME	stack_indexCount	logic_number		
+decal_NAME	total_frames	int		
+decal_NAME	frame_verticalOrdering	bool		
+decal_NAME	frame_width	int		
+decal_NAME	frame_height	int		
+decal_NAME	frame	logic_number		
+decal_NAME	addBodyFrameMultipliedBy	int		
+decal_NAME	isVisible	logic_bool		
+decal_NAME	xOffsetRelative	float		
+decal_NAME	yOffsetRelative	float		
+decal_NAME	xOffsetAbsolute	logic_number		
+decal_NAME	yOffsetAbsolute	logic_number		
+decal_NAME	hOffset	float		
+decal_NAME	dirOffset	float		
+decal_NAME	pivotOffset	float		
+decal_NAME	alwaysStartDirAtZero	bool		
+decal_NAME	alwayStartDirAtZero	bool		
+decal_NAME	alwaysStartHeightAtZero	bool		
+decal_NAME	basePosition	logic_unit		
+decal_NAME	basePositionFromLeg	string		
+decal_NAME	basePositionFromTurret	turret_ref	turret_	
+decal_NAME	basePositionFromLegEnd	string		
+decal_NAME	drawLineTo	logic_unit		
+decal_NAME	image_shadow	file		
+decal_NAME	shadowOffsetX	float		
+decal_NAME	shadowOffsetY	float		
+decal_NAME	color	color		
+decal_NAME	alpha	logic_number		
+decal_NAME	lineWidth	float		
+	@copyFromSection	section_ref	any	
+	@copyFrom_skipThisSection	bool_flag		
+mod	title	string		
+mod	description	string		
+mod	tags	string_list		
+mod	minVersion	string		
+mod	thumbnail	file		
+music	sourceFolder	string		
+music	whenUsingUnitsFromThisMod_playExclusively	bool		
+music	addToNormalPlaylist	bool		

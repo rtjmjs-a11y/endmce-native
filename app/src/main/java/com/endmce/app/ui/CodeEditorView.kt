@@ -220,6 +220,8 @@ class CodeEditorView(context: Context) : View(context) {
     }
     /** 0-based line -> validation issues on that line. */
     private var rwIssuesByLine: Map<Int, List<RwIssue>> = emptyMap()
+    /** Index of the current RW document (sections / memory variables / unit name) for 待填入. */
+    private var rwDocContext: RwDocIndex? = null
     private var macroCtx: RwDocContext? = null
     private var macroCtxRevision = -1L
     private val rootLinkRegex = Regex("(?i)(?<![A-Za-z0-9_])ROOT:([^\\s,;\"'<>|\\]\\)}]+)")
@@ -739,6 +741,11 @@ class CodeEditorView(context: Context) : View(context) {
         applyFontMetrics(fontSp)
         invalidateCache()
         if (docId >= 0) refreshFromNative(keepCursorVisible = true) else invalidate()
+    }
+
+    /** Update the current INI index used by section-aware 待填入 suggestions. */
+    fun setRwDocIndex(ctx: RwDocIndex?) {
+        rwDocContext = ctx
     }
 
     /** Update red validation ranges for the current document (called after every edit). */
@@ -1954,7 +1961,9 @@ class CodeEditorView(context: Context) : View(context) {
         }
         if (raw.length != dl.rawLen) return null
         val activeCol = (if (line == cursorLine) cursorRawCol else selAnchorCol).coerceIn(0, raw.length)
-        val info = RwFieldFill.analyzeLine(raw, activeCol, documentPath)
+        val doc = rwDocContext
+        val section = doc?.sectionAtLine(line)
+        val info = RwFieldFill.analyzeLine(raw, activeCol, documentPath, section, doc)
         // 「跳转」：当前行的 ROOT: 链接或 file 字段值能解析成可达路径时才出现。
         val jumpTarget = resolveAssistJump(raw, activeCol, info)
         var selS = -1
