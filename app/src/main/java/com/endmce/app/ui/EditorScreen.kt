@@ -272,6 +272,32 @@ fun EditorScreen(state: AppState) {
         }
     }
 
+    /** Quick-fill missing basic unit-template pieces from a diagnostics issue. */
+    fun applyIssueFix(issue: RwIssue) {
+        if (issue.fix != RwUnitTemplate.FIX_ID) return
+        try {
+            val count = NativeBridge.nativeDocCharCount(tab.docId)
+            if (count < 0 || count > 600_000) {
+                state.toast("文件过大，无法填充")
+                return
+            }
+            val text = NativeBridge.nativeGetText(tab.docId, 0, count)
+            val fileName = tab.path.ifEmpty { tab.title }
+            val fixed = RwUnitTemplate.fillMissing(text, fileName)
+            if (fixed == text) {
+                state.toast("没有可填充的缺失项")
+                return
+            }
+            NativeBridge.nativeReplace(tab.docId, 0, count, fixed)
+            NativeBridge.nativeSetCursor(tab.docId, fixed.length.coerceAtLeast(0))
+            editorRef.value?.refreshNow()
+            RwUnitCatalog.invalidateModCache()
+            state.toast("已填充基础单位代码")
+        } catch (e: Exception) {
+            state.toast(e.message ?: "填充失败")
+        }
+    }
+
     // ------------------------------------------- configurable shortcut bar
     // Ids must stay in sync with ShortcutActions (ui/ShortcutBar.kt).
 
@@ -735,6 +761,7 @@ fun EditorScreen(state: AppState) {
                 factory = { ctx ->
                     CodeEditorView(ctx).also { v ->
                         v.listener = listener
+                        v.setDocumentPath(tab.path.ifEmpty { tab.title })
                         v.setFontSize(state.editorFontSize)
                         v.setCompletionEnabled(completionOn)
                         v.setAnnotationsEnabled(rwFile)
@@ -744,6 +771,7 @@ fun EditorScreen(state: AppState) {
                 },
                 update = { v ->
                     v.listener = listener
+                    v.setDocumentPath(tab.path.ifEmpty { tab.title })
                     if (kotlin.math.abs(v.currentFontSize() - state.editorFontSize) > 0.01f) {
                         v.setFontSize(state.editorFontSize)
                     }
@@ -766,6 +794,7 @@ fun EditorScreen(state: AppState) {
                         // Ignore stale diagnostics against a closing document.
                     }
                 },
+                onIssueFix = { issue -> applyIssueFix(issue) },
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
         }

@@ -32,6 +32,7 @@ import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
 import com.endmce.app.ui.RwCompletion
+import com.endmce.app.ui.RwUnitCatalog
 import com.endmce.app.ui.ShortcutBarDefaults
 import com.endmce.app.ui.ShortcutButton
 import com.endmce.app.ui.ShortcutCodec
@@ -368,6 +369,7 @@ class AppState(private val context: Context) {
         }
         RwCompletion.sContext = context.applicationContext
         RwCompletion.ensureLoaded(context)
+        RwUnitCatalog.ensureLoaded(context)
         UpdateHub.init(context)
         UpdateHub.autoCheckIfNeeded(context)
         seedIfNeeded()
@@ -3802,6 +3804,7 @@ class AppState(private val context: Context) {
             val ok = flushRemoteTab(tab)
             tab.dirty = NativeBridge.nativeDocDirty(tab.docId)
             scheduleRecoveryNow()
+            RwUnitCatalog.invalidateModCache()
             if (ok) toast("已保存 ${tab.title}") else toast("已保存到本地缓存，但写回原文件失败")
             ok
         } catch (e: Exception) {
@@ -3827,6 +3830,7 @@ class AppState(private val context: Context) {
             }
         }
         scheduleRecoveryNow()
+        RwUnitCatalog.invalidateModCache()
         toast(if (saved == 0) "没有需要保存的修改" else "已保存 $saved 个文件")
     }
 

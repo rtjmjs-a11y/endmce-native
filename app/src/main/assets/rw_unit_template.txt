@@ -1,0 +1,22 @@
+[core]
+name:template
+price: 1000
+maxHp: 2
+mass: 3000
+radius:0
+#isBuilding:true
+#如果单位是建筑物，那么默认移动类型为NONE
+[graphics]
+image:SHARED:blank.png
+#image_wreak:NONE
+#单位死亡图像如果不需要图像的时候则NONE
+[attack]
+canAttack: false
+canAttackFlyingUnits: false
+canAttackLandUnits:   true
+canAttackUnderwaterUnits: false
+[movement]
+movementType:NONE
+#单位移动类型
+#moveSpeed:1
+#如果单位移动类型为NONE外的，必须填入移动速度

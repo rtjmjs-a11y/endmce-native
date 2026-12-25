@@ -6,6 +6,8 @@ import java.util.Locale
 data class RwFillOption(
     val value: String,
     val label: String = "",
+    /** Optional group heading in the picker (e.g. 原版单位 / 模组单位); empty = ungrouped. */
+    val group: String = "",
 )
 
 /**
@@ -54,7 +56,7 @@ object RwFieldFill {
      * Analyze the line under the cursor. Returns null for blank/comment/section
      * lines and for lines without any key-like content.
      */
-    fun analyzeLine(line: String, cursorCol: Int): RwFieldInfo? {
+    fun analyzeLine(line: String, cursorCol: Int, documentPath: String? = null): RwFieldInfo? {
         val first = line.indexOfFirst { !it.isWhitespace() }
         if (first < 0) return null
         if (COMMENT_START_RE.containsMatchIn(line.substring(first))) return null
@@ -75,7 +77,7 @@ object RwFieldFill {
             if (key.isEmpty() || key.startsWith("@") || !key.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return null
             val item = RwCompletion.lookupKey(key) ?: return null
             val comment = if (firstHash >= 0) firstHash else -1
-            return buildInfo(line, key, item, ke, -1, ke, ke, comment, "")
+            return buildInfo(line, key, item, ke, -1, ke, ke, comment, "", documentPath)
         }
 
         val key = line.substring(first, colon).trim()
@@ -83,7 +85,7 @@ object RwFieldFill {
         val item = RwCompletion.lookupKey(key)
         val (vs, ve, comment) = valueRange(line, colon, line.length)
         val current = line.substring(vs, ve)
-        return buildInfo(line, key, item, colon + 1, colon, vs, ve, comment, current)
+        return buildInfo(line, key, item, colon + 1, colon, vs, ve, comment, current, documentPath)
     }
 
     /** Returns (valueStart, valueEnd, commentStart); valueStart==valueEnd when empty. */
@@ -125,6 +127,7 @@ object RwFieldFill {
         valueEnd: Int,
         commentStart: Int,
         currentValue: String,
+        documentPath: String?,
     ): RwFieldInfo {
         if (item == null) {
             return RwFieldInfo(
@@ -145,7 +148,7 @@ object RwFieldFill {
         }
         val typeRaw = item.type.trim()
         val type = typeRaw.lowercase(Locale.ROOT)
-        val (typeLabel, hint, options) = descriptionsFor(key, type, typeRaw, item)
+        val (typeLabel, hint, options) = descriptionsFor(key, type, typeRaw, item, documentPath)
         return RwFieldInfo(
             key = key,
             keyTrans = item.trans,
@@ -168,10 +171,13 @@ object RwFieldFill {
         type: String,
         typeRaw: String,
         item: RwItem,
+        documentPath: String?,
     ): Triple<String, String, List<RwFillOption>> {
         fun opts(vararg values: String): List<RwFillOption> = values.map { RwFillOption(it) }
 
         return when {
+            type == "unit name" || type == "unit name(s)" || type == "unit name/unit ref" ->
+                unitInfo(type, typeRaw, documentPath)
             type == "boolean" -> Triple(
                 "布尔值",
                 "允许填写：true（真）或 false（假）",
@@ -283,6 +289,38 @@ object RwFieldFill {
             type.isEmpty() -> Triple("未指定", "填写值", emptyList())
             else -> Triple(typeRaw.ifEmpty { "值" }, "按代码表类型填写：$typeRaw", emptyList())
         }
+    }
+
+    /**
+     * Unit-type fields: keep IGNORE plus 原版单位 (game vanilla units) and
+     * 模组单位 (all units indexed from the current mod folder), grouped for the
+     * picker's expandable group rows.
+     */
+    private fun unitInfo(
+        type: String,
+        typeRaw: String,
+        documentPath: String?,
+    ): Triple<String, String, List<RwFillOption>> {
+        val list = ArrayList<RwFillOption>()
+        val seen = HashSet<String>()
+        fun add(value: String, label: String, group: String) {
+            if (value.isBlank()) return
+            val key = value.lowercase(Locale.ROOT)
+            if (!seen.add(key)) return
+            list.add(RwFillOption(value, label, group))
+        }
+        val groups = RwUnitCatalog.unitGroups(documentPath)
+        for (g in groups) {
+            for (u in g.units) add(u, "", g.label)
+        }
+        add("IGNORE", "忽略", "特殊")
+        val multiple = typeRaw.contains("(s)")
+        val hint = when {
+            groups.isEmpty() -> "填写单位类型 name（原版 / 模组单位列表尚未索引）"
+            multiple -> "填写单位类型 name（原版单位 / 当前模组单位）；多个可用逗号分隔"
+            else -> "填写单位类型 name；可展开原版单位 / 当前模组单位选择"
+        }
+        return Triple("单位类型", hint, list)
     }
 
     private fun integerInfo(key: String, item: RwItem): Triple<String, String, List<RwFillOption>> {

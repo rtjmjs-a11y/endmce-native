@@ -57,6 +57,9 @@ import androidx.compose.ui.unit.sp
  *  - 仅在 [issues] 非空且 [visible] 为真时出现（出现 / 消失带 180ms 淡入 + 轻微上滑，克制不抢焦点）；
  *  - 默认展开：标题栏「代码检查」+ 红色错误数徽标 + 收起按钮，下面是错误列表
  *    （最多约 4 行可视、可滚动），点击某条回调 [onIssueClick] 由调用方跳转定位；
+ *  - 带 [RwIssue.fix] 的条目（目前只有「缺少基础单位代码」）在行尾多一枚金色「填充」小芯片：
+ *    点它回调 [onIssueFix] 由调用方一键补齐，且**不会**同时触发整行的跳转（芯片与可点区域
+ *    是并列的兄弟节点，不嵌套，天然不会双触发）；
  *  - 折叠后只剩一枚小胶囊「代码检查 · N 错误」，不遮挡代码，点一下再展开；
  *  - 展开 / 折叠的宽高变化由 `animateContentSize` 过渡，箭头旋转 200ms。
  *
@@ -80,6 +83,7 @@ fun RwDiagnosticsPanel(
     onIssueClick: (RwIssue) -> Unit,
     modifier: Modifier = Modifier,
     visible: Boolean = true,
+    onIssueFix: (RwIssue) -> Unit = {},
 ) {
     // 记住最近一次非空列表：issues 变空时面板在淡出动画里仍然显示原内容，避免闪一下「0」。
     val lastNonEmpty = remember { mutableStateOf(issues) }
@@ -133,7 +137,15 @@ fun RwDiagnosticsPanel(
                     ) {
                         // 不给 key：相同的行 / 消息会重复出现，按顺序逐条显示即可。
                         itemsIndexed(shown) { _, issue ->
-                            RwIssueRow(issue = issue, onClick = { onIssueClick(issue) })
+                            RwIssueRow(
+                                issue = issue,
+                                onClick = { onIssueClick(issue) },
+                                onFix = if (issue.fix != null) {
+                                    { onIssueFix(issue) }
+                                } else {
+                                    null
+                                },
+                            )
                         }
                     }
                 }
@@ -246,9 +258,19 @@ private fun RwIssueCountBadge(count: Int) {
     }
 }
 
-/** 单条错误：左侧等宽行号（红色小标），右侧错误描述；按压只有底色变化 + 淡涟漪，不做缩放。 */
+/**
+ * 单条错误：左侧等宽行号（红色小标），右侧错误描述；按压只有底色变化 + 淡涟漪，不做缩放。
+ *
+ * [onFix] 非空时（[RwIssue.fix] != null）行尾追加一枚金色「填充」小芯片。可点区域（跳转）与
+ * 芯片是并列的兄弟节点而不是嵌套的 clickable —— 点芯片只会回调 [onFix]，绝不会同时触发
+ * 整行的 [onClick]（不依赖嵌套手势的消耗顺序，行为确定）。
+ */
 @Composable
-private fun RwIssueRow(issue: RwIssue, onClick: () -> Unit) {
+private fun RwIssueRow(
+    issue: RwIssue,
+    onClick: () -> Unit,
+    onFix: (() -> Unit)? = null,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val rowBackground by animateColorAsState(
@@ -259,46 +281,84 @@ private fun RwIssueRow(issue: RwIssue, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 1.dp)
-            .clip(ShapeSmall)
-            .background(rowBackground)
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(color = Palette.TextHi.copy(alpha = 0.18f)),
-                onClick = onClick,
-            )
-            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
+        Row(
             modifier = Modifier
+                .weight(1f)
                 .clip(ShapeSmall)
-                .background(Palette.DangerSoft)
-                .padding(horizontal = 4.dp, vertical = 1.dp),
-            contentAlignment = Alignment.Center,
+                .background(rowBackground)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = ripple(color = Palette.TextHi.copy(alpha = 0.18f)),
+                    onClick = onClick,
+                )
+                .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                modifier = Modifier
+                    .clip(ShapeSmall)
+                    .background(Palette.DangerSoft)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    // RwIssue.line 是 0-based，这里与编辑器行号栏一致显示 1-based。
+                    text = "L${issue.line.coerceAtLeast(0) + 1}",
+                    color = Palette.Danger,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             Text(
-                // RwIssue.line 是 0-based，这里与编辑器行号栏一致显示 1-based。
-                text = "L${issue.line.coerceAtLeast(0) + 1}",
-                color = Palette.Danger,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                text = issue.message.ifBlank { "未知错误" },
+                color = Palette.TextHi,
+                fontSize = 11.sp,
+                lineHeight = 14.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(3.dp))
+            FlatIcon(IconKind.ChevronRight, Palette.TextLow, Modifier.size(10.dp))
         }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = issue.message.ifBlank { "未知错误" },
-            color = Palette.TextHi,
-            fontSize = 11.sp,
-            lineHeight = 14.5.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (onFix != null) {
+            Spacer(Modifier.width(3.dp))
+            RwIssueFixChip(onClick = onFix)
+        }
+    }
+}
+
+/**
+ * 金色「填充」小芯片（扁平：18% 金底 + 同色描边 + 金色字，按压走 [pressable] 的轻微缩放）。
+ * 固定在行尾，不随消息长短移动；消息区用 weight 吃掉剩余宽度并按需省略。
+ */
+@Composable
+private fun RwIssueFixChip(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(ShapeSmall)
+            .background(Palette.AccentSoft)
+            .border(1.dp, Palette.LineStrong, ShapeSmall)
+            .pressable(onClick = onClick)
+            .semantics { contentDescription = "填充缺失的基础单位代码" }
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FlatIcon(IconKind.Plus, Palette.Accent, Modifier.size(9.dp))
         Spacer(Modifier.width(3.dp))
-        FlatIcon(IconKind.ChevronRight, Palette.TextLow, Modifier.size(10.dp))
+        Text(
+            text = "填充",
+            color = Palette.Accent,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 

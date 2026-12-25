@@ -10,6 +10,8 @@ data class RwIssue(
     val endCol: Int,
     /** Human-readable Chinese error message. */
     val message: String,
+    /** Optional quick-fill action id (e.g. [RwUnitTemplate.FIX_ID]); shown as a fill button in diagnostics. */
+    val fix: String? = null,
 )
 
 /**
@@ -386,6 +388,10 @@ object RwValidator {
         }
 
         issues.addAll(validateStructure(lines, triple.skipStructure))
+        // Mod-folder .ini unit files must contain the basic unit template pieces
+        // (name/price/maxHp/mass/radius, graphics image, attack flags, movementType,
+        // conditional moveSpeed). Plain .txt/.template files skip completeness.
+        issues.addAll(RwUnitTemplate.validateBasics(fileName, cleanText))
 
         issues.sortWith(compareBy<RwIssue>({ it.line }, { it.startCol }))
         return if (issues.size > 200) issues.subList(0, 200) else issues

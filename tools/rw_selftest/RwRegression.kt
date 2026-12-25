@@ -368,7 +368,7 @@ private fun validateOfficial(tsvLoaded: Boolean, dirs: List<String>): Int {
             val text = try { f.readText(Charsets.UTF_8) } catch (e: Throwable) { continue }
             if (!RwValidator.isValidationTarget(name, text)) continue
             totalFiles++
-            val issues = RwValidator.validate(name, text)
+            val issues = RwValidator.validate(f.absolutePath, text)
             if (issues.isNotEmpty()) {
                 filesWithIssues++
                 totalIssues += issues.size
@@ -411,6 +411,88 @@ fun main(args: Array<String>) {
     check(groups.filter { it.isGlobal }.sumOf { it.items.size } == 152) { "global items (144 logic + 6 values + 2 common)" }
     check(groups.sumOf { it.items.size } == 1212) { "catalog total items, got ${groups.sumOf { it.items.size }}" }
     println("CATALOG groups=${groups.size} items=${groups.sumOf { it.items.size }}")
+
+    // Unit template completeness: only mod-folder .ini, fillMissing repairs, txt exempt, copyFrom inherited.
+    val modDir = File(System.getProperty("java.io.tmpdir"), "rw_unit_test_" + System.nanoTime())
+    modDir.mkdirs()
+    try {
+        File(modDir, "mod-info.txt").writeText("name: test\n")
+        val partialFile = File(modDir, "partial.ini")
+        val partialText = "[core]\nname: partialUnit\n"
+        partialFile.writeText(partialText)
+        val partialIssues = RwValidator.validate(partialFile.absolutePath, partialText)
+        check(partialIssues.any { it.message.contains("缺少基础单位代码") && it.fix == RwUnitTemplate.FIX_ID }) {
+            "partial mod .ini should report basic-template issues, got: $partialIssues"
+        }
+        val fixed = RwUnitTemplate.fillMissing(partialText, partialFile.absolutePath)
+        val fixedIssues = RwValidator.validate(partialFile.absolutePath, fixed)
+        check(fixedIssues.none { it.message.contains("缺少基础单位代码") }) {
+            "fillMissing should repair basic-template issues: $fixedIssues ; $fixed"
+        }
+        check(fixedIssues.isEmpty()) { "filled template should validate cleanly: $fixedIssues ; $fixed" }
+        val txtFile = File(modDir, "template.txt")
+        val txtIssues = RwValidator.validate(txtFile.absolutePath, partialText)
+        check(txtIssues.none { it.message.contains("缺少基础单位代码") }) { "txt template must skip completeness: $txtIssues" }
+
+        File(modDir, "common.ini").writeText(
+            """
+            [core]
+            dont_load: true
+            price: 100
+            mass: 3000
+            radius: 10
+            [graphics]
+            image: SHARED:blank.png
+            [attack]
+            canAttack: false
+            canAttackFlyingUnits: false
+            canAttackLandUnits: true
+            canAttackUnderwaterUnits: false
+            [movement]
+            movementType: NONE
+            """.trimIndent()
+        )
+        val childFile = File(modDir, "child.ini")
+        val childText = "[core]\nname: childUnit\nmaxHp: 5\ncopyFrom: common.ini\n"
+        childFile.writeText(childText)
+        val childIssues = RwValidator.validate(childFile.absolutePath, childText)
+        check(childIssues.isEmpty()) { "copyFrom-inherited unit should pass completeness: $childIssues" }
+
+        val movingFile = File(modDir, "moving.ini")
+        val movingText = fixed.replace("movementType: NONE", "movementType: LAND")
+        movingFile.writeText(movingText)
+        val movingIssues = RwValidator.validate(movingFile.absolutePath, movingText)
+        check(movingIssues.any { it.message.contains("moveSpeed") }) { "non-NONE movementType requires moveSpeed: $movingIssues" }
+        val movingFixed = RwUnitTemplate.fillMissing(movingText, movingFile.absolutePath)
+        check(movingFixed.contains("moveSpeed: 1")) { "fillMissing should add moveSpeed: 1 ; $movingFixed" }
+        println("UNIT_TEMPLATE checks=6 ok")
+
+        // Unit-type 待填入 options: vanilla + current mod folder units, grouped, IGNORE special last.
+        val unitDir = File(modDir, "units").apply { mkdirs() }
+        val modUnitFile = File(unitDir, "myTank.ini")
+        modUnitFile.writeText("[core]\nname: myTank\nprice: 1\nmaxHp: 1\nmass: 1\nradius: 0\n")
+        File(unitDir, "hidden.ini").writeText("[core]\nname: hiddenUnit\ndont_load: true\n")
+        RwUnitCatalog.invalidateModCache()
+        RwUnitCatalog.loadVanillaForTest(listOf("tank", "builder", "aaBeamGunship"))
+        val uInfo = RwFieldFill.analyzeLine("spawnUnits: ", 12, modUnitFile.absolutePath)
+        check(uInfo != null && uInfo.typeLabel == "单位类型") { "unit field should be unit type: $uInfo" }
+        val optGroups = uInfo!!.options.groupBy({ it.group }, { it.value })
+        check(optGroups["原版单位"] == listOf("tank", "builder", "aaBeamGunship")) { "vanilla group: $optGroups" }
+        check(optGroups["模组单位"] == listOf("childUnit", "myTank", "partialUnit")) {
+            "mod group should scan all .ini units in current mod folder (skip dont_load): $optGroups"
+        }
+        check(optGroups["特殊"] == listOf("IGNORE")) { "special group: $optGroups" }
+        val gLabels = uInfo.options.map { it.group }.distinct()
+        check(gLabels == listOf("原版单位", "模组单位", "特殊")) { "group order: $gLabels" }
+        val outsideFile = File(System.getProperty("java.io.tmpdir"), "rw_outside_" + System.nanoTime() + ".ini")
+        val outside = RwFieldFill.analyzeLine("spawnUnits: ", 12, outsideFile.absolutePath)
+        check(outside != null && outside.options.none { it.group == "模组单位" }) {
+            "outside mod folder has no mod units: ${outside?.options?.map { it.group + ':' + it.value }}"
+        }
+        println("UNIT_FILL checks=5 ok")
+    } finally {
+        modDir.deleteRecursively()
+    }
 
     var failed = 0
     val cases = buildCases()

@@ -106,6 +106,9 @@ def main():
         out_jar = out_dir / "rw_selftest.jar"
         sources = [
             str(MAIN / "RwCompletion.kt"),
+            str(MAIN / "RwUnitCatalog.kt"),
+            str(MAIN / "RwUnitTemplate.kt"),
+            str(MAIN / "RwFieldFill.kt"),
             str(MAIN / "RwValidator.kt"),
             str(HARNESS),
         ]

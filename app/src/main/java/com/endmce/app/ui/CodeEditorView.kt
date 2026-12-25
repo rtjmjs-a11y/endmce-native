@@ -265,11 +265,25 @@ class CodeEditorView(context: Context) : View(context) {
         val selEnd: Int,
     )
 
+    /** One group header row of the 「待填入」 picker, in content space (y from 0, full content width). */
+    private data class AssistGroupRow(
+        val label: String,
+        val count: Int,
+        val collapsed: Boolean,
+        val y: Float,
+        val h: Float,
+    )
+
+    /** Per-frame hit-test / draw entry of a group header (x in view space, y in content space). */
+    private data class AssistGroupHit(val rect: RectF, val label: String, val count: Int)
+
     private var assistExpanded = false
     private var assistOverlayNotified = false
-    /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips. */
+    /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips,
+     *  5 = group header row (原版单位 / 模组单位 / 特殊 …). */
     private var assistTouchMode = 0
     private var assistHitChip: RwFillOption? = null
+    private var assistHitGroup: String? = null
     private var assistDownX = 0f
     private var assistDownY = 0f
     private var assistData: AssistData? = null
@@ -280,8 +294,28 @@ class CodeEditorView(context: Context) : View(context) {
     private val assistHintLines = ArrayList<String>()
     private var assistHintTop = 0f
     /** Option chips: `assistChipRects` are laid out in *content* space (y from 0), the visible
-     *  window is [assistChipsRect] in view coordinates and [assistScrollY] scrolls the content. */
+     *  window is [assistChipsRect] in view coordinates and [assistScrollY] scrolls the content.
+     *  Chips of a collapsed group are not in this list at all (not drawn, not hit-tested). */
     private val assistChipRects = ArrayList<Pair<RectF, RwFillOption>>()
+    /** Group header rows in the same content space; checked before the chips when hit-testing. */
+    private val assistGroupRects = ArrayList<AssistGroupHit>()
+    /** Collapsed group labels (原版单位 / 模组单位 / 特殊 …). Reset whenever the field or its
+     *  option set changes, so a collapsed state never leaks into another unit field. */
+    private val assistCollapsedGroups = HashSet<String>()
+    /** Identity of the field + option set the collapsed state belongs to. */
+    private var assistGroupKey = ""
+    /** Bumped on every collapse / expand so the cached content layout is rebuilt. */
+    private var assistCollapsedStamp = 0
+    /** Cached chip + header layout in content space (x relative to the content left, y from 0).
+     *  Rebuilt only when the field, panel width, expand state or collapsed groups change, so
+     *  100+ unit chips are measured once instead of on every frame. */
+    private val assistLayoutChips = ArrayList<Pair<RwFillOption, String>>()
+    private val assistLayoutChipPos = ArrayList<FloatArray>()
+    private val assistLayoutGroups = ArrayList<AssistGroupRow>()
+    private var assistLayoutContentH = 0f
+    private var assistLayoutSig = ""
+    /** RectF pool for the per-frame chip / header rects (view-space x, content-space y). */
+    private val assistRectPool = ArrayList<RectF>()
     private val assistChipsRect = RectF()
     private var assistChipsContentH = 0f
     private var assistScrollY = 0f
@@ -364,6 +398,25 @@ class CodeEditorView(context: Context) : View(context) {
         textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.Accent.toArgb()
     }
+    /** Group header label (原版单位 / 模组单位 / 特殊) — muted gold, slightly bold. */
+    private val assistGroupLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
+        color = Palette.TextMid.toArgb()
+        isFakeBoldText = true
+    }
+    /** Group header option count (monospace, dim). */
+    private val assistGroupCountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = 9f * resources.displayMetrics.scaledDensity
+        color = Palette.TextLow.toArgb()
+    }
+    /** Hairline filling the rest of the header row after the count. */
+    private val assistGroupLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Line.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
 
     // ---- scroll (named scrollPx* to avoid clashing with View.scrollX/scrollY) ----
     private var scrollPxX = 0f
@@ -436,6 +489,8 @@ class CodeEditorView(context: Context) : View(context) {
     private var pinchDocLineF = 0f
     private var pinchDocCellF = 0f
     private var suppressDragUntilUp = false
+    /** Current document path/title used to index the current mod folder for unit-type fills. */
+    private var documentPath: String = ""
 
     init {
         isFocusable = true
@@ -493,6 +548,14 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     fun currentFontSize(): Float = fontSp
+
+    /** Set the current document path/title (drives 原版/模组单位 indexing in 待填入). */
+    fun setDocumentPath(path: String) {
+        if (documentPath == path) return
+        documentPath = path
+        assistData = null
+        invalidate()
+    }
 
     /** Enable/disable Rusted Warfare mod-code completion for the bound document. */
     fun setCompletionEnabled(enabled: Boolean) {
@@ -1427,7 +1490,7 @@ class CodeEditorView(context: Context) : View(context) {
         }
         if (raw.length != dl.rawLen) return null
         val activeCol = (if (line == cursorLine) cursorRawCol else selAnchorCol).coerceIn(0, raw.length)
-        val info = RwFieldFill.analyzeLine(raw, activeCol)
+        val info = RwFieldFill.analyzeLine(raw, activeCol, documentPath)
         var selS = -1
         var selE = -1
         val b = selectionBounds()
@@ -1494,9 +1557,120 @@ class CodeEditorView(context: Context) : View(context) {
         listener?.onAssistOverlayChanged(visible)
     }
 
+    /** Identity of the field + its option set; the collapsed-group state is bound to it. */
+    private fun assistGroupKeyOf(data: AssistData, info: RwFieldInfo?): String {
+        if (info == null) return "none"
+        var h = info.options.size
+        for (o in info.options) h = h * 31 + o.value.hashCode() * 3 + o.group.hashCode()
+        return "${data.line}|${info.key}|${info.typeLabel}|$documentPath|$h"
+    }
+
+    private fun obtainAssistRect(): RectF {
+        val pool = assistRectPool
+        return if (pool.isNotEmpty()) pool.removeAt(pool.size - 1) else RectF()
+    }
+
+    /** Hand the previous frame's chip / header rects back to the pool (no per-frame garbage). */
+    private fun recycleAssistRects() {
+        for (p in assistChipRects) assistRectPool.add(p.first)
+        for (g in assistGroupRects) assistRectPool.add(g.rect)
+        assistChipRects.clear()
+        assistGroupRects.clear()
+    }
+
+    /**
+     * Measure + wrap the option chips and the group header rows in content space
+     * (x relative to the content left, y from 0). Returns the content height.
+     *
+     * Cached: only rebuilt when the field / panel width / collapsed groups change, so a unit
+     * field with 120+ chips is measured once instead of on every frame. Fields whose options
+     * carry no [RwFillOption.group] are laid out exactly as before (no headers, no extra gaps).
+     */
+    private fun buildAssistContent(
+        info: RwFieldInfo,
+        contentW: Float,
+        chipPadX: Float,
+        chipH: Float,
+        headerH: Float,
+    ): Float {
+        val sig = "$assistGroupKey|$contentW|$assistCollapsedStamp"
+        if (sig == assistLayoutSig) return assistLayoutContentH
+        assistLayoutSig = sig
+        assistLayoutChips.clear()
+        assistLayoutChipPos.clear()
+        assistLayoutGroups.clear()
+        val d = density
+        val chipGapX = 4f * d
+        val chipGapY = 4f * d
+        val groupGapY = 3f * d
+        val headerGapY = 2.5f * d
+        val options = info.options
+        // 只有带 group 的字段（单位类型）才画分组标题；其它字段排布与从前完全一致。
+        val grouped = options.any { it.group.isNotEmpty() }
+        val counts = HashMap<String, Int>()
+        if (grouped) {
+            for (o in options) {
+                if (o.group.isNotEmpty()) counts[o.group] = (counts[o.group] ?: 0) + 1
+            }
+        }
+        var rowX = 0f
+        var y = 0f
+        var rowOpen = false
+        var pendingGap = 0f
+        var currentGroup = ""
+        for (o in options) {
+            val g = if (grouped) o.group else ""
+            if (g != currentGroup) {
+                if (rowOpen) {
+                    y += chipH + chipGapY
+                    rowX = 0f
+                    rowOpen = false
+                }
+                currentGroup = g
+                pendingGap = 0f
+                if (g.isNotEmpty()) {
+                    // 分组标题：标签 + 数量，点一下折叠 / 展开；折叠后整组 chip 不进布局。
+                    val collapsed = assistCollapsedGroups.contains(g)
+                    if (y > 0f) y += groupGapY
+                    assistLayoutGroups.add(AssistGroupRow(g, counts[g] ?: 0, collapsed, y, headerH))
+                    y += headerH
+                    pendingGap = headerGapY
+                    if (collapsed) continue
+                }
+            } else if (g.isNotEmpty() && assistCollapsedGroups.contains(g)) {
+                continue
+            }
+            if (pendingGap > 0f) {
+                y += pendingGap
+                pendingGap = 0f
+            }
+            val txt = if (o.label.isNotEmpty()) "${o.value} · ${o.label}" else o.value
+            val w = (assistChipTextPaint.measureText(txt) + chipPadX * 2f).coerceAtMost(contentW)
+            if (rowOpen && rowX + w > contentW) {
+                y += chipH + chipGapY
+                rowX = 0f
+                rowOpen = false
+            }
+            assistLayoutChips.add(Pair(o, txt))
+            assistLayoutChipPos.add(floatArrayOf(rowX, y, w))
+            rowX += w + chipGapX
+            rowOpen = true
+        }
+        assistLayoutContentH = if (rowOpen) y + chipH else y
+        return assistLayoutContentH
+    }
+
+    /** Collapse / expand one group of the option picker (rebuilds the cached layout). */
+    private fun toggleAssistGroup(label: String) {
+        if (!assistCollapsedGroups.remove(label)) assistCollapsedGroups.add(label)
+        assistCollapsedStamp++
+        assistScroller.forceFinished(true)
+        invalidate()
+    }
+
     /** Compute the assist panel geometry; returns null when it should be hidden. */
     private fun layoutAssistPanel(): AssistData? {
-        assistChipRects.clear()
+        recycleAssistRects()
         assistHintLines.clear()
         assistPanelRect.setEmpty()
         assistPreviewRect.setEmpty()
@@ -1526,7 +1700,7 @@ class CodeEditorView(context: Context) : View(context) {
         val dl = cacheLines.getOrNull(rel) ?: return null
         assistLineDisplay = dl
         val d = density
-        // 紧凑档：宽 ≤264dp、预览 24dp、开关行 22dp、选项 chip 20dp、圆角 8dp。
+        // 紧凑档：宽 ≤264dp、预览 24dp、开关行 22dp、选项 chip 20dp、分组标题 18dp、圆角 8dp。
         val pad = 6.5f * d
         val previewH = 24f * d
         val toggleH = 22f * d
@@ -1541,56 +1715,43 @@ class CodeEditorView(context: Context) : View(context) {
             assistScrollY = 0f
             assistScroller.forceFinished(true)
         }
+        // 分组折叠状态不跨字段保留：换行 / 换字段 / 选项集合变了就全部展开。
+        val groupKey = assistGroupKeyOf(data, info)
+        if (groupKey != assistGroupKey) {
+            assistGroupKey = groupKey
+            if (assistCollapsedGroups.isNotEmpty()) {
+                assistCollapsedGroups.clear()
+                assistCollapsedStamp++
+            }
+        }
         if (assistExpanded) {
             val hint = info?.hint ?: "当前行没有可填写的代码字段"
             assistHintLines.addAll(wrapAssistText(hint, assistHintPaint, contentW, 2))
         }
-        val chipTexts = ArrayList<Pair<RwFillOption, String>>()
-        val chipWidths = ArrayList<Float>()
         val chipPadX = 6f * d
         val chipH = 20f * d
-        val chipGapX = 4f * d
-        val chipGapY = 4f * d
-        if (assistExpanded && info != null) {
-            for (o in info.options) {
-                val txt = if (o.label.isNotEmpty()) "${o.value} · ${o.label}" else o.value
-                chipTexts.add(Pair(o, txt))
-                chipWidths.add((assistChipTextPaint.measureText(txt) + chipPadX * 2f).coerceAtMost(contentW))
-            }
-        }
-        val chipPos = ArrayList<Triple<Float, Float, Float>>()
-        var rowX = 0f
-        var rowY = 0f
-        val chipsH: Float
-        if (chipTexts.isNotEmpty()) {
-            for (i in chipTexts.indices) {
-                val w = chipWidths[i]
-                if (rowX > 0f && rowX + w > contentW) {
-                    rowX = 0f
-                    rowY += chipH + chipGapY
-                }
-                chipPos.add(Triple(rowX, rowY, w))
-                rowX += w + chipGapX
-            }
-            chipsH = rowY + chipH
+        val headerH = 18f * d
+        val hasContent = assistExpanded && info != null && info.options.isNotEmpty()
+        val chipsH = if (hasContent) {
+            buildAssistContent(info!!, contentW, chipPadX, chipH, headerH)
         } else {
-            chipsH = 0f
+            0f
         }
         val hintLineH = 12.5f * d
         val hintH = if (assistExpanded) assistHintLines.size * hintLineH else 0f
         val margin = 4f * d
         val hintBlockH = if (assistExpanded) gap + hintH else 0f
         val fixedH = pad + previewH + gap + toggleH + hintBlockH
-        val chipsGap = if (chipTexts.isNotEmpty()) gap else 0f
+        val chipsGap = if (hasContent) gap else 0f
         // 展开区封顶：选项区最多 chipsMaxH（约 4 行 chip），再高就在面板内滚动，
         // 面板永远不会长到遮住整屏代码；小屏 / 键盘弹起时再按剩余高度收缩。
         val chipsMaxH = 92f * d
         val roomForChips = max(chipH, height - margin * 2f - fixedH - chipsGap - pad)
-        val chipsViewH = if (chipTexts.isEmpty()) 0f else min(chipsH, min(chipsMaxH, roomForChips))
+        val chipsViewH = if (!hasContent) 0f else min(chipsH, min(chipsMaxH, roomForChips))
         assistChipsContentH = chipsH
         assistMaxScroll = max(0f, chipsH - chipsViewH)
         assistScrollY = assistScrollY.coerceIn(0f, assistMaxScroll)
-        val panelH = fixedH + (if (chipTexts.isNotEmpty()) chipsGap + chipsViewH else 0f) + pad
+        val panelH = fixedH + (if (hasContent) chipsGap + chipsViewH else 0f) + pad
         val lineTop = data.line * lineHeight - scrollPxY
         val lineBottom = lineTop + lineHeight
         var top = lineTop - 5f * d - panelH
@@ -1613,14 +1774,20 @@ class CodeEditorView(context: Context) : View(context) {
             y += gap
             assistHintTop = y
             y += hintH
-            if (chipTexts.isNotEmpty()) {
+            if (hasContent) {
                 y += chipsGap
                 assistChipsRect.set(left + pad, y, left + panelW - pad, y + chipsViewH)
-                for (i in chipTexts.indices) {
-                    val (rx, ry, rw) = chipPos[i]
+                for (i in assistLayoutChips.indices) {
+                    val p = assistLayoutChipPos[i]
                     // y 以选项区内容顶端为 0（内容坐标），绘制 / 命中时再加滚动偏移。
-                    val r = RectF(left + pad + rx, ry, left + pad + rx + rw, ry + chipH)
-                    assistChipRects.add(Pair(r, chipTexts[i].first))
+                    val r = obtainAssistRect()
+                    r.set(left + pad + p[0], p[1], left + pad + p[0] + p[2], p[1] + chipH)
+                    assistChipRects.add(Pair(r, assistLayoutChips[i].first))
+                }
+                for (g in assistLayoutGroups) {
+                    val r = obtainAssistRect()
+                    r.set(left + pad, g.y, left + panelW - pad, g.y + g.h)
+                    assistGroupRects.add(AssistGroupHit(r, g.label, g.count))
                 }
             }
         }
@@ -1755,6 +1922,39 @@ class CodeEditorView(context: Context) : View(context) {
                 val fmC = assistChipTextPaint.fontMetrics
                 val savedV = canvas.save()
                 canvas.clipRect(cv.left - 1f * d, cv.top, cv.right + 1f * d, cv.bottom)
+                // ---- group headers (原版单位 121 / 模组单位 3 / 特殊 1): chevron + label + count ----
+                if (assistGroupRects.isNotEmpty()) {
+                    val fmG = assistGroupLabelPaint.fontMetrics
+                    for (gh in assistGroupRects) {
+                        val top = cv.top + gh.rect.top - assistScrollY
+                        val bottom = top + (gh.rect.bottom - gh.rect.top)
+                        if (bottom <= cv.top || top >= cv.bottom) continue
+                        val cy = (top + bottom) / 2f
+                        val collapsed = assistCollapsedGroups.contains(gh.label)
+                        val cx = gh.rect.left + 4.5f * d
+                        val cw = 3f * d
+                        val ch = 2.3f * d
+                        if (collapsed) {
+                            canvas.drawLine(cx - cw * 0.6f, cy - ch * 1.15f, cx + cw * 0.6f, cy, assistChevronPaint)
+                            canvas.drawLine(cx + cw * 0.6f, cy, cx - cw * 0.6f, cy + ch * 1.15f, assistChevronPaint)
+                        } else {
+                            canvas.drawLine(cx - cw, cy - ch * 0.6f, cx, cy + ch * 0.8f, assistChevronPaint)
+                            canvas.drawLine(cx, cy + ch * 0.8f, cx + cw, cy - ch * 0.6f, assistChevronPaint)
+                        }
+                        val labelX = gh.rect.left + 12f * d
+                        val gb = cy - (fmG.ascent + fmG.descent) / 2f
+                        canvas.drawText(gh.label, labelX, gb, assistGroupLabelPaint)
+                        val labelW = assistGroupLabelPaint.measureText(gh.label)
+                        val countText = gh.count.toString()
+                        val countX = labelX + labelW + 5f * d
+                        canvas.drawText(countText, countX, gb, assistGroupCountPaint)
+                        // 细金线把标题行补满，折叠后也能看出这一组还有内容。
+                        val lineX = countX + assistGroupCountPaint.measureText(countText) + 6f * d
+                        if (gh.rect.right - lineX > 6f * d) {
+                            canvas.drawLine(lineX, cy, gh.rect.right, cy, assistGroupLinePaint)
+                        }
+                    }
+                }
                 for ((cr0, opt) in assistChipRects) {
                     // cr0 是内容坐标（y 从选项区顶端 0 起），这里换算到视图坐标。
                     val top = cv.top + cr0.top - assistScrollY
@@ -1940,6 +2140,12 @@ class CodeEditorView(context: Context) : View(context) {
         assistExpanded = false
         assistTouchMode = 0
         assistHitChip = null
+        assistHitGroup = null
+        // 换文档：分组折叠状态一律回到「全部展开」。
+        if (assistCollapsedGroups.isNotEmpty()) {
+            assistCollapsedGroups.clear()
+            assistCollapsedStamp++
+        }
         pinching = false
         suppressDragUntilUp = false
         rwIssuesByLine = emptyMap()
@@ -2512,6 +2718,7 @@ class CodeEditorView(context: Context) : View(context) {
                     assistDownX = event.x
                     assistDownY = event.y
                     assistHitChip = null
+                    assistHitGroup = null
                     assistScrollDragging = false
                     assistStartScrollY = assistScrollY
                     assistScroller.forceFinished(true)
@@ -2522,24 +2729,40 @@ class CodeEditorView(context: Context) : View(context) {
                             if (assistData?.info != null) 1 else 3
                         }
                         inChips -> {
-                            // Chip rects live in content space (y from the chips window top).
+                            // Chip / header rects live in content space (y from the chips window top).
                             val cy = event.y - cv.top + assistScrollY
                             var found: RwFillOption? = null
-                            for ((rect, opt) in assistChipRects) {
-                                if (event.x >= rect.left && event.x <= rect.right &&
-                                    cy >= rect.top && cy <= rect.bottom
+                            var group: String? = null
+                            // 分组标题先判定：点在标题上只折叠 / 展开，不会落到下面的 chip。
+                            for (gh in assistGroupRects) {
+                                if (event.x >= gh.rect.left && event.x <= gh.rect.right &&
+                                    cy >= gh.rect.top && cy <= gh.rect.bottom
                                 ) {
-                                    found = opt
+                                    group = gh.label
                                     break
                                 }
                             }
-                            if (found != null) {
-                                assistHitChip = found
-                                2
-                            } else if (assistMaxScroll > 0f) {
-                                4
-                            } else {
-                                3
+                            if (group == null) {
+                                for ((rect, opt) in assistChipRects) {
+                                    if (event.x >= rect.left && event.x <= rect.right &&
+                                        cy >= rect.top && cy <= rect.bottom
+                                    ) {
+                                        found = opt
+                                        break
+                                    }
+                                }
+                            }
+                            when {
+                                group != null -> {
+                                    assistHitGroup = group
+                                    5
+                                }
+                                found != null -> {
+                                    assistHitChip = found
+                                    2
+                                }
+                                assistMaxScroll > 0f -> 4
+                                else -> 3
                             }
                         }
                         else -> 3
@@ -2645,12 +2868,13 @@ class CodeEditorView(context: Context) : View(context) {
                     velocityTracker.addMovement(event)
                     val dy = event.y - assistDownY
                     val dx = event.x - assistDownX
-                    if ((assistTouchMode == 2 || assistTouchMode == 4) &&
+                    if ((assistTouchMode == 2 || assistTouchMode == 4 || assistTouchMode == 5) &&
                         assistMaxScroll > 0f && abs(dy) > touchSlop
                     ) {
                         // 选项区可滚动：纵向拖动滚动列表（不再取消这次触摸）。
                         assistScrollDragging = true
                         assistHitChip = null
+                        assistHitGroup = null
                         assistTouchMode = 4
                         assistScroller.forceFinished(true)
                         assistScrollY = (assistStartScrollY - dy).coerceIn(0f, assistMaxScroll)
@@ -2659,6 +2883,7 @@ class CodeEditorView(context: Context) : View(context) {
                     }
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         if (assistTouchMode == 2) assistHitChip = null
+                        if (assistTouchMode == 5) assistHitGroup = null
                         assistTouchMode = 3
                     }
                     return true
@@ -2782,9 +3007,11 @@ class CodeEditorView(context: Context) : View(context) {
                 if (assistTouchMode != 0) {
                     val mode = assistTouchMode
                     val chip = assistHitChip
+                    val group = assistHitGroup
                     val scrolled = assistScrollDragging
                     assistTouchMode = 0
                     assistHitChip = null
+                    assistHitGroup = null
                     assistScrollDragging = false
                     parent?.requestDisallowInterceptTouchEvent(false)
                     if (scrolled) {
@@ -2809,6 +3036,8 @@ class CodeEditorView(context: Context) : View(context) {
                         invalidate()
                     } else if (mode == 2 && chip != null) {
                         applyAssistFill(chip)
+                    } else if (mode == 5 && group != null) {
+                        toggleAssistGroup(group)
                     }
                     return true
                 }
@@ -2877,6 +3106,7 @@ class CodeEditorView(context: Context) : View(context) {
                 handleDragFixedPos = -1
                 assistTouchMode = 0
                 assistHitChip = null
+                assistHitGroup = null
                 assistScrollDragging = false
                 assistScroller.forceFinished(true)
                 pinching = false
