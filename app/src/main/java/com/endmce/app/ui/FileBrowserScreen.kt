@@ -964,19 +964,25 @@ private fun TreeRow(
             Spacer(Modifier.width(1.dp))
             // badge
             when (node.kind) {
-                TreeNodeKind.Root, TreeNodeKind.Dir -> Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .softBottomShadow(ShapeSmall, elevation = 4.dp)
-                        .clip(ShapeSmall)
-                        .background(if (node.kind == TreeNodeKind.Root) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FlatIcon(
-                        kind = IconKind.Folder,
-                        tint = Palette.Accent,
-                        modifier = Modifier.size(13.dp),
-                    )
+                TreeNodeKind.Root, TreeNodeKind.Dir -> {
+                    if (com.endmce.app.core.ArchiveFs.isArchiveFile(node.path)) {
+                        FileTypeBadge(node.name, size = 22.dp, iconSize = 13.dp)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .softBottomShadow(ShapeSmall, elevation = 4.dp)
+                                .clip(ShapeSmall)
+                                .background(if (node.kind == TreeNodeKind.Root) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FlatIcon(
+                                kind = IconKind.Folder,
+                                tint = Palette.Accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                 }
                 TreeNodeKind.File -> {
                     val mediaKind = mediaKindOf(node.name)

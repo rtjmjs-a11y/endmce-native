@@ -45,8 +45,14 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun EndmceRoot(state: AppState) {
-    BackHandler(enabled = state.screen == "editor" || state.screen == "media") {
-        if (state.screen == "media") state.leaveMedia() else state.screen = "browser"
+    BackHandler(
+        enabled = state.screen == "editor" || state.screen == "media" || state.screen == "dex"
+    ) {
+        when (state.screen) {
+            "media" -> state.leaveMedia()
+            "dex" -> state.leaveDex()
+            else -> state.screen = "browser"
+        }
     }
     Box(Modifier.fillMaxSize()) {
         // Animated astrolabe star field — the lowest layer of the whole app;
@@ -60,7 +66,9 @@ fun EndmceRoot(state: AppState) {
             AnimatedContent(
                 targetState = state.screen,
                 transitionSpec = {
-                    if (targetState == "editor" || targetState == "media" || targetState == "imageEdit") {
+                    if (targetState == "editor" || targetState == "media" ||
+                        targetState == "dex" || targetState == "imageEdit"
+                    ) {
                         (slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { it / 3 } +
                             fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
                             (slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { -it / 5 } +
@@ -77,6 +85,7 @@ fun EndmceRoot(state: AppState) {
                 when (screen) {
                     "editor" -> EditorScreen(state)
                     "media" -> MediaScreen(state)
+                    "dex" -> DexViewerScreen(state)
                     // 轻量图片编辑器自带返回拦截（未保存确认），root 的 BackHandler 不接管 imageEdit。
                     "imageEdit" -> LightImageEditorScreen(state)
                     else -> FileBrowserScreen(state)

@@ -18,7 +18,9 @@ object ArchiveFs {
 
     fun isArchiveFileName(name: String): Boolean {
         val n = name.lowercase()
-        return n.endsWith(".rwmod") || n.endsWith(".zip")
+        // .apk is browsable/readable like MT Manager (archive contents + DEX viewer);
+        // all mutation entry points reject .apk via isReadOnlyArchive().
+        return n.endsWith(".rwmod") || n.endsWith(".zip") || n.endsWith(".apk")
     }
 
     fun isArchiveFile(path: String): Boolean = !path.contains(SEP) && isArchiveFileName(path)

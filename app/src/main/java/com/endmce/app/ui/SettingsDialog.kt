@@ -199,7 +199,7 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
             Spacer(Modifier.height(10.dp))
-            GameApkSampleSection(state)
+            GameApkSampleSection(state, onDismiss)
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -212,7 +212,7 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun GameApkSampleSection(state: AppState) {
+private fun GameApkSampleSection(state: AppState, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var sample by remember { mutableStateOf(GameApkSample.latest(ctx)) }
@@ -280,7 +280,20 @@ private fun GameApkSampleSection(state: AppState) {
         )
     }
     if (s != null) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatTextButton(
+                text = "查看 APK",
+                onClick = {
+                    if (state.openGameApkSampleBrowser()) onDismiss()
+                },
+                color = Palette.Accent,
+                filled = false,
+            )
+            Spacer(Modifier.width(8.dp))
             FlatTextButton(
                 text = "清除样品",
                 onClick = {

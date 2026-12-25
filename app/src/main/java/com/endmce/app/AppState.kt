@@ -219,6 +219,9 @@ class AppState(private val context: Context) {
     var mediaKind by mutableStateOf("image")
     /** CORE:/SHARED: game-APK sample images are view-only (no light/endpix editing). */
     var mediaReadOnly by mutableStateOf(false)
+    /** DEX viewer source path (direct or archive-virtual `.apk!/classes.dex`) + return screen. */
+    var dexSourcePath by mutableStateOf<String?>(null)
+    var dexReturnScreen by mutableStateOf("browser")
     /** Screen to return to when leaving the media viewer ("editor" or "browser"). */
     var mediaReturnScreen by mutableStateOf("browser")
     /** Bumped after endpix saves an edited image back, so the image viewer reloads. */
@@ -814,6 +817,9 @@ class AppState(private val context: Context) {
         // Workspace first so it stays one tap away at the top; the huge storage
         // tree expands underneath it.
         out.add(RootNode("应用工作区", workspaceDir, false))
+        GameApkSample.latest(context)?.takeIf { it.isFile }?.let {
+            out.add(RootNode("游戏安装包样品", it, false))
+        }
         rwModsDir()?.let { out.add(RootNode("Rusted Warfare mods", it, true)) }
         val primary = Environment.getExternalStorageDirectory()
         if (primary != null) {
@@ -1300,7 +1306,7 @@ class AppState(private val context: Context) {
         val o = rowDetailValue
         val parts = ArrayList<String>(5)
         if (archiveContainer) {
-            if (o.type) parts.add("压缩包")
+            if (o.type) parts.add(if (e.name.endsWith(".apk", ignoreCase = true)) "安装包（只读）" else "压缩包")
             if (o.size) parts.add(formatSize(e.size))
         } else if (e.isDir) {
             parts.add("文件夹")
@@ -1331,6 +1337,7 @@ class AppState(private val context: Context) {
             val rootExpanded = exp[rootPath] == true
             val meta = when {
                 !rootGranted -> "未授权 · 点击开启全部文件访问"
+                root.name == "游戏安装包样品" -> "APK · 点击展开查看（含 DEX）"
                 root.storage -> rootPath
                 else -> "应用私有目录"
             }
@@ -1480,6 +1487,7 @@ class AppState(private val context: Context) {
                 expanded[f.absolutePath] = now
                 activeDir = f
                 recordDirVisit(f.absolutePath)
+                if (now && ArchiveFs.isArchiveFile(f.absolutePath)) maybeBackupGameApk(f)
                 rebuildTreeAsync()
                 false
             }
@@ -1527,7 +1535,9 @@ class AppState(private val context: Context) {
             dir.isDirectory
         } catch (_: Throwable) {
             false
-        } || ArchiveFs.isVirtual(p) || (PrivilegedFs.isRestricted(p) && PrivilegedFs.mode() != null)
+        } || ArchiveFs.isVirtual(p) ||
+            (ArchiveFs.isArchiveFile(p) && try { dir.isFile } catch (_: Throwable) { false }) ||
+            (PrivilegedFs.isRestricted(p) && PrivilegedFs.mode() != null)
         if (ok) {
             navigateToDir(dir)
         } else {
@@ -1708,6 +1718,7 @@ class AppState(private val context: Context) {
                 }
                 return "目录不存在或无法访问：$targetPath"
             }
+            if (ArchiveFs.isArchiveFile(targetPath)) maybeBackupGameApk(File(targetPath))
             navigateToDir(File(targetPath))
             return null
         }
@@ -2733,7 +2744,10 @@ class AppState(private val context: Context) {
         browserPlaces().firstOrNull { it.path == p }?.let { return it.label }
         if (ArchiveFs.isVirtual(p)) {
             val entry = ArchiveFs.entryOf(p)
-            if (entry.isEmpty()) return File(ArchiveFs.archiveOf(p)).name + "（压缩包）"
+            if (entry.isEmpty()) {
+                val arch = File(ArchiveFs.archiveOf(p)).name
+                return arch + (if (arch.endsWith(".apk", ignoreCase = true)) "（安装包）" else "（压缩包）")
+            }
             return entry.substringAfterLast('/')
         }
         return try {
@@ -3724,24 +3738,17 @@ class AppState(private val context: Context) {
     fun openFile(file: File): Boolean {
         val path = file.absolutePath
         val exists = existsPath(path)
-        if (!exists || isDirectoryPath(path)) {
+        if (!exists) {
             toast("文件不存在")
             return false
         }
         if (ArchiveFs.isVirtual(path)) return openVirtualFile(file)
-        if (path.endsWith(".apk", ignoreCase = true)) {
-            val saved = try {
-                GameApkSample.saveFile(context, file, file.name)
-            } catch (_: Throwable) {
-                null
-            }
-            if (saved != null) {
-                toast("已备份游戏安装包样品：${file.name}")
-            } else {
-                toast("不是 Rusted Warfare 安装包（未找到 assets/units）")
-            }
-            return saved != null
+        if (ArchiveFs.isArchiveFile(path)) return openArchiveRoot(file)
+        if (isDirectoryPath(path)) {
+            toast("文件不存在")
+            return false
         }
+        if (path.endsWith(".dex", ignoreCase = true)) return openDexViewer(path)
         val directFile = try {
             file.isFile
         } catch (e: Exception) {
@@ -3850,6 +3857,7 @@ class AppState(private val context: Context) {
             scheduleRecoveryNow()
             return true
         }
+        if (name.endsWith(".dex", ignoreCase = true)) return openDexViewer(path)
         val bytes = try {
             ArchiveFs.read(path)
         } catch (e: Exception) {
@@ -3892,6 +3900,62 @@ class AppState(private val context: Context) {
             toast(e.message ?: "无法打开文件")
             false
         }
+    }
+
+    // ------------------------------------------------------ apk / dex viewing
+
+    /** Open an archive (zip/rwmod/apk, read-only for apk) at its virtual root in the tree. */
+    fun openArchiveRoot(file: File): Boolean {
+        val path = file.absolutePath
+        if (!ArchiveFs.isArchiveFile(path) || !existsPath(path)) return false
+        maybeBackupGameApk(file)
+        expanded[path] = true
+        activeDir = file
+        recordDirVisit(path)
+        ensureExpandedChain(file)
+        rebuildTreeAsync(scrollToPath = path)
+        screen = "browser"
+        return true
+    }
+
+    /** Browse the private game-APK sample as an archive root in the file tree. */
+    fun openGameApkSampleBrowser(): Boolean {
+        val s = GameApkSample.latest(context) ?: return false
+        return openArchiveRoot(s)
+    }
+
+    private fun maybeBackupGameApk(file: File) {
+        if (!file.name.endsWith(".apk", ignoreCase = true)) return
+        if (!file.isFile) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (!GameApkSample.isRwApk(file)) return@launch
+                val saved = GameApkSample.saveFile(context, file, file.name)
+                if (saved != null) {
+                    withContext(Dispatchers.Main) {
+                        toast("已备份游戏安装包样品：${file.name}")
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun openDexViewer(path: String): Boolean {
+        if (!existsPath(path)) {
+            toast("文件不存在")
+            return false
+        }
+        captureMediaReturnTarget()
+        dexReturnScreen = mediaReturnScreen
+        dexSourcePath = path
+        screen = "dex"
+        return true
+    }
+
+    fun leaveDex() {
+        dexSourcePath = null
+        screen = if (dexReturnScreen == "editor" && tabs.isNotEmpty()) "editor" else "browser"
     }
 
     fun closeTab(index: Int, force: Boolean = false) {
