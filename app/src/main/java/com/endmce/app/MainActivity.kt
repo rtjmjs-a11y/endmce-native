@@ -18,6 +18,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.endmce.app.ui.AppIconManager.ensureApplied(applicationContext)
         PrivilegedFs.hostActivity = this
         pendingBridgeFile = intent?.getStringExtra("endmceBridgeFile")
         pendingBridgeOriginal = intent?.getStringExtra("endmceBridgeOriginal")

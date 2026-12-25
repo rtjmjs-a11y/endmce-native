@@ -3,4 +3,5 @@
     <color name="ink">#161616</color>
     <!-- The launcher background is now a bitmap layer: mipmap/ic_launcher_background.png
          (warm ink + low-contrast astrolabe limb). -->
+    <color name="ic_launcher_century_bg">#0B0B0B</color>
 </resources>

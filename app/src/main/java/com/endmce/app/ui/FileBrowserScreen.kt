@@ -114,6 +114,7 @@ fun FileBrowserScreen(state: AppState) {
     var pickerMode by remember { mutableStateOf("copy") }
     var propertiesTarget by remember { mutableStateOf<File?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showDeclaration by remember { mutableStateOf(false) }
     var restoreBakNode by remember { mutableStateOf<TreeNode?>(null) }
     var copyMoveConflict by remember { mutableStateOf<CopyMoveConflict?>(null) }
     var renameConflictState by remember { mutableStateOf<RenameConflict?>(null) }
@@ -490,6 +491,9 @@ fun FileBrowserScreen(state: AppState) {
     if (showSettings) {
         SettingsDialog(state = state, onDismiss = { showSettings = false })
     }
+    if (showDeclaration) {
+        SoftwareDeclarationDialog(onDismiss = { showDeclaration = false })
+    }
     if (showDetails) {
         BrowserDetailsDialog(state = state, onDismiss = { showDetails = false })
     }
@@ -544,6 +548,7 @@ fun FileBrowserScreen(state: AppState) {
                 ),
                 MenuGroup(
                     listOf(
+                        MenuEntry("软件声明", IconKind.Info) { showDeclaration = true },
                         MenuEntry("设置", IconKind.Settings) { showSettings = true },
                     ),
                 ),

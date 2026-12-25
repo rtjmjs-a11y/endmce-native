@@ -182,6 +182,10 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                 color = Palette.TextLow,
                 fontSize = 10.sp,
             )
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+            Spacer(Modifier.height(10.dp))
+            AppIconSettingsSection()
         }
         Spacer(Modifier.height(12.dp))
         Row(
