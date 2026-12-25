@@ -163,6 +163,22 @@ object RwFieldSpecs {
         return best
     }
 
+    /**
+     * Loose lookup used for `template_*` sections (whose final target scope is only
+     * known when a unit copies them): any-scope exact key first, then any key
+     * template pattern such as `mutatorX_*` regardless of section scope.
+     */
+    fun lookupAnyScope(key: String): RwSpec? {
+        ensureLoadedSafe()
+        val k = key.lowercase(Locale.ROOT)
+        byKey[k]?.firstOrNull()?.let { return it.spec }
+        for (e in templateKeys) {
+            val r = e.keyRegex
+            if (r != null && r.matches(key)) return e.spec
+        }
+        return null
+    }
+
     /** All loaded specs in table order (debug / tests). */
     fun all(): List<RwSpec> {
         ensureLoadedSafe()
@@ -170,7 +186,8 @@ object RwFieldSpecs {
     }
 
     private fun hasPlaceholder(code: String): Boolean =
-        code.contains('[') || code.contains('#') || code.contains("NAME") || code.contains("TYPE")
+        code.contains('[') || code.contains('#') || code.contains("NAME") || code.contains("TYPE") ||
+            code.contains("mutatorX_", ignoreCase = true)
 
     private fun scopeToken(raw: String): ScopeToken {
         val template = hasPlaceholder(raw)
@@ -195,6 +212,11 @@ object RwFieldSpecs {
             if (c == '#') {
                 sb.append("\\d+")
                 i++
+                continue
+            }
+            if (template.regionMatches(i, "mutatorX_", 0, 9, ignoreCase = true)) {
+                sb.append("mutator[^_]*_")
+                i += 9
                 continue
             }
             if (template.regionMatches(i, "NAME", 0, 4, ignoreCase = true)) {

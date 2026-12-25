@@ -196,7 +196,11 @@ fun EditorScreen(state: AppState) {
                 } else {
                     val text = NativeBridge.nativeGetText(docId, 0, count)
                     val ctx = RwDocIndex.parse(text)
-                    val issues = RwValidator.validate(fileName, text, ctx)
+                    val ext = RwExternalContext(
+                        resolvePath = { from, raw -> state.resolveCodePath(from, raw) },
+                        readText = { p -> state.readPathBytes(p)?.toString(Charsets.UTF_8) },
+                    )
+                    val issues = RwValidator.validate(fileName, text, ctx, ext)
                     val preview = if (fileName.endsWith(".ini", ignoreCase = true)) {
                         try {
                             RwUnitPreview.load(state, fileName, ctx)

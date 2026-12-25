@@ -77,6 +77,36 @@ class RwDocIndex(
         return memories.values.filter { it.canonical in set }
     }
 
+    /**
+     * Merge referenced template/copyFrom documents for validation only:
+     * sections/keys and memory variables from [extras] (in order, earlier wins)
+     * are added first, then this document overrides them (source copyFrom puts
+     * only missing keys from the included file, current-file keys win).
+     */
+    fun mergedExternal(extras: List<RwDocIndex>): RwDocIndex {
+        val secs = LinkedHashMap<String, RwSectionInfo>()
+        fun addSection(name: String, line: Int, keys: Map<String, RwSectionKey>, overwrite: Boolean) {
+            val cur = secs[name]
+            if (cur == null) {
+                val info = RwSectionInfo(name, line)
+                info.keys.putAll(keys)
+                secs[name] = info
+            } else if (overwrite) {
+                for ((k, v) in keys) if (!cur.keys.containsKey(k)) cur.keys[k] = v
+            } else {
+                for ((k, v) in keys) if (!cur.keys.containsKey(k)) cur.keys[k] = v
+            }
+        }
+        for (e in extras) {
+            for ((name, info) in e.sections) addSection(name, info.line, info.keys, overwrite = false)
+        }
+        for ((name, info) in sections) addSection(name, info.line, info.keys, overwrite = true)
+        val mem = LinkedHashMap<String, RwMemoryVar>()
+        for (e in extras) for ((k, v) in e.memories) if (!mem.containsKey(k)) mem[k] = v
+        for ((k, v) in memories) mem[k] = v
+        return RwDocIndex(secs, mem, unitName, lineSections)
+    }
+
     companion object {
         private val SECTION_RE = Regex("^\\s*\\[([^\\[\\]]*)]\\s*$")
         private val COLOR_TOKEN_RE = Regex("^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?(?=\\s|$|[#])")
@@ -107,7 +137,7 @@ class RwDocIndex(
                         val inner = m.groupValues[1].trim()
                         val lower = inner.lowercase(Locale.ROOT)
                         section = lower
-                        inCommentSection = lower.startsWith("comment_")
+                        inCommentSection = lower == "comment" || lower.startsWith("comment_")
                         if (inner.isNotEmpty() && !inCommentSection) {
                             sections.getOrPut(lower) { RwSectionInfo(inner, lineNo) }
                         }
@@ -132,7 +162,8 @@ class RwDocIndex(
                 if (RwMemory.isDefineLine(line)) {
                     val def = RwMemory.parseDefineLine(line) ?: continue
                     val canon = RwMemory.canonicalType(def.type)
-                    if (section == "core" && canon != null && def.name.isNotEmpty() &&
+                    if ((section == "core" || section.startsWith("template_")) &&
+                        canon != null && def.name.isNotEmpty() &&
                         RwMemory.nameError(def.name) == null && !def.type.contains(',')
                     ) {
                         val lk = def.name.lowercase(Locale.ROOT)

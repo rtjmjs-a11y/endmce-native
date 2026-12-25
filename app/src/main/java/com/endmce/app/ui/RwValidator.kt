@@ -15,6 +15,17 @@ data class RwIssue(
 )
 
 /**
+ * Optional external source resolver for cross-file template validation:
+ * source game `[core] copyFrom:` merges other files, and every unit implicitly
+ * includes `all-units.template`. [resolvePath] resolves ROOT:/relative tokens
+ * from a base file path; [readText] reads the resolved path (plain or archive).
+ */
+class RwExternalContext(
+    val resolvePath: (fromPath: String, rawPath: String) -> String?,
+    val readText: (resolvedPath: String) -> String?,
+)
+
+/**
  * Semantic checker for Rusted Warfare unit/mod `.ini` code.
  *
  * The rules are calibrated against the Rusted Warfare 1.15 APK's built-in
@@ -69,11 +80,12 @@ object RwValidator {
         "lightgrey", "lime", "maroon", "navy", "olive", "purple", "silver", "teal",
         "transparent",
     )
-    private val MEMORY_REF_RE = Regex("(?i)(?<![A-Za-z0-9_])memory\\.([A-Za-z_][A-Za-z0-9_]*)")
+    private val MEMORY_REF_RE = Regex("(?i)(?<![\\p{L}\\p{N}_])memory\\.([\\p{L}_][\\p{L}\\p{N}_]*)")
     private val NUMBER_LITERAL_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$")
     private val IDENT_ONLY_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private val BARE_WORD_RE = Regex("^[\\p{L}_][\\p{L}\\p{N}_]*$")
     private val PRICE_SPLIT_RE = Regex("[,，|]")
-    private val PRICE_ITEM_RE = Regex("^([A-Za-z_][A-Za-z0-9_.-]*)\\s*[:=]\\s*(.*)$")
+    private val PRICE_ITEM_RE = Regex("^\\s*([^:=]+?)\\s*[:=]\\s*(.*)$")
     private val FLAG_RANGE_RE = Regex("^\\d+-\\d+$")
     private val ASCII_WORD_RE = Regex("[A-Za-z_][A-Za-z0-9_-]*")
     private val LIST_SPLIT_RE = Regex("[,，\\s]+")
@@ -138,6 +150,11 @@ object RwValidator {
     private data class MemErr(val start: Int, val end: Int, val message: String)
     private data class Seg(val text: String, val start: Int, val end: Int)
 
+    private fun isCommentSectionName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower == "comment" || lower.startsWith("comment_")
+    }
+
     private fun resolveKey(key: String, section: String): Resolved? {
         val legacy = resolveLegacyMatch(key, section)
         if (legacy != null) {
@@ -150,6 +167,18 @@ object RwValidator {
         val spec = RwFieldSpecs.lookup(section, key)
         if (direct == null) {
             if (spec == null) {
+                // Localized text variants: `baseKey_<locale>` (e.g. displayName_zh,
+                // showMessageToAllPlayers_zh, isLockedAltMessage_zh) — IniReader
+                // getLocalizedString treats every same-section `baseKey_*` key as a
+                // locale variant of a string key (suffix any language code).
+                resolveLocalizedVariant(key, section)?.let { return it }
+                if (section.startsWith("template_")) {
+                    val loose = RwFieldSpecs.lookupAnyScope(key)
+                    if (loose != null) {
+                        val item = RwItem("k", key, "$key: ", key.length + 2, loose.kind, loose.kind, "", scope = "")
+                        return Resolved(item, loose, loose.kind)
+                    }
+                }
                 if (key.lowercase() in EXTRA_LOGIC_KEYS) {
                     val item = RwItem("k", key, "$key: ", key.length + 2, key, "logic", "", scope = "")
                     return Resolved(item, null, "logic_generic")
@@ -161,6 +190,29 @@ object RwValidator {
         }
         val kind = spec?.kind?.takeIf { it.isNotEmpty() } ?: RwFieldFill.kindFromType(direct.type, key)
         return Resolved(direct, spec, kind)
+    }
+
+    private fun resolveLocalizedVariant(key: String, section: String): Resolved? {
+        var idx = key.lastIndexOf('_')
+        var guard = 0
+        while (idx > 0 && guard++ < 6) {
+            val base = key.substring(0, idx)
+            val suffix = key.substring(idx + 1)
+            if (suffix.isNotEmpty()) {
+                val baseSpec = RwFieldSpecs.lookup(section, base)
+                val baseDirect = RwCompletion.lookupKey(base, section)
+                val baseKind = baseSpec?.kind?.takeIf { it.isNotEmpty() }
+                    ?: baseDirect?.let { RwFieldFill.kindFromType(it.type, base) }
+                if (baseKind == "string") {
+                    val item = (baseDirect
+                        ?: RwItem("k", base, "$base: ", base.length + 2, "string", "string", "", scope = ""))
+                        .copy(code = key)
+                    return Resolved(item, baseSpec, "string")
+                }
+            }
+            idx = key.lastIndexOf('_', idx - 1)
+        }
+        return null
     }
 
     private fun resolveLegacyMatch(key: String, section: String): LegacyMatch? {
@@ -195,11 +247,21 @@ object RwValidator {
         return null
     }
 
-    fun validate(fileName: String, text: String, docContext: RwDocIndex? = null): List<RwIssue> {
+    fun validate(
+        fileName: String,
+        text: String,
+        docContext: RwDocIndex? = null,
+        external: RwExternalContext? = null,
+    ): List<RwIssue> {
         if (!isValidationTarget(fileName, text)) return emptyList()
         val cleanText = if (text.startsWith("\uFEFF")) text.substring(1) else text
         val lines = cleanText.split('\n').map { it.removeSuffix("\r") }
-        val doc = docContext ?: RwDocIndex.parse(cleanText)
+        val doc0 = docContext ?: RwDocIndex.parse(cleanText)
+        val doc = if (external != null) mergeExternalDoc(fileName, cleanText, doc0, external) else doc0
+        // Template/snippet files (no [core] name) are merged into real units via
+        // copyFrom; undefined memories / external @copyFromSection targets are not errors there.
+        val coreNameVal = doc0.section("core")?.keys?.get("name")?.value?.trim().orEmpty()
+        val partial = coreNameVal.isEmpty() || coreNameVal.contains("\${") || coreNameVal.contains("%{")
 
         // Pre-scan `"""` multiline strings/comments (outside comment_ sections).
         val triple = scanTripleRegions(lines)
@@ -252,12 +314,16 @@ object RwValidator {
                     section = ""
                     continue
                 }
+                section = inner.lowercase()
+                if (isCommentSectionName(section)) {
+                    inCommentSection = true
+                    continue
+                }
                 val item = RwCompletion.lookupSection(inner)
                 if (item == null) {
                     issues.add(RwIssue(lineNo, start, start + codeTrim.length, "未知或未完成的节名：[$inner]"))
                 }
-                section = inner.lowercase()
-                inCommentSection = section.startsWith("comment_")
+                inCommentSection = false
                 continue
             }
 
@@ -300,10 +366,7 @@ object RwValidator {
                         )
                     )
                 }
-                if (value.isEmpty()) {
-                    val start = line.indexOf(trimmed)
-                    issues.add(RwIssue(lineNo, start, start + trimmed.length, "宏定义缺少值"))
-                } else if (value.contains("\${") || value.contains("%{")) {
+                if (value.isNotEmpty() && (value.contains("\${") || value.contains("%{"))) {
                     val valueStart = line.indexOf(value, d.groupValues[0].length.coerceAtMost(line.length))
                         .let { if (it < 0) line.lastIndexOf(value) else it }
                     val s = valueStart.coerceAtLeast(0)
@@ -325,7 +388,7 @@ object RwValidator {
                     issues.add(RwIssue(lineNo, first, line.trimEnd().length.coerceAtLeast(first + 1), "内存定义格式错误：应为 @memory 变量名: 类型"))
                 } else {
                     var hasError = false
-                    if (section != "core") {
+                    if (section != "core" && !section.startsWith("template_")) {
                         issues.add(RwIssue(lineNo, first, (first + 7).coerceAtMost(line.length), "内存定义只能写在 [core] 节"))
                         hasError = true
                     }
@@ -382,15 +445,24 @@ object RwValidator {
             }
             if (sep < 0) {
                 if (!isLogicLineStart(trimmed)) {
-                    val end = line.substring(0, codeLimit).trimEnd().length
-                    issues.add(
-                        RwIssue(
-                            lineNo,
-                            firstNonSpace,
-                            end.coerceAtLeast(firstNonSpace + 1),
-                            "缺少冒号（代码名或格式不完整）",
+                    val codePart = line.substring(firstNonSpace, codeLimit).trim()
+                    val firstTok = codePart.substringBefore(' ').substringBefore('\t')
+                    val ch = firstTok.firstOrNull()
+                    // The game only logs a warning for colonless decorative/prose lines
+                    // (e.g. —————section divider—————); keep flagging code-like typo lines.
+                    val looksLikeCode = ch != null && ch.code < 128 &&
+                        (ch.isLetter() || ch == '_' || ch == '@')
+                    if (looksLikeCode) {
+                        val end = line.substring(0, codeLimit).trimEnd().length
+                        issues.add(
+                            RwIssue(
+                                lineNo,
+                                firstNonSpace,
+                                end.coerceAtLeast(firstNonSpace + 1),
+                                "缺少冒号（代码名或格式不完整）",
+                            )
                         )
-                    )
+                    }
                 }
                 continue
             }
@@ -465,13 +537,14 @@ object RwValidator {
             sectionValues.getOrPut(section) { HashMap() }[keyLower] =
                 SectionVal(value, lineNo, valueSlice.start, valueSlice.end)
 
+            val templateScope = section.startsWith("template_")
             when (kind) {
                 "memories" -> {
                     validateDefineMemoryEntries(value, valueSlice, lineNo, memSeen, issues)
                     continue
                 }
                 "memory_set" -> {
-                    addMemErrors(validateMemoryWriter(value, doc, true), valueSlice, lineNo, issues)
+                    addMemErrors(validateMemoryWriter(value, doc, true, allowUndefined = partial || templateScope), valueSlice, lineNo, issues)
                     continue
                 }
                 "memory_kv" -> {
@@ -479,11 +552,11 @@ object RwValidator {
                     continue
                 }
                 "memory_array_names" -> {
-                    addMemErrors(validateShrinkArrays(value, doc), valueSlice, lineNo, issues)
+                    addMemErrors(validateShrinkArrays(value, doc, allowUndefined = partial || templateScope), valueSlice, lineNo, issues)
                     continue
                 }
                 "section_ref" -> {
-                    validateCopyFromSectionValue(value, section, lineNo, valueSlice, doc, issues, copyEdges)
+                    validateCopyFromSectionValue(value, section, lineNo, valueSlice, doc, issues, copyEdges, allowMissingTarget = partial || templateScope)
                     continue
                 }
                 "turret_copy_ref" -> {
@@ -496,7 +569,10 @@ object RwValidator {
                 }
             }
 
-            val err = validateValue(kind, key, section, item, spec, item.type, value)
+            // Template sections are copied into typed sections via @copyFromSection;
+            // when the scope spec cannot be inferred, skip strict value typing.
+            val lenientTemplate = templateScope && spec == null
+            val err = if (lenientTemplate) null else validateValue(kind, key, section, item, spec, item.type, value)
             if (err != null) {
                 issues.add(RwIssue(lineNo, valueSlice.start, valueSlice.end, err))
                 continue
@@ -505,7 +581,7 @@ object RwValidator {
             if (kind == "logic_bool" || kind == "logic_number" || kind == "logic_unit" ||
                 kind == "logic_generic" || kind == "logic_string"
             ) {
-                validateMemoryRefs(value, valueSlice.start, lineNo, doc, issues)
+                validateMemoryRefs(value, valueSlice.start, lineNo, doc, issues, allowUndefined = partial || templateScope)
             }
             validateReferenceTargets(kind, key, section, value, lineNo, valueSlice, doc)?.let { issues.add(it) }
 
@@ -703,7 +779,12 @@ object RwValidator {
      * `sendMessageWithData` (requireDefined=false, generic key-value writer)
      * following VariableScope.CachedWriter.addWriterElements / MemoryWriterFactory.
      */
-    private fun validateMemoryWriter(value: String, doc: RwDocIndex, requireDefined: Boolean): List<MemErr> {
+    private fun validateMemoryWriter(
+        value: String,
+        doc: RwDocIndex,
+        requireDefined: Boolean,
+        allowUndefined: Boolean = false,
+    ): List<MemErr> {
         val out = ArrayList<MemErr>()
         fun err(seg: Seg, msg: String) = out.add(MemErr(seg.start, seg.end, msg))
         for (seg in splitTopLevel(value, ',')) {
@@ -784,7 +865,11 @@ object RwValidator {
             }
             val variable = doc.memory(lhs)
             if (variable == null) {
-                err(seg, "未知内存变量：$lhs（未在 @memory / defineUnitMemory 中定义）")
+                if (!allowUndefined) {
+                    err(seg, "未知内存变量：$lhs（未在 @memory / defineUnitMemory 中定义）")
+                } else if (indexExpr != null) {
+                    validateIndexExpression(indexExpr)?.let { err(seg, it) }
+                }
                 continue
             }
             if (indexExpr != null) {
@@ -823,8 +908,7 @@ object RwValidator {
         if (v.isEmpty()) return "下标不能为空"
         if (v.equals("true", true) || v.equals("false", true)) return "数组下标必须是数值表达式，不能是布尔值"
         if (v.startsWith("\"") || v.startsWith("'")) return "数组下标必须是数值表达式，不能是文本"
-        if (CJK_RE.containsMatchIn(v)) return "数组下标必须是数值表达式"
-        if (IDENT_ONLY_RE.matches(v)) {
+        if (BARE_WORD_RE.matches(v)) {
             val lower = v.lowercase()
             if (lower != "self" && lower != "game" && lower != "parent" && lower != "this" && lower != "memory") {
                 return "数组下标必须是数值表达式（$v 不是已定义数值/函数，请写数字或 self.xxx 这类表达式）"
@@ -856,7 +940,11 @@ object RwValidator {
     }
 
     /** ActionUnitMemoryAction: shrinkArrays names must be number[] / unit[] arrays. */
-    private fun validateShrinkArrays(value: String, doc: RwDocIndex): List<MemErr> {
+    private fun validateShrinkArrays(
+        value: String,
+        doc: RwDocIndex,
+        allowUndefined: Boolean = false,
+    ): List<MemErr> {
         val out = ArrayList<MemErr>()
         for (seg in splitTopLevel(value, ',')) {
             val t = seg.text.trim()
@@ -875,7 +963,9 @@ object RwValidator {
             }
             val v = doc.memory(t)
             if (v == null) {
-                out.add(MemErr(seg.start, seg.end, "未知内存变量：$t（未在 @memory / defineUnitMemory 中定义）"))
+                if (!allowUndefined) {
+                    out.add(MemErr(seg.start, seg.end, "未知内存变量：$t（未在 @memory / defineUnitMemory 中定义）"))
+                }
                 continue
             }
             if (!RwMemory.isArrayType(v.canonical)) {
@@ -895,10 +985,11 @@ object RwValidator {
         lineNo: Int,
         doc: RwDocIndex,
         issues: MutableList<RwIssue>,
+        allowUndefined: Boolean = false,
     ) {
         for (m in MEMORY_REF_RE.findAll(value)) {
             val name = m.groupValues[1]
-            if (doc.memory(name) == null) {
+            if (doc.memory(name) == null && !allowUndefined) {
                 val s = valueStart + m.range.first
                 val e = valueStart + m.range.last + 1
                 issues.add(
@@ -911,6 +1002,106 @@ object RwValidator {
         }
     }
 
+    // ------------------------------------------------ cross-file template merge
+
+    private fun mergeExternalDoc(
+        fileName: String,
+        text: String,
+        doc0: RwDocIndex,
+        external: RwExternalContext,
+    ): RwDocIndex {
+        val extras = ArrayList<RwDocIndex>()
+        val visited = HashSet<String>()
+        fun load(resolved: String, content: String, depth: Int) {
+            if (depth > 12) return
+            val key = resolved.lowercase()
+            if (!visited.add(key)) return
+            val clean = if (content.startsWith("\uFEFF")) content.substring(1) else content
+            val d = RwDocIndex.parse(clean)
+            extras.add(d)
+            for (raw in extractCopyFromTokens(clean)) {
+                if (raw.contains("..")) continue
+                val rp = try { external.resolvePath(resolved, raw) } catch (_: Throwable) { null } ?: continue
+                val t = try { external.readText(rp) } catch (_: Throwable) { null } ?: continue
+                load(rp, t, depth + 1)
+            }
+        }
+        // Source CustomUnitLoader: apply current copyFrom files first, then the
+        // implicit templateDirectory/all-units.template fills missing sections.
+        for (raw in extractCopyFromTokens(text)) {
+            if (raw.contains("..")) continue
+            val rp = try { external.resolvePath(fileName, raw) } catch (_: Throwable) { null } ?: continue
+            val t = try { external.readText(rp) } catch (_: Throwable) { null } ?: continue
+            load(rp, t, 1)
+        }
+        val baseName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        if (!baseName.equals("all-units.template", ignoreCase = true)) {
+            val rp = try { external.resolvePath(fileName, "ROOT:all-units.template") } catch (_: Throwable) { null }
+            if (rp != null) {
+                val t = try { external.readText(rp) } catch (_: Throwable) { null }
+                if (t != null) load(rp, t, 1)
+            }
+        }
+        return if (extras.isEmpty()) doc0 else doc0.mergedExternal(extras)
+    }
+
+    /** Extract `[core] copyFrom:` file paths (comma separated, supports `"""` multiline). */
+    private fun extractCopyFromTokens(text: String): List<String> {
+        val out = ArrayList<String>()
+        val lines = text.split('\n').map { it.removeSuffix("\r") }
+        var section = ""
+        var collecting = false
+        val buf = StringBuilder()
+        fun flush() {
+            val raw = buf.toString().replace("\"\"\"", "")
+            for (p in raw.split(',', '\n')) {
+                val t = p.trim().trim('"', '\'')
+                if (t.isNotEmpty() && !t.equals("IGNORE", true) && !t.equals("NONE", true)) out.add(t)
+            }
+            buf.clear()
+            collecting = false
+        }
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (collecting) {
+                val end = line.indexOf("\"\"\"")
+                if (end >= 0) {
+                    buf.append(' ').append(line.substring(0, end))
+                    flush()
+                } else {
+                    buf.append(' ').append(line)
+                }
+                continue
+            }
+            if (line.startsWith("[")) {
+                section = line.removePrefix("[").substringBefore(']').trim().lowercase()
+                continue
+            }
+            if (section != "core") continue
+            if (!line.startsWith("copyFrom", ignoreCase = true)) continue
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            if (!line.substring(0, colon).trim().equals("copyFrom", ignoreCase = true)) continue
+            val v = line.substring(colon + 1).trim()
+            if (v.startsWith("\"\"\"")) {
+                val rest = v.substring(3)
+                val end = rest.indexOf("\"\"\"")
+                if (end >= 0) {
+                    buf.append(rest.substring(0, end))
+                    flush()
+                } else {
+                    buf.append(rest)
+                    collecting = true
+                }
+            } else {
+                buf.append(v.substringBefore(" #"))
+                flush()
+            }
+        }
+        if (collecting) flush()
+        return out
+    }
+
     // --------------------------------------------------- copyFromSection graph
 
     private fun validateCopyFromSectionValue(
@@ -921,6 +1112,7 @@ object RwValidator {
         doc: RwDocIndex,
         issues: MutableList<RwIssue>,
         edges: MutableList<CopyEdge>,
+        allowMissingTarget: Boolean = false,
     ) {
         val from = section.lowercase()
         for (seg in splitTopLevel(value, ',')) {
@@ -934,7 +1126,7 @@ object RwValidator {
             }
             val info = doc.section(target)
             if (info == null) {
-                if (!hasCoreCopyFrom(doc)) {
+                if (!allowMissingTarget && !hasCoreCopyFrom(doc)) {
                     issues.add(RwIssue(lineNo, s, e, "@copyFromSection 目标节不存在：[$target]"))
                 }
                 continue
@@ -1330,7 +1522,7 @@ object RwValidator {
                 if (m != null) {
                     val inner = m.groupValues[1].trim().lowercase()
                     section = inner
-                    inCommentSection = inner.startsWith("comment_")
+                    inCommentSection = isCommentSectionName(inner)
                     continue
                 }
             }
@@ -1564,12 +1756,15 @@ object RwValidator {
                 if (m != null) {
                     val inner = m.groupValues[1].trim().lowercase()
                     section = inner
-                    inCommentSection = inner.startsWith("comment_")
+                    inCommentSection = isCommentSectionName(inner)
                 }
                 continue
             }
             if (inCommentSection) continue
             if (isCommentLine(trimmed)) continue
+            // @define / @global values can be free-form text (e.g. English sentences
+            // with apostrophes) or macros; the game does not parse them as code here.
+            if (trimmed.startsWith("@define") || trimmed.startsWith("@global")) continue
 
             var logicValueStart = -1
             var bareLogic = false
@@ -1868,10 +2063,14 @@ object RwValidator {
 
     private fun validateLogicNumberValue(value: String, typeLabel: String): String? {
         val v = value.trim()
-        if (CJK_RE.containsMatchIn(v) || !LOGIC_SAFE_RE.matches(v)) {
+        if (v.any { it == '\n' || it == '\r' || it == '\u0000' }) {
             return "值类型错误：需要逻辑数值表达式（$typeLabel），当前为「${value.take(24)}」"
         }
         if (NUMBER_LITERAL_RE.matches(v)) return null
+        // Any operator / call / member access marks a logic expression. Custom
+        // resource and memory names may contain CJK / arbitrary Unicode characters
+        // (self.resource.屋顶透明-0.1, memory.背包容量, select(...'白天'...)), so do
+        // not restrict the expression charset to ASCII.
         if (v.any { it == '.' || it == '(' || it == ')' || it == '+' || it == '-' || it == '*' ||
                 it == '/' || it == '%' || it == '>' || it == '<' || it == '=' || it == '!' ||
                 it == '&' || it == '|' || it == '?' || it == ' ' || it == '\t' || it == ','
@@ -1881,7 +2080,7 @@ object RwValidator {
         if (lower.startsWith("self") || lower.startsWith("game") || lower.startsWith("parent") ||
             lower.startsWith("this") || lower.startsWith("unit") || lower.startsWith("memory")
         ) return null
-        if (IDENT_ONLY_RE.matches(v)) {
+        if (BARE_WORD_RE.matches(v)) {
             return "值类型错误：需要逻辑数值表达式（$typeLabel），当前为「${value.take(24)}」"
         }
         return null
@@ -1961,16 +2160,7 @@ object RwValidator {
             }
             "logic_bool" -> validateLogicBoolValue(value)
             "logic_number" -> validateLogicNumberValue(value, "LogicNumber")
-            "logic_unit" -> {
-                if (CJK_RE.containsMatchIn(value) || !LOGIC_SAFE_RE.matches(value)) {
-                    "值类型错误：需要逻辑单位表达式（LogicUnit），当前为「${value.take(24)}」"
-                } else null
-            }
-            "logic_generic", "logic_function" -> {
-                if (CJK_RE.containsMatchIn(value) || !LOGIC_SAFE_RE.matches(value)) {
-                    "值类型错误：需要逻辑表达式，当前为「${value.take(24)}」"
-                } else null
-            }
+            "logic_unit", "logic_generic", "logic_function" -> null
             "rect" -> validateRect(value)
             "enum_setting" -> null
             "string", "string_list", "file", "file_list", "file_enum", "copy_file", "tags",
@@ -2033,15 +2223,21 @@ object RwValidator {
         for (p in parts) {
             val m = PRICE_ITEM_RE.matchEntire(p)
             if (m != null) {
-                val name = m.groupValues[1].lowercase()
+                val rawName = m.groupValues[1].trim()
                 val rhs = m.groupValues[2].trim()
-                if (rhs.isEmpty()) {
-                    return "值类型错误：需要 $label（${m.groupValues[1]} 后缺少数值），当前为「${value.take(24)}」"
+                if (rawName.isEmpty()) {
+                    return "值类型错误：需要 $label（缺少资源名），当前为「${value.take(24)}」"
                 }
-                val ok = if (name in FLAG_RESOURCES) {
-                    FLOAT_RE.matches(rhs) || FLAG_RANGE_RE.matches(rhs)
-                } else {
-                    FLOAT_RE.matches(rhs)
+                if (rhs.isEmpty()) {
+                    return "值类型错误：需要 $label（$rawName 后缺少数值），当前为「${value.take(24)}」"
+                }
+                val name = rawName.lowercase()
+                // UnitPrice.parse accepts arbitrary (including Chinese) custom resource
+                // names; built-ins have stricter numeric types, flags accept ranges.
+                val ok = when {
+                    name in FLAG_RESOURCES -> FLOAT_RE.matches(rhs) || FLAG_RANGE_RE.matches(rhs)
+                    name == "credits" || name == "ammo" -> INT_RE.matches(rhs)
+                    else -> FLOAT_RE.matches(rhs)
                 }
                 if (!ok) {
                     return "值类型错误：需要 $label（资源值无效），当前为「${p.take(24)}」"
@@ -2054,10 +2250,81 @@ object RwValidator {
         return null
     }
 
+    /** Split comma/pipe separated resource entries at top level (inside () [] {} / quotes kept). */
+    private fun splitTopLevelEntries(value: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        var paren = 0
+        var bracket = 0
+        var brace = 0
+        var quote = '\u0000'
+        var escape = false
+        for (c in value) {
+            if (quote != '\u0000') {
+                sb.append(c)
+                if (escape) escape = false
+                else if (c == '\\') escape = true
+                else if (c == quote) quote = '\u0000'
+                continue
+            }
+            when (c) {
+                '\'', '"', '`' -> { quote = c; sb.append(c) }
+                '(' -> { paren++; sb.append(c) }
+                ')' -> { if (paren > 0) paren--; sb.append(c) }
+                '[' -> { bracket++; sb.append(c) }
+                ']' -> { if (bracket > 0) bracket--; sb.append(c) }
+                '{' -> { brace++; sb.append(c) }
+                '}' -> { if (brace > 0) brace--; sb.append(c) }
+                ',', '，', '|' -> if (paren == 0 && bracket == 0 && brace == 0) {
+                    out.add(sb.toString())
+                    sb.clear()
+                } else sb.append(c)
+                else -> sb.append(c)
+            }
+        }
+        out.add(sb.toString())
+        return out
+    }
+
     private fun validateResourceSettings(value: String): String? {
-        // addResourcesWithLogic / setResourcesWithLogic allow full logic expressions.
-        if (value.any { it == '(' || it == ')' || it == '?' }) return null
-        return validatePriceList(value, "资源设置")
+        // addResourcesWithLogic / setResourcesWithLogic (and addResources):
+        // DynamicResourcePrice.parse splits by ,/| outside parentheses, then each
+        // `resource=value` RHS is parsed as a LogicNumber block (so
+        // `屋顶透明=self.resource.屋顶透明-0.1` is valid); a bare number means credits.
+        val entries = splitTopLevelEntries(value).map { it.trim() }.filter { it.isNotEmpty() }
+        if (entries.isEmpty()) return "值类型错误：需要 资源设置 数值"
+        for (entry in entries) {
+            val eq = entry.indexOf('=')
+            val colon = entry.indexOf(':')
+            val idx = when {
+                eq < 0 -> colon
+                colon < 0 -> eq
+                else -> minOf(eq, colon)
+            }
+            if (idx < 0) {
+                if (INT_RE.matches(entry) || FLOAT_RE.matches(entry)) continue
+                return "值类型错误：需要 资源设置（资源值无效），当前为「${entry.take(24)}」"
+            }
+            val rawName = entry.substring(0, idx).trim()
+            val rhs = entry.substring(idx + 1).trim()
+            if (rawName.isEmpty()) {
+                return "值类型错误：需要 资源设置（缺少资源名），当前为「${entry.take(24)}」"
+            }
+            if (rhs.isEmpty()) {
+                return "值类型错误：需要 资源设置（$rawName 后缺少数值），当前为「${entry.take(24)}」"
+            }
+            if (rawName.lowercase() in FLAG_RESOURCES) {
+                if (!(FLOAT_RE.matches(rhs) || FLAG_RANGE_RE.matches(rhs))) {
+                    return "值类型错误：需要 资源设置（资源值无效），当前为「${entry.take(24)}」"
+                }
+                continue
+            }
+            val rhsErr = validateLogicNumberValue(rhs, "LogicNumber")
+            if (rhsErr != null) {
+                return "值类型错误：需要 资源设置（资源值无效），当前为「${entry.take(24)}」"
+            }
+        }
+        return null
     }
 
     /**

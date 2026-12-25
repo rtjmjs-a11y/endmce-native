@@ -292,7 +292,7 @@ alsoTriggerAction: tellChangeToParent
     neg("macro name digit", "a.ini", "@define 1bad: 1\n[core]\nname: x\n", "宏变量名不能以数字开头")
     neg("macro name bad char", "a.ini", "@define a-b: 1\n[core]\nname: x\n", "宏变量名包含非法字符")
     neg("macro nested", "a.ini", "@define bad: ${'$'}{x}\n[core]\nname: x\n", "不能嵌套宏引用")
-    neg("macro missing value", "a.ini", "@define bad:\n[core]\nname: x\n", "宏定义缺少值")
+    pos("macro empty value allowed", "a.ini", "@define zh:\n[core]\nname: x\n")
     neg("macro malformed", "a.ini", "@define broken\n[core]\nname: x\n", "宏定义格式不完整")
     neg("macro unclosed", "a.ini", "[core]\nname: x\nmaxHp: ${'$'}{abc\n", "宏引用未闭合")
     neg("macro empty", "a.ini", "[core]\nname: x\nmaxHp: ${'$'}{}\n", "宏引用为空")
@@ -361,6 +361,35 @@ private fun validateOfficial(tsvLoaded: Boolean, dirs: List<String>): Int {
     var totalIssues = 0
     for (root in dirs) {
         val base = File(root)
+        val modRoot = if (base.isDirectory) base else (base.parentFile ?: base)
+        val canonicalRoot = try { modRoot.canonicalFile } catch (_: Throwable) { modRoot.absoluteFile }
+        val extCtx = RwExternalContext(
+            resolvePath = { from, raw ->
+                val p = raw.trim().trim('"', '\'')
+                try {
+                    val target = when {
+                        p.startsWith("ROOT:", ignoreCase = true) ->
+                            File(canonicalRoot, p.substring(5).trimStart('/', '\\'))
+                        p.startsWith("CORE:", ignoreCase = true) ->
+                            File(canonicalRoot, "assets/units/" + p.substring(5).trimStart('/', '\\'))
+                        p.contains("..") -> return@RwExternalContext null
+                        else -> File(File(from).parentFile ?: canonicalRoot, p)
+                    }.canonicalFile
+                    val rootPath = canonicalRoot.path
+                    if (target.path == rootPath || target.path.startsWith(rootPath + File.separator)) target.path else null
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+            readText = { p ->
+                try {
+                    val f = File(p)
+                    if (f.isFile) f.readText(Charsets.UTF_8) else null
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+        )
         val files = if (base.isFile) listOf(base) else base.walkTopDown().filter { it.isFile }.sortedBy { it.path }.toList()
         for (f in files) {
             val name = f.name
@@ -370,13 +399,14 @@ private fun validateOfficial(tsvLoaded: Boolean, dirs: List<String>): Int {
             val text = try { f.readText(Charsets.UTF_8) } catch (e: Throwable) { continue }
             if (!RwValidator.isValidationTarget(name, text)) continue
             totalFiles++
-            val issues = RwValidator.validate(f.absolutePath, text)
+            val issues = RwValidator.validate(f.absolutePath, text, null, extCtx)
             if (issues.isNotEmpty()) {
                 filesWithIssues++
                 totalIssues += issues.size
                 println("== OFFICIAL ISSUES ${f.path} (${issues.size})")
                 val lines = text.split('\n')
-                for (iss in issues.take(8)) {
+                val maxShow = System.getenv("RW_SHOW_ALL")?.toIntOrNull() ?: 8
+                for (iss in issues.take(maxShow)) {
                     val line = lines.getOrNull(iss.line) ?: ""
                     println("  L${iss.line + 1}:${iss.startCol}-${iss.endCol} ${iss.message} | ${line.trim().take(100)}")
                 }
@@ -653,6 +683,93 @@ private fun runRw32Checks() {
     ok(RwColorCode.displayColor(0xFFFFAA00.toInt(), false) == 0xFFFFAA00.toInt()) { "no-chip keeps argb" }
     ok(RwColorCode.displayColor(0xFF808080.toInt(), true) == 0xFF808080.toInt()) { "chip opaque gray unchanged" }
     ok(RwColorCode.displayColor(0x80FF0000.toInt(), true) == 0xFFF27272.toInt()) { "chip composites alpha over E6E6E6: ${Integer.toHexString(RwColorCode.displayColor(0x80FF0000.toInt(), true))}" }
+
+    // ---- localized key variants (_zh / _en ...) + resource logic + template externals ----
+    ok(issues("""
+        [core]
+        name: locUnit
+        displayName: Loc
+        displayName_zh: 本地
+        [action_a]
+        text: hi
+        text_zh: 你好
+        isLockedAltMessage_zh: 需要条件
+        isLockedAlt2Message_en: need more
+        showMessageToAllPlayers: msg
+        showMessageToAllPlayers_zh: 消息
+    """.trimIndent()).isEmpty()) { "localized key variants should pass: ${issues("[core]\nname: loc\n[action_a]\ntext_zh: hi\nisLockedAltMessage_zh: x\nshowMessageToAllPlayers_zh: y\n")}" }
+    ok(issues("[action_a]\nunknownKey_zh: x\n").any { it.message.contains("未知或未完成的代码名") }) { "unknown localized-looking key still rejected" }
+    ok(issues("""
+        [action_a]
+        setResourcesWithLogic: 屋顶透明=self.resource.屋顶透明-0.1
+        addResourcesWithLogic: ammo=2,纤维存在=1
+        setResourcesWithLogic: hp=self.hp-0.2,hp2=select(self.hp>1,1,0)
+        autoTrigger: if self.resource.到达边缘==1
+    """.trimIndent()).isEmpty()) { "resource logic expressions should pass: ${issues("[action_a]\nsetResourcesWithLogic: 屋顶透明=self.resource.屋顶透明-0.1\n")}" }
+    ok(issues("[core]\nname: p\nprice: 木头=1,木板=4,石块=1\n").isEmpty()) { "unicode resource names in price" }
+    ok(issues("[action_a]\naddResources: 头部=1\n").isEmpty()) { "unicode resource addResources" }
+    ok(issues("[core]\nname: p\nprice: 木头=abc\n").any { it.message.contains("需要 price(s)") }) { "bad unicode resource price still errors" }
+    ok(issues("[action_a]\nsetResourcesWithLogic: 屋顶透明=\n").any { it.message.contains("缺少数值") }) { "resource logic missing value" }
+    ok(issues("[action_a]\n——————————分隔线——————————\n@global food_text:It's fine, don't worry.\n").isEmpty()) { "decorative line + @global apostrophe should pass: ${issues("[action_a]\n——————————分隔线——————————\n@global food_text:It's fine, don't worry.\n")}" }
+    ok(issues("[decal_a]\n@copyFromSection: template_x\n[template_x]\nxOffsetAbsolute:-1\nyOffsetAbsolute:select(self.isInWater(),-5,-21)\npriority:1\n").isEmpty()) { "template section lenient typing: ${issues("[decal_a]\n@copyFromSection: template_x\n[template_x]\nxOffsetAbsolute:-1\nyOffsetAbsolute:select(self.isInWater(),-5,-21)\npriority:1\n")}" }
+    val extDir = File(System.getProperty("java.io.tmpdir"), "rw_ext_" + System.nanoTime()).apply { mkdirs() }
+    try {
+        File(extDir, "all-units.template").writeText(
+            "[core]\n@memory 浮动:number\n[template_操作按键]\ntext: ok\n",
+            Charsets.UTF_8,
+        )
+        File(extDir, "base.txt").writeText(
+            "[core]\n@memory 生长状态_zh:text\n[template_轴1]\nxOffsetAbsolute:-1\nyOffsetAbsolute:select(self.isInWater(),-5,-21)\n",
+            Charsets.UTF_8,
+        )
+        val extFile = File(extDir, "unit.ini")
+        val extText = """
+            [core]
+            name: extUnit
+            copyFrom:ROOT:base.txt
+            @memory localx:number
+            [decal_a]
+            @copyFromSection:template_轴1
+            [action_a]
+            @copyFromSection:template_操作按键
+            autoTrigger:if memory.浮动>0
+            setUnitMemory:浮动=1,生长状态_zh='生长',localx=2
+            setResourcesWithLogic:屋顶透明=self.resource.屋顶透明-0.1
+            showMessageToAllPlayers_zh:你好
+        """.trimIndent()
+        val extCtx = RwExternalContext(
+            resolvePath = { from, raw ->
+                try {
+                    val p = raw.trim().trim('"', '\'')
+                    val target = when {
+                        p.startsWith("ROOT:", ignoreCase = true) ->
+                            File(extDir, p.substring(5).trimStart('/', '\\'))
+                        p.contains("..") -> return@RwExternalContext null
+                        else -> File(File(from).parentFile ?: extDir, p)
+                    }
+                    target.absolutePath
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+            readText = { p ->
+                try {
+                    val f = File(p)
+                    if (f.isFile) f.readText(Charsets.UTF_8) else null
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+        )
+        val mergedIssues = RwValidator.validate(extFile.absolutePath, extText, null, extCtx)
+        ok(mergedIssues.isEmpty()) { "external copyFrom + all-units.template merge should pass: $mergedIssues" }
+        val rawIssues = RwValidator.validate(extFile.absolutePath, extText)
+        ok(rawIssues.any { it.message.contains("未知内存变量：浮动") } && rawIssues.any { it.message.contains("未知内存变量：生长状态_zh") }) {
+            "without external context template memories are missing: $rawIssues"
+        }
+    } finally {
+        extDir.deleteRecursively()
+    }
 
     println("RW32 checks=$checks ok")
 }
