@@ -20,6 +20,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -160,6 +161,8 @@ fun EditorScreen(state: AppState) {
     val rwFile = isModCodeFile(tab.path.ifEmpty { tab.title })
     val completionOn = state.rwCompletionEnabled && rwFile
     var diagnostics by remember { mutableStateOf<List<RwIssue>>(emptyList()) }
+    /** Unit image preview data for the floating top-right panel in INI text mode. */
+    var unitPreview by remember { mutableStateOf<RwUnitPreviewData?>(null) }
     /** 点击代码检查条目后在标签栏下方显示的 3 行错误类型说明（非模态、自动消失、不拦截触摸）。 */
     var issueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
     var issueExplainKey by remember { mutableStateOf(0) }
@@ -178,6 +181,7 @@ fun EditorScreen(state: AppState) {
         val rev = meta?.revision
         if (!rwFile || rev == null) {
             diagnostics = emptyList()
+            unitPreview = null
             editorRef.value?.setRwDocIndex(null)
             editorRef.value?.setDiagnostics(emptyList())
             return@LaunchedEffect
@@ -188,19 +192,30 @@ fun EditorScreen(state: AppState) {
             try {
                 val count = NativeBridge.nativeDocCharCount(docId)
                 if (count <= 0 || count > 600_000) {
-                    Pair(emptyList<RwIssue>(), null as RwDocIndex?)
+                    RwEditorValidation(emptyList(), null, null)
                 } else {
                     val text = NativeBridge.nativeGetText(docId, 0, count)
                     val ctx = RwDocIndex.parse(text)
-                    Pair(RwValidator.validate(fileName, text, ctx), ctx)
+                    val issues = RwValidator.validate(fileName, text, ctx)
+                    val preview = if (fileName.endsWith(".ini", ignoreCase = true)) {
+                        try {
+                            RwUnitPreview.load(state, fileName, ctx)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    RwEditorValidation(issues, ctx, preview)
                 }
             } catch (e: Exception) {
-                Pair(emptyList<RwIssue>(), null as RwDocIndex?)
+                RwEditorValidation(emptyList(), null, null)
             }
         }
-        diagnostics = result.first
-        editorRef.value?.setRwDocIndex(result.second)
-        editorRef.value?.setDiagnostics(result.first)
+        diagnostics = result.issues
+        unitPreview = result.preview
+        editorRef.value?.setRwDocIndex(result.doc)
+        editorRef.value?.setDiagnostics(result.issues)
     }
 
     // 「待填入」面板只要在屏幕上（折叠或展开都算）就通知这里为 true，代码检查悬浮面板
@@ -920,6 +935,22 @@ fun EditorScreen(state: AppState) {
                 onIssueFix = { issue -> applyIssueFix(issue) },
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
+            // 单位预览悬浮窗（INI 文本模式右上角）：单位图像 + 运动帧 + 影子 + 各图像组成。
+            val preview = unitPreview
+            if (preview != null) {
+                val previewTop by animateDpAsState(
+                    targetValue = if (explainNow != null) 66.dp else 6.dp,
+                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                    label = "unitPreviewTop",
+                )
+                RwUnitPreviewPanel(
+                    data = preview,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = previewTop, end = 8.dp)
+                        .width(136.dp),
+                )
+            }
         }
 
         // ------------------------------------------------------ status bar
@@ -1319,6 +1350,12 @@ fun EditorScreen(state: AppState) {
         }
     }
 }
+
+private data class RwEditorValidation(
+    val issues: List<RwIssue>,
+    val doc: RwDocIndex?,
+    val preview: RwUnitPreviewData?,
+)
 
 private data class RwColorEditTarget(
     val docId: Long,

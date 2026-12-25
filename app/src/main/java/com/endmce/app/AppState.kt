@@ -3064,6 +3064,9 @@ class AppState(private val context: Context) {
         }
     }
 
+    /** Read file bytes from local storage / archive virtual path / privileged bridge. */
+    fun readPathBytes(path: String): ByteArray? = readAnyBytes(path)
+
     private fun readAnyBytes(path: String): ByteArray? {
         if (ArchiveFs.isVirtual(path)) return try {
             ArchiveFs.read(path)

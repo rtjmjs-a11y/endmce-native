@@ -65,7 +65,7 @@ private val Ink = Color(0xFF070605)
 
 /** Dial axis near the left edge; the outermost rim reaches the right edge. */
 private const val AXIS_X = 0.085f
-private const val AXIS_Y = 0.48f
+private const val AXIS_Y = 0.5f
 private const val RIGHT_EDGE = 0.97f
 
 /** Layer transforms refresh at ~30 fps, the redrawn twinkle layer at ~15 fps. */
@@ -224,48 +224,39 @@ fun AstrolabeBackground(modifier: Modifier = Modifier) {
         val radiusPx = (RIGHT_EDGE - AXIS_X) * wPx
         val sidePx = (((radiusPx * 2f).roundToInt()) / 2) * 2
         val radius = sidePx / 2f
-        val originX = (AXIS_X * wPx).roundToInt() - sidePx / 2
-        val originY = (AXIS_Y * hPx).roundToInt() - sidePx / 2
-        val sideDp = with(density) { sidePx.toFloat().toDp() }
-        val cx = originX + radius
-        val cy = originY + radius
+        val axis = Offset(
+            (AXIS_X * wPx).roundToInt().toFloat(),
+            (AXIS_Y * hPx).roundToInt().toFloat(),
+        )
+        val cx = axis.x
+        val cy = axis.y
 
         // 1. ink base
         Canvas(Modifier.fillMaxSize()) {
             drawRect(Ink)
         }
 
-        // 2. outer graduated dial — recorded once, only the transform animates
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer { rotationZ = dialTime * OUTER_DEG_PER_SEC },
-        ) {
-            drawOuterDial(radius)
+        // 2. outer graduated dial — rotates around the shared axis pivot
+        Canvas(Modifier.fillMaxSize()) {
+            withTransform({ rotate(dialTime * OUTER_DEG_PER_SEC, axis) }) {
+                drawOuterDial(radius, axis)
+            }
         }
 
         // 3. inner orbits (reversed, slower)
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer { rotationZ = dialTime * INNER_DEG_PER_SEC },
-        ) {
-            drawInnerOrbits(radius)
+        Canvas(Modifier.fillMaxSize()) {
+            withTransform({ rotate(dialTime * INNER_DEG_PER_SEC, axis) }) {
+                drawInnerOrbits(radius, axis)
+            }
         }
 
-        // 4. constellations (slow bounded drift, same axis)
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer {
-                    rotationZ = ZODIAC_SWAY_DEG *
-                        sin(dialTime * (2f * PI.toFloat() / ZODIAC_SWAY_PERIOD))
-                },
-        ) {
-            drawZodiac(radius)
+        // 4. constellations (slow bounded drift, same axis pivot)
+        Canvas(Modifier.fillMaxSize()) {
+            val sway = ZODIAC_SWAY_DEG *
+                sin(dialTime * (2f * PI.toFloat() / ZODIAC_SWAY_PERIOD))
+            withTransform({ rotate(sway, axis) }) {
+                drawZodiac(radius, axis)
+            }
         }
 
         // 5. static field: compass star (at the dial centre) + scattered stars
@@ -291,8 +282,7 @@ fun AstrolabeBackground(modifier: Modifier = Modifier) {
 // Dial layers
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawOuterDial(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawOuterDial(radius: Float, c: Offset) {
     val stroke = 1.dp.toPx()
     drawCircle(GoldLight, radius, c, alpha = 0.26f, style = Stroke(stroke))
     drawCircle(GoldLight, radius * 0.985f, c, alpha = 0.18f, style = Stroke(stroke * 0.8f))
@@ -345,8 +335,7 @@ private fun DrawScope.drawOuterDial(radius: Float) {
     }
 }
 
-private fun DrawScope.drawInnerOrbits(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawInnerOrbits(radius: Float, c: Offset) {
     val stroke = 0.8.dp.toPx()
     val orbits = floatArrayOf(0.78f, 0.66f, 0.54f, 0.42f, 0.30f)
     for (i in orbits.indices) {
@@ -391,8 +380,7 @@ private fun DrawScope.drawDashedOrbit(r: Float, dashes: Int, alpha: Float) {
     }
 }
 
-private fun DrawScope.drawZodiac(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawZodiac(radius: Float, c: Offset) {
     for (k in Zodiac) {
         val a = (k.angle * PI / 180.0).toFloat()
         val px = c.x + cos(a) * radius * k.orbit

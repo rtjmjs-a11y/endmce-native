@@ -90,7 +90,7 @@ private const val FM_RETE_DEG_PER_SEC = -0.72f    // reversed
 
 /** The dial axis sits near the left edge; the rim reaches the right edge. */
 private const val FM_AXIS_X = 0.085f
-private const val FM_AXIS_Y = 0.48f
+private const val FM_AXIS_Y = 0.5f
 private const val FM_RIGHT_EDGE = 0.97f
 
 /**
@@ -301,11 +301,15 @@ fun FileManagerAstrolabeBackground(modifier: Modifier = Modifier) {
         val radiusPx = (FM_RIGHT_EDGE - FM_AXIS_X) * wPx
         val sidePx = (((radiusPx * 2f).roundToInt()) / 2) * 2
         val radius = sidePx / 2f
-        val originX = (FM_AXIS_X * wPx).roundToInt() - sidePx / 2
-        val originY = (FM_AXIS_Y * hPx).roundToInt() - sidePx / 2
-        val sideDp = with(density) { sidePx.toFloat().toDp() }
-        // The one and only centre used by every layer in this file.
-        val axis = Offset(originX + radius, originY + radius)
+        // The one and only centre used by every layer in this file (compass, dials,
+        // rete, zodiac, glow). Drawn directly on the full-screen canvas with a
+        // rotation pivot — do NOT use an oversized requiredSize child here, Compose
+        // re-centres children larger than the parent, which shifted the old rings
+        // ~416px left of the compass/axis on a 1080px screen.
+        val axis = Offset(
+            (FM_AXIS_X * wPx).roundToInt().toFloat(),
+            (FM_AXIS_Y * hPx).roundToInt().toFloat(),
+        )
 
         // 0. opaque ink base — the browser never shows whatever is underneath
         Canvas(Modifier.fillMaxSize()) {
@@ -320,40 +324,28 @@ fun FileManagerAstrolabeBackground(modifier: Modifier = Modifier) {
             drawFmStars(mid, size.width, size.height, null)
         }
 
-        // 2. outer graduated dial — recorded once, only the transform animates.
-        //    The square canvas is centred on the axis, so rotationZ spins
-        //    around the axis (never around the screen centre).
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer { rotationZ = dialTime * FM_DIAL_DEG_PER_SEC },
-        ) {
-            drawFmOuterDial(radius)
+        // 2. outer graduated dial — rotates around the shared axis pivot.
+        Canvas(Modifier.fillMaxSize()) {
+            withTransform({ rotate(dialTime * FM_DIAL_DEG_PER_SEC, axis) }) {
+                drawFmOuterDial(radius, axis)
+            }
         }
 
         // 3. rete: flame pointers, inner graduated circle, orbits, alidade
-        //    (counter-rotating, same axis)
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer { rotationZ = dialTime * FM_RETE_DEG_PER_SEC },
-        ) {
-            drawFmRete(radius)
+        //    (counter-rotating, same axis pivot)
+        Canvas(Modifier.fillMaxSize()) {
+            withTransform({ rotate(dialTime * FM_RETE_DEG_PER_SEC, axis) }) {
+                drawFmRete(radius, axis)
+            }
         }
 
-        // 4. twelve constellations, slow bounded drift (same axis)
-        Canvas(
-            modifier = Modifier
-                .offset { IntOffset(originX, originY) }
-                .requiredSize(sideDp)
-                .graphicsLayer {
-                    rotationZ = FM_ZODIAC_SWAY_DEG *
-                        sin(dialTime * (2f * PI.toFloat() / FM_ZODIAC_SWAY_PERIOD))
-                },
-        ) {
-            drawFmZodiac(radius)
+        // 4. twelve constellations, slow bounded drift (same axis pivot)
+        Canvas(Modifier.fillMaxSize()) {
+            val sway = FM_ZODIAC_SWAY_DEG *
+                sin(dialTime * (2f * PI.toFloat() / FM_ZODIAC_SWAY_PERIOD))
+            withTransform({ rotate(sway, axis) }) {
+                drawFmZodiac(radius, axis)
+            }
         }
 
         // 5. faceted compass rose exactly on the axis (static)
@@ -472,9 +464,7 @@ private fun DrawScope.drawFmOuterField(c: Offset, radius: Float) {
 // Layer 2 — outer graduated dial (all rings concentric on the canvas centre)
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawFmOuterDial(radius: Float) {
-    // The canvas is a 2 * radius square centred on the axis.
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawFmOuterDial(radius: Float, c: Offset) {
     val hair = 1.dp.toPx()
     val thin = 0.7.dp.toPx()
 
@@ -568,8 +558,7 @@ private fun DrawScope.drawFmOuterDial(radius: Float) {
 // eccentric ecliptic and equant circles were removed on purpose.
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawFmRete(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawFmRete(radius: Float, c: Offset) {
     val hair = 1.dp.toPx()
     val thin = 0.7.dp.toPx()
 
@@ -675,8 +664,7 @@ private fun DrawScope.drawFmFlame(c: Offset, deg: Float, rOuter: Float, rInner: 
 // Layer 4 — twelve constellations, polyline + star dots + glints, no text
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawFmZodiac(radius: Float) {
-    val c = Offset(size.width / 2f, size.height / 2f)
+private fun DrawScope.drawFmZodiac(radius: Float, c: Offset) {
     for (k in FmZodiac) {
         val a = (k.angle * PI / 180.0).toFloat()
         val px = c.x + cos(a) * radius * k.orbit
