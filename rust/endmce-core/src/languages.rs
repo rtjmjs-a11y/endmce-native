@@ -537,7 +537,7 @@ fn build_all() -> Vec<LanguageDef> {
     v.push(LanguageDef {
         id: "rw_shell",
         name: "Rusted Warfare Shell",
-        extensions: &["ini", "txt", "template"],
+        extensions: &["ini", "txt", "template", "rw_shell"],
         mode: LexMode::RwShell,
         ..Default::default()
     });

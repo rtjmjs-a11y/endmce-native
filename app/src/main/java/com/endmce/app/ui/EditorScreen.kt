@@ -796,6 +796,7 @@ fun EditorScreen(state: AppState) {
                         v.setFontSize(state.editorFontSize)
                         v.setCompletionEnabled(completionOn)
                         v.setAnnotationsEnabled(rwFile)
+                        v.setRwShellStyle(languageId == "rw_shell")
                         v.setDiagnostics(diagnostics)
                         editorRef.value = v
                     }
@@ -809,6 +810,7 @@ fun EditorScreen(state: AppState) {
                     }
                     v.setCompletionEnabled(completionOn)
                     v.setAnnotationsEnabled(rwFile)
+                    v.setRwShellStyle(languageId == "rw_shell")
                     if (v.boundDocId != tab.docId) v.bind(tab.docId)
                     v.setDiagnostics(diagnostics)
                 },

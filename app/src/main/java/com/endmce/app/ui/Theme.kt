@@ -92,6 +92,26 @@ object Palette {
         0xFF80BEFF.toInt(), // 12 heading  (blue)
         0xFF8EE5E5.toInt(), // 13 property (cyan)
     )
+
+    // Rusted Warfare Shell (`.Rw_Shell.mtsx`) dark-theme colours, exactly as MT Manager.
+    val RwText = Color(0xFFA9B7C6)
+    val RwTokenColors: IntArray = intArrayOf(
+        0xFFA9B7C6.toInt(), // 0 plain / default
+        0xFFC17C41.toInt(), // 1 keyword
+        0xFFC17C41.toInt(), // 2 type      → funName
+        0xFFF6C87B.toInt(), // 3 function  → funDefName
+        0xFF6A8759.toInt(), // 4 string
+        0xFF6897BB.toInt(), // 5 number
+        0xFF808080.toInt(), // 6 comment
+        0xFFA9B7C6.toInt(), // 7 operator
+        0xFFA9B7C6.toInt(), // 8 punctuation
+        0xFFFF4040.toInt(), // 9 constant  → errors (#!, bold italic underline)
+        0xFFA9B7C6.toInt(), // 10 attribute
+        0xFFFF4040.toInt(), // 11 tag      → error (unmatched paren)
+        0xFFA9B7C6.toInt(), // 12 heading  → wai (bold italic)
+        0xFF8195B7.toInt(), // 13 property → variable
+        0xFFFFFFFF.toInt(), // 14 colour literal (paint overridden per token)
+    )
 }
 
 /** Rounded-corner scale aligned with ZCode's --radius-sm/md/lg/xl tokens. */

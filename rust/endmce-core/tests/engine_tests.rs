@@ -975,6 +975,7 @@ fn language_detection_by_name_and_shebang() {
     assert_eq!(languages::language_at(languages::detect("unit.ini", "")).id, "rw_shell");
     assert_eq!(languages::language_at(languages::detect("UNITS.TXT", "")).id, "rw_shell");
     assert_eq!(languages::language_at(languages::detect("unit.template", "")).id, "rw_shell");
+    assert_eq!(languages::language_at(languages::detect("script.Rw_Shell", "")).id, "rw_shell");
     // Every language id is unique and resolvable.
     for def in languages::languages() {
         assert!(languages::find_by_id(def.id).is_some(), "id {}", def.id);
@@ -1004,66 +1005,128 @@ fn has_token(toks: &[(usize, usize, u8)], start: usize, len: usize, kind: TokenK
 
 #[test]
 fn rw_shell_matches_default_mtsx_rules() {
-    // Comments, colour literals and #! lines.
+    // Comments, colour-literal chips, #! error lines.
     assert!(has_token(&lex_rw("# hello"), 0, 7, TokenKind::Comment));
-    assert!(has_token(&lex_rw("name: tank #FFAA00"), 11, 7, TokenKind::Number));
+    assert!(has_token(&lex_rw("name: tank #FFAA00"), 11, 7, TokenKind::ColorLiteral));
+    assert!(has_token(&lex_rw("x: #ffffff  "), 3, 7, TokenKind::ColorLiteral));
+    assert!(has_token(&lex_rw("j: # ffffff"), 3, 8, TokenKind::Comment));
     assert!(has_token(&lex_rw("#!broken"), 0, 8, TokenKind::Constant));
 
-    // Section headers and funName at line start / after separators.
+    // Section headers (wai) greedily cover `[ ... ]` at line start only; trailing text still lexes.
     assert!(has_token(&lex_rw("[core]"), 0, 6, TokenKind::Heading));
     assert!(has_token(&lex_rw("  [turret_NAME]  "), 2, 13, TokenKind::Heading));
-    assert!(has_token(&lex_rw("maxRange: 180"), 0, 8, TokenKind::Type));
-    assert!(has_token(&lex_rw("foo; bar | baz"), 5, 3, TokenKind::Type));
-    assert!(has_token(&lex_rw("foo; bar | baz"), 11, 3, TokenKind::Type));
+    let t = lex_rw("[core] tail # c");
+    assert!(has_token(&t, 0, 6, TokenKind::Heading));
+    assert!(has_token(&t, 12, 3, TokenKind::Comment));
+    assert!(!lex_rw("i: [core] tail").iter().any(|&(_, _, k)| k == TokenKind::Heading.code()));
 
-    // Variables, ${…}, $(…) calls, backtick calls.
+    // funName at line start / after ; { |, not after ( or before assignment.
+    let t = lex_rw("maxRange: 180");
+    assert!(has_token(&t, 0, 8, TokenKind::Type));
+    assert!(has_token(&t, 10, 3, TokenKind::Number));
+    let t = lex_rw("foo; bar | baz");
+    assert!(has_token(&t, 0, 3, TokenKind::Type));
+    assert!(has_token(&t, 5, 3, TokenKind::Type));
+    assert!(has_token(&t, 11, 3, TokenKind::Type));
+    assert!(!lex_rw("foo.bar = 1").iter().any(|&(_, _, k)| k == TokenKind::Type.code()));
+
+    // exp: $var / ${} / $() / backtick regions with MT's exact colours per sub-span.
     assert!(has_token(&lex_rw("x: $hp"), 3, 3, TokenKind::Property));
     assert!(has_token(&lex_rw("x: $1"), 3, 2, TokenKind::Property));
     let t = lex_rw("x: ${a + 1}");
-    assert!(has_token(&t, 3, 2, TokenKind::Keyword));
-    assert!(has_token(&t, 9, 1, TokenKind::Number));
+    assert!(has_token(&t, 3, 1, TokenKind::Keyword)); // $
+    assert!(has_token(&t, 4, 5, TokenKind::Property)); // {a + 
+    assert!(has_token(&t, 9, 1, TokenKind::Number)); // 1
+    assert!(has_token(&t, 10, 1, TokenKind::Property)); // }
     let t = lex_rw("x: $(add $a 10)");
-    assert!(has_token(&t, 3, 2, TokenKind::Keyword));
-    assert!(has_token(&t, 5, 3, TokenKind::Type));
-    assert!(has_token(&t, 9, 2, TokenKind::Property));
-    assert!(has_token(&t, 12, 2, TokenKind::Number));
+    assert!(has_token(&t, 3, 1, TokenKind::Keyword)); // $
+    assert!(has_token(&t, 4, 4, TokenKind::Type)); // (add
+    assert!(has_token(&t, 9, 2, TokenKind::Property)); // $a
+    assert!(has_token(&t, 12, 2, TokenKind::Number)); // 10
+    assert!(has_token(&t, 14, 1, TokenKind::Type)); // )
     let t = lex_rw("y: `my-func $b`");
-    assert!(has_token(&t, 3, 8, TokenKind::Type));
-    assert!(has_token(&t, 12, 2, TokenKind::Property));
+    assert!(has_token(&t, 3, 8, TokenKind::Type)); // `my-func
+    assert!(has_token(&t, 12, 2, TokenKind::Property)); // $b
+    assert!(has_token(&t, 14, 1, TokenKind::Type)); // closing `
 
-    // Strings (single-line and triple-quoted) and escapes.
+    // Strings: escapes + exp inside double quotes, literal contents in single quotes.
     assert!(has_token(&lex_rw("x: \"a \\\" b\" 12"), 3, 8, TokenKind::String));
     assert!(has_token(&lex_rw("x: 'abc'"), 3, 5, TokenKind::String));
-    // Double-quoted strings embed expressions (mtsx `str` includes `exp`).
+    let t = lex_rw("x: 'single $x'");
+    assert!(has_token(&t, 3, 11, TokenKind::String));
+    assert!(!t.iter().any(|&(_, _, k)| k == TokenKind::Property.code()));
     let t = lex_rw("x: \"a $b ${c} $(d $e)\"");
-    assert!(has_token(&t, 3, 3, TokenKind::String)); // `"a `
+    assert!(has_token(&t, 3, 3, TokenKind::String)); // "a 
     assert!(has_token(&t, 6, 2, TokenKind::Property)); // $b
-    assert!(has_token(&t, 9, 2, TokenKind::Keyword)); // ${
-    assert!(has_token(&t, 14, 2, TokenKind::Keyword)); // $(
-    assert!(has_token(&t, 16, 1, TokenKind::Type)); // d
+    assert!(has_token(&t, 8, 1, TokenKind::String)); // space
+    assert!(has_token(&t, 9, 1, TokenKind::Keyword)); // $
+    assert!(has_token(&t, 10, 3, TokenKind::Property)); // {c}
+    assert!(has_token(&t, 13, 1, TokenKind::String)); // space
+    assert!(has_token(&t, 14, 1, TokenKind::Keyword)); // $
+    assert!(has_token(&t, 15, 2, TokenKind::Type)); // (d
     assert!(has_token(&t, 18, 2, TokenKind::Property)); // $e
+    assert!(has_token(&t, 20, 1, TokenKind::Type)); // )
+    assert!(has_token(&t, 21, 1, TokenKind::String)); // closing "
 
-    // Keywords and function definitions.
-    let t = lex_rw("if $x then done");
-    assert!(has_token(&t, 0, 2, TokenKind::Keyword));
-    assert!(has_token(&t, 6, 4, TokenKind::Keyword));
-    assert!(has_token(&t, 11, 4, TokenKind::Keyword));
-    let t = lex_rw("function my-Func(a, b) {");
-    assert!(has_token(&t, 0, 8, TokenKind::Keyword));
-    assert!(has_token(&t, 9, 7, TokenKind::Function));
-
-    // Triple-quoted string carries state across lines.
-    let (t1, st) = lex_line(rw_lang(), "x: \"\"\"hello", LexState::Normal);
+    // Triple-quoted string carries state across lines and still highlights exp inside.
+    let (t1, st) = lex_line(rw_lang(), "x: \"\"\"hello $v", LexState::Normal);
     assert!(t1.iter().any(|t| t.kind == TokenKind::String.code()));
+    assert!(t1.iter().any(|t| t.kind == TokenKind::Property.code()));
     assert_eq!(st, LexState::TripleString(b'"'));
-    let (t2, st) = lex_line(rw_lang(), "world", st);
-    assert_eq!(t2.len(), 1);
-    assert_eq!(t2[0].kind, TokenKind::String.code());
+    let (t2, st) = lex_line(rw_lang(), "world ${a}", st);
+    assert!(t2.iter().any(|t| t.kind == TokenKind::String.code()));
+    assert!(t2.iter().any(|t| t.kind == TokenKind::Property.code()));
     assert_eq!(st, LexState::TripleString(b'"'));
     let (t3, st) = lex_line(rw_lang(), "end\"\"\" # tail", st);
     assert_eq!(st, LexState::Normal);
     assert!(t3.iter().any(|t| t.kind == TokenKind::String.code()));
     assert!(t3.iter().any(|t| t.kind == TokenKind::Comment.code()));
+
+    // Single-quoted string without a closing quote runs to the end of the document (RwSingleString).
+    let (t1, st) = lex_line(rw_lang(), "d: 'unclosed $x", LexState::Normal);
+    assert_eq!(st, LexState::RwSingleString);
+    assert!(t1.iter().any(|t| t.kind == TokenKind::String.code()));
+    assert!(!t1.iter().any(|t| t.kind == TokenKind::Property.code()));
+    let (t2, st) = lex_line(rw_lang(), "e: 123 $hp", st);
+    assert_eq!(st, LexState::RwSingleString);
+    assert!(t2.iter().all(|t| t.kind == TokenKind::String.code()));
+
+    // Keywords, function definitions, calls and paren regions.
+    let t = lex_rw("if $x then done");
+    assert!(has_token(&t, 0, 2, TokenKind::Keyword));
+    assert!(has_token(&t, 3, 2, TokenKind::Property));
+    assert!(has_token(&t, 6, 4, TokenKind::Keyword));
+    assert!(has_token(&t, 11, 4, TokenKind::Keyword));
+    let t = lex_rw("function my-Func(a, b) {");
+    assert!(has_token(&t, 0, 8, TokenKind::Keyword));
+    assert!(has_token(&t, 9, 7, TokenKind::Function));
+    assert!(!t.iter().any(|&(s, _, k)| s > 16 && k == TokenKind::Type.code()));
+    // `if (...)` paren region is plain (no number inside); `then` after it is a keyword.
+    let t = lex_rw("if (x > 0) then");
+    assert!(has_token(&t, 0, 2, TokenKind::Keyword));
+    assert!(has_token(&t, 11, 4, TokenKind::Keyword));
+    assert!(!t.iter().any(|&(_, _, k)| k == TokenKind::Number.code()));
+    // Line-start call: `foo(` is funDefName, arguments continue with top-level rules.
+    let t = lex_rw("foo(1, \"s\", $v)");
+    assert!(has_token(&t, 0, 3, TokenKind::Function));
+    assert!(has_token(&t, 4, 1, TokenKind::Number));
+    assert!(has_token(&t, 7, 3, TokenKind::String));
+    assert!(has_token(&t, 12, 2, TokenKind::Property));
+    // Mid-line call: the shell region consumes `foo(...)` as plain text.
+    let t = lex_rw("x_ = foo(1, \"s\", $v)");
+    assert!(!t.iter().any(|&(_, _, k)| {
+        matches!(k, 4 | 5 | 13) // String / Number / Property
+    }));
+    // Unmatched `name(` falls through to the red error rule.
+    assert!(has_token(&lex_rw("x = bar("), 4, 4, TokenKind::Tag));
+
+    // Line continuation suppresses start-of-line funName on the next line.
+    let (_, st) = lex_line(rw_lang(), "foo \\", LexState::Normal);
+    assert_eq!(st, LexState::RwContinued);
+    let (t, st) = lex_line(rw_lang(), "bar: 1", st);
+    assert_eq!(st, LexState::Normal);
+    assert!(!t.iter().any(|x| x.kind == TokenKind::Type.code()));
+    assert!(t.iter().any(|x| x.start == 5 && x.len == 1 && x.kind == TokenKind::Number.code()));
 }
 
 #[test]

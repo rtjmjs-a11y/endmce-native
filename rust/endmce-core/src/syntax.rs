@@ -18,6 +18,8 @@ pub enum TokenKind {
     Tag = 11,
     Heading = 12,
     Property = 13,
+    /// `#RRGGBB` / `#AARRGGBB` colour literal (MT `.Rw_Shell` parseColor chip).
+    ColorLiteral = 14,
 }
 
 impl TokenKind {
@@ -66,6 +68,10 @@ pub enum LexState {
     MarkupTag,
     /// Inside a Markdown fenced code block: (fence char byte, fence length).
     MarkdownFence(u8, u8),
+    /// RwShell: inside an unclosed single-quoted string (spans lines until `'` or EOF).
+    RwSingleString,
+    /// RwShell: previous line ended with a backslash (line continuation; suppresses start-of-line funName).
+    RwContinued,
 }
 
 struct Ctx<'a> {
@@ -940,16 +946,29 @@ fn lex_markdown(line: &str, start: LexState) -> (Vec<Token>, LexState) {
 }
 
 // ---------------------------------------------------------------------------
-// Rusted Warfare Shell — native port of the default-installed `.Rw_Shell.mtsx`
-// (name extensions: .ini / .txt / .template)
+// Rusted Warfare Shell — faithful port of the default-assembled `.Rw_Shell.mtsx`
+// (MT Manager syntax; name extensions: .ini / .txt / .template).
+//
+// Rule order matches the .mtsx `contains` list:
+//   #RRGGBB/#AARRGGBB at EOL → ColorLiteral chip
+//   #!.* → errors (red bold italic underline)
+//   #(?!!).* → comment
+//   ^[ \t]*\[.*\] → wai (section, bold italic default colour)
+//   exp ($var, ${}, $(), backtick) → str (escape, """, ', ") → num
+//   keywords → `function name(` / `name(` at line start → funName at line
+//   start or after ; { | → shell/paren region (mustMatchEnd) → error fallback
+//
+// Multi-line state: `"""` triple strings carry across lines; an unclosed `'`
+// carries to EOF (like MT's `end: /'|$/`); a trailing `\` suppresses funName at
+// the start of the next line (MT `(?<!\\\n)^`).
 // ---------------------------------------------------------------------------
-
-fn rw_is_fun_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | '@' | '#')
-}
 
 fn rw_is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+fn rw_is_fun_char(c: char) -> bool {
+    rw_is_word_char(c) || matches!(c, '.' | '-' | '/' | '@' | '#')
 }
 
 fn rw_is_keyword(w: &str) -> bool {
@@ -964,23 +983,16 @@ fn rw_bad_boundary(c: Option<char>) -> bool {
     matches!(c, Some('.' | ',' | '/' | '~' | '@' | '%' | '='))
 }
 
-fn rw_quoted_end(cx: &Ctx, mut j: usize, quote: char) -> usize {
-    let n = cx.len();
-    while j < n {
-        let c = cx.chars[j];
-        if c == '\\' && j + 1 < n {
-            j += 2;
-            continue;
-        }
-        if c == quote {
-            return j + 1;
-        }
-        j += 1;
-    }
-    n
+fn rw_is_shell_excluded(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '(' | ')' | '+' | '-' | '*' | '/' | '%' | '<' | '!' | '=' | '[' | ']' | '{' | '}'
+                | '.' | ',' | '>' | ':' | '|'
+        )
 }
 
-/// `#RRGGBB` / `#AARRGGBB` at the end of a line (only trailing spaces allowed).
+/// `#` + exactly 6 or 8 hex digits, followed only by spaces/tabs to EOL.
 fn rw_color_literal_end(cx: &Ctx, i: usize) -> Option<usize> {
     let n = cx.len();
     let mut j = i + 1;
@@ -1002,8 +1014,12 @@ fn rw_color_literal_end(cx: &Ctx, i: usize) -> Option<usize> {
     }
 }
 
+/// `(?<![.+*%@\/\-])\b\d+\b(?![.+*%@\/\-])`
 fn rw_number_end(cx: &Ctx, i: usize) -> Option<usize> {
     let n = cx.len();
+    if !cx.chars[i].is_ascii_digit() {
+        return None;
+    }
     if i > 0 {
         let p = cx.chars[i - 1];
         if matches!(p, '.' | '+' | '*' | '%' | '@' | '/' | '-') || rw_is_word_char(p) {
@@ -1014,233 +1030,540 @@ fn rw_number_end(cx: &Ctx, i: usize) -> Option<usize> {
     while j < n && cx.chars[j].is_ascii_digit() {
         j += 1;
     }
-    if j == i {
-        return None;
-    }
     if j < n {
-        let next = cx.chars[j];
-        if matches!(next, '.' | '+' | '*' | '%' | '@' | '/' | '-') || rw_is_word_char(next) {
+        let nx = cx.chars[j];
+        if matches!(nx, '.' | '+' | '*' | '%' | '@' | '/' | '-') || rw_is_word_char(nx) {
             return None;
         }
     }
     Some(j)
 }
 
-fn lex_rw_dollar(cx: &mut Ctx, i: usize) -> usize {
+/// `funNameRegex` `[.\-/@#\w]+` + `\b` + `(?![ \t]*\+?=)`
+fn rw_fun_name_end(cx: &Ctx, i: usize) -> Option<usize> {
     let n = cx.len();
-    if i + 1 < n && cx.chars[i + 1] == '(' {
-        cx.push(TokenKind::Keyword, i, i + 2);
-        let mut j = i + 2;
-        let ns = j;
-        while j < n && rw_is_fun_char(cx.chars[j]) {
-            j += 1;
-        }
-        if j > ns {
-            cx.push(TokenKind::Type, ns, j);
-        }
-        let (end, _) = lex_rw_expr(cx, j, Some(')'));
-        if end < n && cx.chars[end] == ')' {
-            cx.push(TokenKind::Punctuation, end, end + 1);
-            return end + 1;
-        }
-        return end;
-    }
-    if i + 1 < n && cx.chars[i + 1] == '{' {
-        cx.push(TokenKind::Keyword, i, i + 2);
-        let (end, _) = lex_rw_expr(cx, i + 2, Some('}'));
-        if end < n && cx.chars[end] == '}' {
-            cx.push(TokenKind::Punctuation, end, end + 1);
-            return end + 1;
-        }
-        return end;
-    }
-    if i + 1 < n {
-        let c1 = cx.chars[i + 1];
-        if c1.is_ascii_alphabetic() || c1 == '_' {
-            let mut j = i + 2;
-            while j < n && (cx.chars[j].is_alphanumeric() || cx.chars[j] == '_') {
-                j += 1;
-            }
-            cx.push(TokenKind::Property, i, j);
-            return j;
-        }
-        if c1.is_ascii_digit() || matches!(c1, '#' | '*' | '@' | '?' | '$' | '!' | '-') {
-            cx.push(TokenKind::Property, i, i + 2);
-            return i + 2;
-        }
-    }
-    i + 1
-}
-
-fn lex_rw_backtick(cx: &mut Ctx, i: usize) -> usize {
-    let n = cx.len();
-    let mut j = i + 1;
-    let ns = j;
+    let mut j = i;
     while j < n && rw_is_fun_char(cx.chars[j]) {
         j += 1;
     }
-    if j > ns {
-        cx.push(TokenKind::Type, i, j);
-    } else {
-        cx.push(TokenKind::Type, i, i + 1);
+    if j == i || !rw_is_word_char(cx.chars[j - 1]) {
+        return None;
     }
-    let (end, _) = lex_rw_expr(cx, j, Some('`'));
-    if end < n && cx.chars[end] == '`' {
-        cx.push(TokenKind::Type, end, end + 1);
-        end + 1
-    } else {
-        end
+    let mut k = j;
+    while k < n && (cx.chars[k] == ' ' || cx.chars[k] == '\t') {
+        k += 1;
     }
+    if k < n && cx.chars[k] == '=' {
+        return None;
+    }
+    if k + 1 < n && cx.chars[k] == '+' && cx.chars[k + 1] == '=' {
+        return None;
+    }
+    Some(j)
 }
 
-/// Lex one shell expression region. `stop` closes the region (`)`, `}`, `` ` ``)
-/// or `None` for the top level of a line. Returns the stopping index and an
-/// unterminated triple-quote carry (only meaningful at top level).
-fn lex_rw_expr(cx: &mut Ctx, mut i: usize, stop: Option<char>) -> (usize, Option<u8>) {
+/// Shell paren region start at `i`:
+/// `[^\s()+\-*/%<!=\[\]{}.,>:|]*[ \t]*(\()`
+/// Returns `(end_of_start_match_after_open_paren, Option<closing_paren_index>)`.
+fn rw_shell_start(cx: &Ctx, i: usize) -> Option<(usize, Option<usize>)> {
     let n = cx.len();
-    let mut paren_depth = 0i32;
-    // At top level a line starts in "command position"; inside `${…}` / `$(…)`
-    // / backticks function names only appear again after `;`, `{` or `|`.
-    let mut after_sep = stop.is_none();
-    let mut at_line_start = stop.is_none();
-    while i < n {
-        let c = cx.chars[i];
-        if let Some(s) = stop {
-            if s == ')' && c == ')' && paren_depth == 0 {
-                return (i, None);
+    let mut j = i;
+    while j < n && !rw_is_shell_excluded(cx.chars[j]) {
+        j += 1;
+    }
+    while j < n && (cx.chars[j] == ' ' || cx.chars[j] == '\t') {
+        j += 1;
+    }
+    if j >= n || cx.chars[j] != '(' {
+        return None;
+    }
+    let open_end = j + 1;
+    let mut depth = 1i32;
+    let mut k = open_end;
+    while k < n {
+        match cx.chars[k] {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open_end, Some(k)));
+                }
             }
-            if s != ')' && c == s {
-                return (i, None);
+            _ => {}
+        }
+        k += 1;
+    }
+    Some((open_end, None))
+}
+
+/// `(?m)^[ \t]*\[.*\]` — returns end (after the greedy last `]`) when the first
+/// non-space char at line start is `[`.
+fn rw_section_header_end(cx: &Ctx) -> Option<usize> {
+    let n = cx.len();
+    let mut i = 0;
+    while i < n && (cx.chars[i] == ' ' || cx.chars[i] == '\t') {
+        i += 1;
+    }
+    if i >= n || cx.chars[i] != '[' {
+        return None;
+    }
+    let close = (i..n).rev().find(|&k| cx.chars[k] == ']')?;
+    Some(close + 1)
+}
+
+/// `(?m)^[ \t]*(function[ \t]+)?([\w\-]+)[ \t]*\(` at `i` (first non-space).
+fn rw_fun_def_at_start(cx: &Ctx, i: usize) -> Option<(Option<(usize, usize)>, usize, usize, usize)> {
+    let n = cx.len();
+    let mut p = i;
+    let mut kw: Option<(usize, usize)> = None;
+    if cx.starts(p, "function") {
+        let after = p + 8;
+        if after < n && (cx.chars[after] == ' ' || cx.chars[after] == '\t') {
+            let mut q = after;
+            while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
+                q += 1;
+            }
+            if q < n && (rw_is_word_char(cx.chars[q]) || cx.chars[q] == '-') {
+                kw = Some((p, after));
+                p = q;
             }
         }
-        if c.is_whitespace() {
+    }
+    if p >= n || !(rw_is_word_char(cx.chars[p]) || cx.chars[p] == '-') {
+        return None;
+    }
+    let ns = p;
+    while p < n && (rw_is_word_char(cx.chars[p]) || cx.chars[p] == '-') {
+        p += 1;
+    }
+    let ne = p;
+    let mut q = p;
+    while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
+        q += 1;
+    }
+    if q >= n || cx.chars[q] != '(' {
+        return None;
+    }
+    Some((kw, ns, ne, q + 1))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RwExpStop {
+    Brace,
+    Paren,
+    Backtick,
+}
+
+/// Single-quoted string region: start `'`, end `'|$` (no escapes, no nested rules).
+fn lex_rw_single(cx: &mut Ctx, i: usize, continuation: bool) -> (usize, bool) {
+    let n = cx.len();
+    let start = i;
+    let mut j = if continuation { i } else { i + 1 };
+    while j < n {
+        if cx.chars[j] == '\'' {
+            j += 1;
+            cx.push(TokenKind::String, start, j);
+            return (j, true);
+        }
+        j += 1;
+    }
+    cx.push(TokenKind::String, start, n);
+    (n, false)
+}
+
+/// Double-quoted string region: start `"`, end `"|(?m)$`, contains `\\.` and exp.
+fn lex_rw_double(cx: &mut Ctx, i: usize) -> usize {
+    let n = cx.len();
+    let mut seg = i;
+    let mut j = i + 1;
+    while j < n {
+        let c = cx.chars[j];
+        if c == '\\' && j + 1 < n {
+            j += 2;
+            continue;
+        }
+        if c == '"' {
+            j += 1;
+            cx.push(TokenKind::String, seg, j);
+            return j;
+        }
+        if c == '$' || c == '`' {
+            if let Some(next) = lex_rw_exp(cx, j) {
+                if j > seg {
+                    cx.push(TokenKind::String, seg, j);
+                }
+                j = next;
+                seg = j;
+                continue;
+            }
+        }
+        j += 1;
+    }
+    if n > seg {
+        cx.push(TokenKind::String, seg, n);
+    }
+    n
+}
+
+/// Triple-quoted string content (`"""` ... `"""` or EOL). `i` is the first
+/// content char (after the opening `"""`, or 0 when continuing a line).
+/// Contains `\\.`, exp, and the shell paren rule + error fallback; matching
+/// paren regions inherit the string colour (MT shell rule has no colour), while
+/// an unmatched `name(` falls through to the red `error` rule.
+fn lex_rw_triple_content(cx: &mut Ctx, mut i: usize) -> (usize, bool) {
+    let n = cx.len();
+    let mut seg = i;
+    while i < n {
+        if cx.starts(i, "\"\"\"") {
+            if i > seg {
+                cx.push(TokenKind::String, seg, i);
+            }
+            cx.push(TokenKind::String, i, i + 3);
+            return (i + 3, true);
+        }
+        let c = cx.chars[i];
+        if c == '\\' && i + 1 < n {
+            i += 2;
+            continue;
+        }
+        if c == '$' || c == '`' {
+            if let Some(next) = lex_rw_exp(cx, i) {
+                if i > seg {
+                    cx.push(TokenKind::String, seg, i);
+                }
+                i = next;
+                seg = i;
+                continue;
+            }
             i += 1;
             continue;
         }
-        if stop.is_none() {
-            if c == '#' {
-                if cx.starts(i, "#!") {
-                    cx.push(TokenKind::Constant, i, n);
-                    return (n, None);
-                }
-                if let Some(end) = rw_color_literal_end(cx, i) {
-                    cx.push(TokenKind::Number, i, end);
-                    i = end;
-                    at_line_start = false;
+        if !rw_is_shell_excluded(c) || c == '(' || c == ' ' || c == '\t' {
+            if let Some((open_end, close)) = rw_shell_start(cx, i) {
+                if let Some(close_idx) = close {
+                    i = close_idx + 1;
                     continue;
                 }
-                cx.push(TokenKind::Comment, i, n);
-                return (n, None);
-            }
-            // Section header: a line whose trimmed form is `[...]`.
-            if at_line_start && c == '[' {
-                let mut e = n;
-                while e > i && cx.chars[e - 1].is_whitespace() {
-                    e -= 1;
+                if i > seg {
+                    cx.push(TokenKind::String, seg, i);
                 }
-                if e > i && cx.chars[e - 1] == ']' {
-                    cx.push(TokenKind::Heading, i, e);
-                    return (n, None);
-                }
+                cx.push(TokenKind::Tag, i, open_end);
+                i = open_end;
+                seg = i;
+                continue;
             }
         }
-        at_line_start = false;
-        if c == '"' && i + 2 < n && cx.chars[i + 1] == '"' && cx.chars[i + 2] == '"' {
-            let (end, closed) = scan_until_triple(cx, i + 3, '"');
-            cx.push(TokenKind::String, i, end);
-            i = end;
-            after_sep = false;
-            if !closed {
-                return (end, Some(b'"'));
+        i += 1;
+    }
+    if n > seg {
+        cx.push(TokenKind::String, seg, n);
+    }
+    (n, false)
+}
+
+/// Lex the body of `${…}` / `$(…)` / backtick region up to its stop char or EOL.
+/// Returns the index of the stop char (or line end) without consuming it.
+fn lex_rw_exp_region(cx: &mut Ctx, mut i: usize, stop: RwExpStop) -> usize {
+    let n = cx.len();
+    let base: Option<TokenKind> = if stop == RwExpStop::Brace {
+        Some(TokenKind::Property)
+    } else {
+        None
+    };
+    let allow_fn = matches!(stop, RwExpStop::Paren | RwExpStop::Backtick);
+    let stop_char = match stop {
+        RwExpStop::Brace => '}',
+        RwExpStop::Paren => ')',
+        RwExpStop::Backtick => '`',
+    };
+    let mut seg_start = i;
+    let mut after_sep = false;
+    while i < n {
+        let c = cx.chars[i];
+        if c == stop_char {
+            if let Some(k) = base {
+                cx.push(k, seg_start, i);
             }
+            return i;
+        }
+        if c == '\\' && i + 1 < n {
+            i += 2;
+            after_sep = false;
             continue;
         }
-        if c == '$' {
-            i = lex_rw_dollar(cx, i);
-            after_sep = false;
-            continue;
-        }
-        if c == '`' {
-            i = lex_rw_backtick(cx, i);
+        if c == '$' || c == '`' {
+            if let Some(next) = lex_rw_exp(cx, i) {
+                if let Some(k) = base {
+                    cx.push(k, seg_start, i);
+                }
+                i = next;
+                seg_start = i;
+                after_sep = false;
+                continue;
+            }
+            i += 1;
             after_sep = false;
             continue;
         }
         if c == '"' {
-            // Double-quoted strings may embed `${…}`, `$var`, `$(…)` and backtick
-            // calls (the mtsx `str` rule includes `exp`).
-            let mut j = i + 1;
-            let mut seg = i;
-            while j < n {
-                let ch = cx.chars[j];
-                if ch == '\\' && j + 1 < n {
-                    j += 2;
-                    continue;
-                }
-                if ch == '"' {
-                    j += 1;
-                    break;
-                }
-                if ch == '$' || ch == '`' {
-                    if j > seg {
-                        cx.push(TokenKind::String, seg, j);
-                    }
-                    j = if ch == '$' {
-                        lex_rw_dollar(cx, j)
-                    } else {
-                        lex_rw_backtick(cx, j)
-                    };
-                    seg = j;
-                    continue;
-                }
-                j += 1;
+            if let Some(k) = base {
+                cx.push(k, seg_start, i);
             }
-            if j > seg {
-                cx.push(TokenKind::String, seg, j);
-            }
-            i = j;
+            let end = if cx.starts(i, "\"\"\"") {
+                cx.push(TokenKind::String, i, i + 3);
+                let (e, _) = lex_rw_triple_content(cx, i + 3);
+                e
+            } else {
+                lex_rw_double(cx, i)
+            };
+            i = end;
+            seg_start = i;
             after_sep = false;
             continue;
         }
         if c == '\'' {
-            let end = rw_quoted_end(cx, i + 1, '\'');
-            cx.push(TokenKind::String, i, end);
-            i = end;
+            if let Some(k) = base {
+                cx.push(k, seg_start, i);
+            }
+            let (e, _) = lex_rw_single(cx, i, false);
+            i = e;
+            seg_start = i;
             after_sep = false;
             continue;
         }
         if c.is_ascii_digit() {
             if let Some(end) = rw_number_end(cx, i) {
+                if let Some(k) = base {
+                    cx.push(k, seg_start, i);
+                }
                 cx.push(TokenKind::Number, i, end);
                 i = end;
+                seg_start = i;
                 after_sep = false;
                 continue;
             }
         }
-        if stop == Some(')') {
-            if c == '(' {
-                paren_depth += 1;
+        if allow_fn {
+            if after_sep && (c == ' ' || c == '\t') {
+                i += 1;
+                continue;
+            }
+            if after_sep {
+                if let Some(end) = rw_fun_name_end(cx, i) {
+                    if let Some(k) = base {
+                        cx.push(k, seg_start, i);
+                    }
+                    cx.push(TokenKind::Type, i, end);
+                    i = end;
+                    seg_start = i;
+                    after_sep = false;
+                    continue;
+                }
+                after_sep = false;
+                i += 1;
+                continue;
+            }
+            if c == ';' || c == '{' || c == '|' {
+                i += 1;
                 after_sep = true;
-                i += 1;
                 continue;
             }
-            if c == ')' {
-                paren_depth -= 1;
+        }
+        i += 1;
+    }
+    if let Some(k) = base {
+        cx.push(k, seg_start, n);
+    }
+    n
+}
+
+/// `exp` define: `$var`, `${…}`, `$(…)`, backtick call. Returns next index or
+/// None when the current char does not start an expression rule.
+fn lex_rw_exp(cx: &mut Ctx, i: usize) -> Option<usize> {
+    let n = cx.len();
+    let c = *cx.chars.get(i)?;
+    if c == '$' {
+        if i + 1 < n && cx.chars[i + 1] == '(' {
+            cx.push(TokenKind::Keyword, i, i + 1);
+            let mut j = i + 2;
+            while j < n && rw_is_fun_char(cx.chars[j]) {
+                j += 1;
+            }
+            cx.push(TokenKind::Type, i + 1, j);
+            let end = lex_rw_exp_region(cx, j, RwExpStop::Paren);
+            if end < n && cx.chars[end] == ')' {
+                cx.push(TokenKind::Type, end, end + 1);
+                return Some(end + 1);
+            }
+            return Some(end);
+        }
+        if i + 1 < n && cx.chars[i + 1] == '{' {
+            cx.push(TokenKind::Keyword, i, i + 1);
+            cx.push(TokenKind::Property, i + 1, i + 2);
+            let end = lex_rw_exp_region(cx, i + 2, RwExpStop::Brace);
+            if end < n && cx.chars[end] == '}' {
+                cx.push(TokenKind::Property, end, end + 1);
+                return Some(end + 1);
+            }
+            return Some(end);
+        }
+        if i + 1 < n {
+            let c1 = cx.chars[i + 1];
+            if c1.is_ascii_alphabetic() || c1 == '_' {
+                let mut j = i + 2;
+                while j < n && rw_is_word_char(cx.chars[j]) {
+                    j += 1;
+                }
+                cx.push(TokenKind::Property, i, j);
+                return Some(j);
+            }
+            if c1.is_ascii_digit() || matches!(c1, '#' | '*' | '@' | '?' | '$' | '!' | '-') {
+                cx.push(TokenKind::Property, i, i + 2);
+                return Some(i + 2);
+            }
+        }
+        return None;
+    }
+    if c == '`' {
+        let mut j = i + 1;
+        while j < n && rw_is_fun_char(cx.chars[j]) {
+            j += 1;
+        }
+        cx.push(TokenKind::Type, i, j);
+        let end = lex_rw_exp_region(cx, j, RwExpStop::Backtick);
+        if end < n && cx.chars[end] == '`' {
+            cx.push(TokenKind::Type, end, end + 1);
+            return Some(end + 1);
+        }
+        return Some(end);
+    }
+    None
+}
+
+fn rw_end_state(cx: &Ctx) -> LexState {
+    let n = cx.len();
+    if n > 0 && cx.chars[n - 1] == '\\' {
+        LexState::RwContinued
+    } else {
+        LexState::Normal
+    }
+}
+
+fn lex_rw_shell(line: &str, start: LexState) -> (Vec<Token>, LexState) {
+    let mut cx = Ctx::new(line);
+    let n = cx.len();
+    let mut i = 0usize;
+    let mut continued_line = false;
+    match start {
+        LexState::TripleString(_) => {
+            let (end, closed) = lex_rw_triple_content(&mut cx, 0);
+            if !closed {
+                return (cx.tokens, LexState::TripleString(b'"'));
+            }
+            i = end;
+        }
+        LexState::RwSingleString => {
+            let (end, closed) = lex_rw_single(&mut cx, 0, true);
+            if !closed {
+                return (cx.tokens, LexState::RwSingleString);
+            }
+            i = end;
+        }
+        LexState::RwContinued => {
+            continued_line = true;
+        }
+        _ => {}
+    }
+    let mut at_line_start = i == 0;
+    let mut after_sep = false;
+    while i < n {
+        let c = cx.chars[i];
+        if at_line_start && (c == ' ' || c == '\t') {
+            i += 1;
+            continue;
+        }
+        // 1) colour literal / #! errors / comment (rule order: 8-hex, 6-hex, #!, #)
+        if c == '#' {
+            if let Some(end) = rw_color_literal_end(&cx, i) {
+                cx.push(TokenKind::ColorLiteral, i, end);
+                i = end;
+                at_line_start = false;
                 after_sep = false;
-                i += 1;
+                continue;
+            }
+            if cx.starts(i, "#!") {
+                cx.push(TokenKind::Constant, i, n);
+            } else {
+                cx.push(TokenKind::Comment, i, n);
+            }
+            let st = rw_end_state(&cx);
+            return (cx.tokens, st);
+        }
+        // 2) section header `^[ \t]*\[.*\]` (wai)
+        if at_line_start && c == '[' {
+            if let Some(end) = rw_section_header_end(&cx) {
+                cx.push(TokenKind::Heading, i, end);
+                i = end;
+                at_line_start = false;
+                after_sep = false;
                 continue;
             }
         }
-        if matches!(c, ';' | '{' | '|' | '(') {
-            after_sep = true;
-            i += 1;
-            continue;
+        // 3) exp ($var / ${} / $() / backtick) — before strings/numbers
+        if c == '$' || c == '`' {
+            if let Some(next) = lex_rw_exp(&mut cx, i) {
+                i = next;
+                at_line_start = false;
+                after_sep = false;
+                continue;
+            }
         }
-        if c == ')' {
+        // 4) str: backslash escape, triple / single / double quotes
+        if c == '\\' && i + 1 < n {
+            i += 2;
+            at_line_start = false;
             after_sep = false;
-            i += 1;
             continue;
         }
-        if rw_is_word_char(c) || (after_sep && rw_is_fun_char(c)) {
+        if cx.starts(i, "\"\"\"") {
+            cx.push(TokenKind::String, i, i + 3);
+            let (end, closed) = lex_rw_triple_content(&mut cx, i + 3);
+            i = end;
+            at_line_start = false;
+            after_sep = false;
+            if !closed {
+                return (cx.tokens, LexState::TripleString(b'"'));
+            }
+            continue;
+        }
+        if c == '\'' {
+            let (end, closed) = lex_rw_single(&mut cx, i, false);
+            i = end;
+            at_line_start = false;
+            after_sep = false;
+            if !closed {
+                return (cx.tokens, LexState::RwSingleString);
+            }
+            continue;
+        }
+        if c == '"' {
+            i = lex_rw_double(&mut cx, i);
+            at_line_start = false;
+            after_sep = false;
+            continue;
+        }
+        // 5) number
+        if c.is_ascii_digit() {
+            if let Some(end) = rw_number_end(&cx, i) {
+                cx.push(TokenKind::Number, i, end);
+                i = end;
+                at_line_start = false;
+                after_sep = false;
+                continue;
+            }
+        }
+        // 6) keywords (before funDef/funName rules)
+        if rw_is_word_char(c) {
             let mut wj = i;
             while wj < n && rw_is_word_char(cx.chars[wj]) {
                 wj += 1;
@@ -1251,109 +1574,70 @@ fn lex_rw_expr(cx: &mut Ctx, mut i: usize, stop: Option<char>) -> (usize, Option
             if rw_is_keyword(word) && !rw_bad_boundary(prev) && !rw_bad_boundary(next) {
                 cx.push(TokenKind::Keyword, i, wj);
                 i = wj;
+                at_line_start = false;
                 after_sep = false;
                 continue;
             }
-            if after_sep {
-                let mut j = i;
-                while j < n && rw_is_fun_char(cx.chars[j]) {
-                    j += 1;
+        }
+        // 7/8) line-start rules: `function name(` / `name(` then funName
+        if at_line_start {
+            if let Some((kw, ns, ne, after)) = rw_fun_def_at_start(&cx, i) {
+                if let Some((a, b)) = kw {
+                    cx.push(TokenKind::Keyword, a, b);
                 }
-                let mut q = j;
-                while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
-                    q += 1;
-                }
-                let assignment = q < n
-                    && (cx.chars[q] == '='
-                        || (cx.chars[q] == '+' && q + 1 < n && cx.chars[q + 1] == '='));
-                if !assignment && j > i {
-                    cx.push(TokenKind::Type, i, j);
-                    i = j;
+                cx.push(TokenKind::Function, ns, ne);
+                i = after;
+                at_line_start = false;
+                after_sep = false;
+                continue;
+            }
+            if !continued_line {
+                if let Some(end) = rw_fun_name_end(&cx, i) {
+                    cx.push(TokenKind::Type, i, end);
+                    i = end;
+                    at_line_start = false;
                     after_sep = false;
                     continue;
                 }
             }
-            let mut q = wj;
-            while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
-                q += 1;
-            }
-            if q < n && cx.chars[q] == '(' && !rw_bad_boundary(prev) {
-                cx.push(TokenKind::Function, i, wj);
-                i = wj;
+            at_line_start = false;
+        }
+        // 8b) funName after `;` / `{` / `|` (+ spaces)
+        if after_sep && (c == ' ' || c == '\t') {
+            i += 1;
+            continue;
+        }
+        if after_sep {
+            if let Some(end) = rw_fun_name_end(&cx, i) {
+                cx.push(TokenKind::Type, i, end);
+                i = end;
                 after_sep = false;
                 continue;
             }
-            i = wj;
+            after_sep = false;
+        }
+        // 9) shell paren region (mustMatchEnd) or error fallback
+        if let Some((open_end, close)) = rw_shell_start(&cx, i) {
+            if let Some(close_idx) = close {
+                i = close_idx + 1;
+                after_sep = false;
+                continue;
+            }
+            cx.push(TokenKind::Tag, i, open_end);
+            i = open_end;
             after_sep = false;
             continue;
         }
+        if c == ';' || c == '{' || c == '|' {
+            after_sep = true;
+            i += 1;
+            continue;
+        }
         i += 1;
+        after_sep = false;
     }
-    (n, None)
-}
-
-fn lex_rw_shell(line: &str, start: LexState) -> (Vec<Token>, LexState) {
-    let mut cx = Ctx::new(line);
-    let n = cx.len();
-    let mut i = 0usize;
-    if let LexState::TripleString(q) = start {
-        let (end, closed) = scan_until_triple(&cx, 0, q as char);
-        cx.push(TokenKind::String, 0, end);
-        if !closed {
-            return (cx.tokens, LexState::TripleString(q));
-        }
-        i = end;
-    } else {
-        // `function name(` / `name(` at line start (after indentation).
-        let mut k = 0;
-        while k < n && (cx.chars[k] == ' ' || cx.chars[k] == '\t') {
-            k += 1;
-        }
-        let mut p = k;
-        let mut fn_kw: Option<(usize, usize)> = None;
-        if cx.starts(p, "function") {
-            let after = p + 8;
-            if after < n && (cx.chars[after] == ' ' || cx.chars[after] == '\t') {
-                let mut q = after;
-                while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
-                    q += 1;
-                }
-                if q < n && (rw_is_word_char(cx.chars[q]) || cx.chars[q] == '-') {
-                    fn_kw = Some((p, after));
-                    p = q;
-                }
-            }
-        }
-        if p < n && (rw_is_word_char(cx.chars[p]) || cx.chars[p] == '-') {
-            let ns = p;
-            while p < n && (rw_is_word_char(cx.chars[p]) || cx.chars[p] == '-') {
-                p += 1;
-            }
-            let ne = p;
-            let mut q = p;
-            while q < n && (cx.chars[q] == ' ' || cx.chars[q] == '\t') {
-                q += 1;
-            }
-            if q < n && cx.chars[q] == '(' {
-                if let Some((a, b)) = fn_kw {
-                    cx.push(TokenKind::Keyword, a, b);
-                }
-                cx.push(TokenKind::Function, ns, ne);
-                cx.push(TokenKind::Punctuation, q, q + 1);
-                i = q + 1;
-            }
-        }
-    }
-    let state = if i >= n {
-        LexState::Normal
-    } else {
-        let (_, triple) = lex_rw_expr(&mut cx, i, None);
-        match triple {
-            Some(q) => LexState::TripleString(q),
-            None => LexState::Normal,
-        }
-    };
-    (cx.tokens, state)
+    let st = rw_end_state(&cx);
+    (cx.tokens, st)
 }
 
 /// Incremental per-line highlighter cache.

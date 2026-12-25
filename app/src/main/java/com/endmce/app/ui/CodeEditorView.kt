@@ -146,6 +146,41 @@ class CodeEditorView(context: Context) : View(context) {
             if (kind == 6) textSkewX = -0.12f // comments slightly italic
         }
     }
+    /**
+     * Rusted Warfare Shell (.Rw_Shell.mtsx) uses MT Manager's exact dark-theme
+     * colours / styles instead of ZCode's palette. Selected for rw_shell files by
+     * EditorScreen via [setRwShellStyle].
+     */
+    private var rwShellMode = false
+    private val rwTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = textSizePx
+        color = Palette.RwText.toArgb()
+    }
+    private val rwTokenPaints: Array<Paint> = Array(Palette.RwTokenColors.size) { kind ->
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = textSizePx
+            color = Palette.RwTokenColors[kind]
+            when (kind) {
+                6 -> textSkewX = -0.12f // comment: italic
+                9 -> { // errors (#!): bold italic underline
+                    setFakeBoldText(true)
+                    textSkewX = -0.12f
+                    setUnderlineText(true)
+                }
+                12 -> { // wai (section header): bold italic, default colour
+                    setFakeBoldText(true)
+                    textSkewX = -0.12f
+                }
+            }
+        }
+    }
+    private val rwColorBgPaint = Paint().apply { style = Paint.Style.FILL }
+    private val rwColorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = textSizePx
+    }
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
         textSize = textSizePx * 0.82f
@@ -604,6 +639,9 @@ class CodeEditorView(context: Context) : View(context) {
         // 配合 drawEditor 里紧贴基线的偏移，任何字号下都不会在路径下方留出一段空白带。
         rootLinkPaint.strokeWidth = max(1.2f, textSizePx * 0.07f)
         for (p in tokenPaints) p.textSize = textSizePx
+        for (p in rwTokenPaints) p.textSize = textSizePx
+        rwTextPaint.textSize = textSizePx
+        rwColorTextPaint.textSize = textSizePx
         errorPaint.textSize = textSizePx
         gutterPaint.textSize = textSizePx * 0.82f
         gutterDigitWidth = gutterPaint.measureText("0")
@@ -629,6 +667,13 @@ class CodeEditorView(context: Context) : View(context) {
         documentPath = path
         assistData = null
         resetAssistJumpCache()
+        invalidate()
+    }
+
+    /** Enable MT .Rw_Shell.mtsx colours/styles for Rusted Warfare Shell files. */
+    fun setRwShellStyle(enabled: Boolean) {
+        if (rwShellMode == enabled) return
+        rwShellMode = enabled
         invalidate()
     }
 
@@ -1071,6 +1116,8 @@ class CodeEditorView(context: Context) : View(context) {
             // of a pixel, which showed up as ghosted / doubled glyphs.)
             val tk = cacheTokens.getOrElse(rel) { IntArray(0) }
             val errSpans = lineErrorSpans(dl, lineNo)
+            val plainPaint = if (rwShellMode) rwTextPaint else textPaint
+            val kindPaints = if (rwShellMode) rwTokenPaints else tokenPaints
             var cursorIdx = sIdx
             var t = 0
             while (t + 2 < tk.size) {
@@ -1088,14 +1135,18 @@ class CodeEditorView(context: Context) : View(context) {
                         while (de < dl.display.length && de > ds && Character.isLowSurrogate(dl.display[de])) de += 1
                         if (ds < de) {
                             if (ds > cursorIdx) {
-                                drawRunStyled(canvas, dl, cursorIdx, ds, baseline, textPaint, errSpans)
+                                drawRunStyled(canvas, dl, cursorIdx, ds, baseline, plainPaint, errSpans)
                             }
                             val runStart = max(ds, cursorIdx)
                             if (runStart < de) {
-                                drawRunStyled(
-                                    canvas, dl, runStart, de, baseline,
-                                    tokenPaints[kind.coerceIn(0, 13)], errSpans,
-                                )
+                                if (!(rwShellMode && kind == 14 &&
+                                        drawRwColorLiteral(canvas, dl, runStart, de, top, baseline))
+                                ) {
+                                    drawRunStyled(
+                                        canvas, dl, runStart, de, baseline,
+                                        kindPaints.getOrElse(kind) { plainPaint }, errSpans,
+                                    )
+                                }
                                 cursorIdx = de
                             }
                         }
@@ -1104,7 +1155,7 @@ class CodeEditorView(context: Context) : View(context) {
                 t += 3
             }
             if (cursorIdx < eIdx) {
-                drawRunStyled(canvas, dl, cursorIdx, eIdx, baseline, textPaint, errSpans)
+                drawRunStyled(canvas, dl, cursorIdx, eIdx, baseline, plainPaint, errSpans)
             }
             // Underline ROOT: file references — hugs the glyph bottoms and scales with the font
             // (a fixed 3dp sat ~9px under the baseline at 14sp, leaving an empty band under the
@@ -1255,6 +1306,8 @@ class CodeEditorView(context: Context) : View(context) {
         if (to <= from || from < 0 || to > dl.display.length) return null
         var left = Float.NaN
         var right = Float.NaN
+        val plainPaint = if (rwShellMode) rwTextPaint else textPaint
+        val kindPaints = if (rwShellMode) rwTokenPaints else tokenPaints
         fun visit(runStart: Int, runEnd: Int, paint: Paint) {
             val a = max(runStart, from)
             val b = min(runEnd, to)
@@ -1277,15 +1330,69 @@ class CodeEditorView(context: Context) : View(context) {
                 val de = dl.rawToDisp[tEnd]
                 if (de > cursorIdx) {
                     val rs = max(ds, cursorIdx)
-                    if (rs > cursorIdx) visit(cursorIdx, rs, textPaint)
-                    visit(rs, de, tokenPaints[kind.coerceIn(0, 13)])
+                    if (rs > cursorIdx) visit(cursorIdx, rs, plainPaint)
+                    visit(rs, de, kindPaints.getOrElse(kind) { plainPaint })
                     cursorIdx = de
                 }
             }
             t += 3
         }
-        if (cursorIdx < dl.display.length) visit(cursorIdx, dl.display.length, textPaint)
+        if (cursorIdx < dl.display.length) visit(cursorIdx, dl.display.length, plainPaint)
         return if (left.isNaN() || right.isNaN()) null else Pair(left, right)
+    }
+
+    /**
+     * MT .Rw_Shell.mtsx parseColor(2,auto,HEX,default): #RRGGBB / #AARRGGBB at
+     * line end is drawn as a filled chip. Background is black for bright colours
+     * (luminance > 50%) and white otherwise; glyphs use the parsed colour composited
+     * over that background with its alpha (AARRGGBB). Returns true when drawn.
+     */
+    private fun drawRwColorLiteral(
+        canvas: Canvas,
+        dl: DisplayLine,
+        start: Int,
+        end: Int,
+        top: Float,
+        baseline: Float,
+    ): Boolean {
+        if (start < 0 || end > dl.display.length || end <= start) return false
+        val text = dl.display.substring(start, end)
+        if (!text.startsWith("#")) return false
+        val hex = text.substring(1)
+        if (hex.length != 6 && hex.length != 8) return false
+        val v = hex.toLongOrNull(16) ?: return false
+        val a: Int
+        val r: Int
+        val g: Int
+        val b: Int
+        if (hex.length == 8) {
+            a = ((v ushr 24) and 0xFF).toInt()
+            r = ((v ushr 16) and 0xFF).toInt()
+            g = ((v ushr 8) and 0xFF).toInt()
+            b = (v and 0xFF).toInt()
+        } else {
+            a = 255
+            r = ((v ushr 16) and 0xFF).toInt()
+            g = ((v ushr 8) and 0xFF).toInt()
+            b = (v and 0xFF).toInt()
+        }
+        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+        val darkBg = lum > 127.5f
+        val bgR = if (darkBg) 0 else 255
+        val bgG = if (darkBg) 0 else 255
+        val bgB = if (darkBg) 0 else 255
+        val bg = (0xFF shl 24) or (bgR shl 16) or (bgG shl 8) or bgB
+        val fgR = ((r * a + bgR * (255 - a)) / 255).coerceIn(0, 255)
+        val fgG = ((g * a + bgG * (255 - a)) / 255).coerceIn(0, 255)
+        val fgB = ((b * a + bgB * (255 - a)) / 255).coerceIn(0, 255)
+        val x1 = dl.cellAt[start.coerceIn(0, dl.cellAt.size - 1)] * charWidth
+        val x2 = dl.cellAt[end.coerceIn(0, dl.cellAt.size - 1)] * charWidth
+        if (x2 <= x1) return false
+        rwColorBgPaint.color = bg
+        canvas.drawRect(x1, top, x2, top + baseLineHeight, rwColorBgPaint)
+        rwColorTextPaint.color = (0xFF shl 24) or (fgR shl 16) or (fgG shl 8) or fgB
+        canvas.drawText(dl.display, start, end, x1, baseline, rwColorTextPaint)
+        return true
     }
 
     private fun drawSelectionHighlight(canvas: Canvas, dl: DisplayLine, lineStart: Int, top: Float, lh: Float) {
