@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.core.content.FileProvider
 import com.endmce.app.audio.AudioConvert
 import com.endmce.app.core.ArchiveFs
+import com.endmce.app.core.GameApkSample
 import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
@@ -216,6 +217,8 @@ class AppState(private val context: Context) {
     /** Original file path (may differ from mediaPath for privileged Android/data copies). */
     var mediaSourcePath by mutableStateOf<String?>(null)
     var mediaKind by mutableStateOf("image")
+    /** CORE:/SHARED: game-APK sample images are view-only (no light/endpix editing). */
+    var mediaReadOnly by mutableStateOf(false)
     /** Screen to return to when leaving the media viewer ("editor" or "browser"). */
     var mediaReturnScreen by mutableStateOf("browser")
     /** Bumped after endpix saves an edited image back, so the image viewer reloads. */
@@ -1877,8 +1880,41 @@ class AppState(private val context: Context) {
      * absolute path) from the file at [currentFilePath]. Returns the existing
      * target path (local or archive-virtual) or null when it cannot be reached.
      */
-    fun resolveCodePath(currentFilePath: String, rawValue: String): String? {
-        return RwPathResolver.resolve(currentFilePath, rawValue) { existsPath(it) }
+    fun resolveCodePath(currentFilePath: String, rawValue: String): String? =
+        resolveCodePathInfo(currentFilePath, rawValue).path
+
+    data class CodePathInfo(
+        val path: String?,
+        /** CORE:/SHARED: reference but no game APK sample has been backed up. */
+        val blockedNoGameSample: Boolean = false,
+        /** Resolved inside the game APK sample (read-only). */
+        val fromGameSample: Boolean = false,
+    )
+
+    /**
+     * Resolve a RW path reference with the game-APK sample gate: `CORE:`/`SHARED:`
+     * only resolve inside the backed-up RW installation package sample
+     * (`assets/units/…` / `assets/units/shared/…`). Without a sample the jump is
+     * blocked and [CodePathInfo.blockedNoGameSample] is true.
+     */
+    fun resolveCodePathInfo(currentFilePath: String, rawValue: String): CodePathInfo {
+        val parsed = RwPathResolver.parseRaw(rawValue)
+        if (parsed != null && (parsed.prefix == "CORE" || parsed.prefix == "SHARED")) {
+            val sample = GameApkSample.latest(context)
+                ?: return CodePathInfo(null, blockedNoGameSample = true, fromGameSample = false)
+            val rel = parsed.path.trimStart('/')
+            val bases = if (parsed.prefix == "CORE") {
+                listOf("assets/units", "units")
+            } else {
+                listOf("assets/units/shared", "units/shared")
+            }
+            for (base in bases) {
+                val vp = "${sample.absolutePath}${ArchiveFs.SEP}$base/$rel"
+                if (existsPath(vp)) return CodePathInfo(vp, fromGameSample = true)
+            }
+            return CodePathInfo(null, fromGameSample = true)
+        }
+        return CodePathInfo(RwPathResolver.resolve(currentFilePath, rawValue) { existsPath(it) })
     }
 
     /**
@@ -1912,6 +1948,10 @@ class AppState(private val context: Context) {
      *    endpix builds (falling back to MediaStore if raw Download writes fail).
      */
     fun launchEndpixEdit(): Boolean {
+        if (mediaReadOnly) {
+            toast("CORE 图像不支持编辑")
+            return false
+        }
         val local = mediaPath
         val source = mediaSourcePath ?: local
         if (local == null || source == null) {
@@ -2162,6 +2202,10 @@ class AppState(private val context: Context) {
 
     /** Open the built-in single-layer lightweight image editor for the current image. */
     fun openLightImageEditor(): Boolean {
+        if (mediaReadOnly) {
+            toast("CORE 图像不支持编辑")
+            return false
+        }
         val local = mediaPath
         val source = mediaSourcePath ?: local
         if (local == null || source == null) {
@@ -3685,6 +3729,19 @@ class AppState(private val context: Context) {
             return false
         }
         if (ArchiveFs.isVirtual(path)) return openVirtualFile(file)
+        if (path.endsWith(".apk", ignoreCase = true)) {
+            val saved = try {
+                GameApkSample.saveFile(context, file, file.name)
+            } catch (_: Throwable) {
+                null
+            }
+            if (saved != null) {
+                toast("已备份游戏安装包样品：${file.name}")
+            } else {
+                toast("不是 Rusted Warfare 安装包（未找到 assets/units）")
+            }
+            return saved != null
+        }
         val directFile = try {
             file.isFile
         } catch (e: Exception) {
@@ -3715,6 +3772,7 @@ class AppState(private val context: Context) {
                     mediaPath = tmp.absolutePath
                     mediaSourcePath = path
                     this.mediaKind = mediaKind
+                    mediaReadOnly = false
                     screen = "media"
                     true
                 } catch (e: Exception) {
@@ -3725,6 +3783,7 @@ class AppState(private val context: Context) {
             mediaPath = path
             mediaSourcePath = path
             this.mediaKind = mediaKind
+            mediaReadOnly = false
             screen = "media"
             return true
         }
@@ -3810,6 +3869,7 @@ class AppState(private val context: Context) {
                 mediaPath = tmp.absolutePath
                 mediaSourcePath = path
                 this.mediaKind = mediaKind
+                mediaReadOnly = GameApkSample.isSamplePath(context, path)
                 screen = "media"
                 true
             } catch (e: Exception) {

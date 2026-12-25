@@ -172,11 +172,15 @@ object ArchiveFs {
         return stat(archive, entry)?.isDir == true
     }
 
+    private fun isReadOnlyArchive(archivePath: String): Boolean =
+        archivePath.endsWith(".apk", ignoreCase = true)
+
     private fun repack(
         archivePath: String,
         mapName: (String) -> String?,
         extras: (ZipOutputStream) -> Unit,
     ): Boolean {
+        if (isReadOnlyArchive(archivePath)) return false
         synchronized(lock) {
             val archive = File(archivePath)
             if (!archive.isFile) return false
@@ -228,6 +232,7 @@ object ArchiveFs {
      * content is kept as `<entry>.bak` inside the archive.
      */
     fun writeEntry(archivePath: String, entry: String, data: ByteArray, backup: Boolean = true): Boolean {
+        if (isReadOnlyArchive(archivePath)) return false
         val target = norm(entry).trim('/')
         if (target.isEmpty()) return false
         val bak = "$target.bak"
@@ -244,6 +249,7 @@ object ArchiveFs {
     }
 
     fun createEntry(archivePath: String, entry: String, isDir: Boolean): Boolean {
+        if (isReadOnlyArchive(archivePath)) return false
         val target = norm(entry).trim('/')
         if (target.isEmpty()) return false
         if (exists("$archivePath$SEP$target")) return false
@@ -253,6 +259,7 @@ object ArchiveFs {
     }
 
     fun deleteEntry(archivePath: String, entry: String): Boolean {
+        if (isReadOnlyArchive(archivePath)) return false
         val target = norm(entry).trim('/')
         if (target.isEmpty()) return false
         return repack(archivePath, { n ->
@@ -262,6 +269,7 @@ object ArchiveFs {
     }
 
     fun renameEntry(archivePath: String, oldEntry: String, newEntry: String): Boolean {
+        if (isReadOnlyArchive(archivePath)) return false
         val oldT = norm(oldEntry).trim('/')
         val newT = norm(newEntry).trim('/')
         if (oldT.isEmpty() || newT.isEmpty() || oldT == newT) return false

@@ -232,7 +232,7 @@ class CodeEditorView(context: Context) : View(context) {
     private var rwDocContext: RwDocIndex? = null
     private var macroCtx: RwDocContext? = null
     private var macroCtxRevision = -1L
-    private val rootLinkRegex = Regex("(?i)(?<![A-Za-z0-9_])ROOT:([^\\s,;\"'<>|\\]\\)}]+)")
+    private val rootLinkRegex = Regex("(?i)(?<![A-Za-z0-9_])(ROOT|CORE|SHARED):([^\\s,;\"'<>|\\]\\)}]+)")
     private val composingBorderPaint = Paint().apply {
         color = Palette.Accent.toArgb()
         style = Paint.Style.STROKE
@@ -903,10 +903,13 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun parseRootLinks(raw: String): List<RootLink> {
-        if (!raw.contains("ROOT:", ignoreCase = true)) return emptyList()
+        if (!raw.contains("ROOT:", ignoreCase = true) &&
+            !raw.contains("CORE:", ignoreCase = true) &&
+            !raw.contains("SHARED:", ignoreCase = true)
+        ) return emptyList()
         val out = ArrayList<RootLink>()
         for (m in rootLinkRegex.findAll(raw)) {
-            val rel = m.groupValues[1]
+            val rel = m.groupValues[2]
             if (rel.isNotEmpty()) {
                 out.add(RootLink(m.range.first, m.range.last + 1, m.value, rel))
             }

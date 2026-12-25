@@ -1158,36 +1158,51 @@ fun EditorScreen(state: AppState) {
     if (rootLink != null) {
         val rawLink = rootLink.first
         val relative = rootLink.second
-        val resolved = remember(rawLink, relative, tab.path) {
-            state.resolveCodePath(tab.path, rawLink)
+        val resolvedInfo = remember(rawLink, relative, tab.path) {
+            state.resolveCodePathInfo(tab.path, rawLink)
         }
+        val resolved = resolvedInfo.path
         FlatMenuDialog(
             title = rawLink,
-            items = listOf(
-                MenuItem(
-                    "跳转至相应文件",
-                    IconKind.ArrowRight,
-                    enabled = resolved != null,
-                ) {
-                    rootLinkMenu = null
-                    val rp = resolved
-                    if (rp != null) {
-                        val target = File(rp)
-                        if (state.isDirectoryPath(rp)) {
-                            state.selectDir(target)
-                            state.screen = "browser"
-                        } else {
-                            state.openFile(target)
+            items = buildList {
+                add(
+                    MenuItem(
+                        if (resolvedInfo.blockedNoGameSample) "跳转至相应文件（未备份游戏安装包样品）"
+                        else "跳转至相应文件",
+                        IconKind.ArrowRight,
+                        enabled = resolved != null,
+                    ) {
+                        rootLinkMenu = null
+                        val rp = resolved
+                        if (rp != null) {
+                            val target = File(rp)
+                            if (state.isDirectoryPath(rp)) {
+                                state.selectDir(target)
+                                state.screen = "browser"
+                            } else {
+                                state.openFile(target)
+                            }
                         }
-                    }
-                },
-                MenuItem("复制路径", IconKind.Copy) {
-                    rootLinkMenu = null
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("path", resolved ?: rawLink))
-                    state.toast("已复制路径")
-                },
-            ),
+                    },
+                )
+                if (resolvedInfo.blockedNoGameSample) {
+                    add(
+                        MenuItem(
+                            "请到 文件管理 → 设置 → 游戏安装包样品 备份游戏 APK",
+                            IconKind.Info,
+                            enabled = false,
+                        ) {}
+                    )
+                }
+                add(
+                    MenuItem("复制路径", IconKind.Copy) {
+                        rootLinkMenu = null
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("path", resolved ?: rawLink))
+                        state.toast("已复制路径")
+                    },
+                )
+            },
             onDismiss = { rootLinkMenu = null },
         )
     }

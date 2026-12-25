@@ -1,5 +1,7 @@
 package com.endmce.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.endmce.app.AppState
 import com.endmce.app.UpdateHub
+import com.endmce.app.core.GameApkSample
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** endmce settings (file manager): version + online update (results shown here only, never popups).
  *  The shortcut bar editor lives in the ini editor's top-right menu (快捷功能栏…). */
@@ -186,6 +196,10 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
             Spacer(Modifier.height(10.dp))
             AppIconSettingsSection()
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+            Spacer(Modifier.height(10.dp))
+            GameApkSampleSection(state)
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -193,6 +207,90 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
             horizontalArrangement = Arrangement.End,
         ) {
             FlatTextButton(text = "关闭", onClick = onDismiss, color = Palette.TextHi, container = Palette.PanelHi)
+        }
+    }
+}
+
+@Composable
+private fun GameApkSampleSection(state: AppState) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sample by remember { mutableStateOf(GameApkSample.latest(ctx)) }
+    var busy by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    GameApkSample.saveUri(ctx, uri)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            busy = false
+            if (saved != null) {
+                sample = saved
+                state.toast("已备份游戏安装包样品：${saved.name}")
+            } else {
+                state.toast("无法备份：请选择 Rusted Warfare 安装包（APK）")
+            }
+        }
+    }
+    val s = sample
+    Text(
+        text = "游戏安装包样品",
+        color = Palette.TextLow,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Spacer(Modifier.height(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = if (s != null) "已备份：${s.name}" else "未备份",
+                color = Palette.TextHi,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (s != null)
+                    "${GameApkSample.formatSize(s.length())} · CORE:/SHARED: 图像跳转可用；原版图像只读，不支持编辑"
+                else
+                    "CORE:/SHARED: 图像跳转需先备份 Rusted Warfare 安装包（APK）；原版图像不支持编辑",
+                color = Palette.TextLow,
+                fontSize = 9.5.sp,
+                lineHeight = 12.sp,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        FlatTextButton(
+            text = if (busy) "处理中…" else if (s == null) "选择 APK" else "更换 APK",
+            onClick = {
+                picker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "*/*"))
+            },
+            enabled = !busy,
+            color = Palette.Accent,
+            filled = s == null,
+        )
+    }
+    if (s != null) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FlatTextButton(
+                text = "清除样品",
+                onClick = {
+                    GameApkSample.clear(ctx)
+                    sample = null
+                    state.toast("已清除游戏安装包样品")
+                },
+                color = Palette.Danger,
+                container = Palette.PanelHi,
+            )
         }
     }
 }

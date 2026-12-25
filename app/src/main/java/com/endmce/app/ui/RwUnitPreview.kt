@@ -360,7 +360,7 @@ object RwUnitPreview {
     ): Bitmap? {
         val t = cleanRaw(raw)
         if (t.isEmpty()) return null
-        val resolved = RwPathResolver.resolve(currentFile, t, exists) ?: return null
+        val resolved = state.resolveCodePath(currentFile, t) ?: return null
         cachedBitmap(resolved)?.let { return it }
         val bytes = state.readPathBytes(resolved) ?: return null
         val bmp = try {

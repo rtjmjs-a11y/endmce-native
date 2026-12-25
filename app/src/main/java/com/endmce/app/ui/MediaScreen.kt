@@ -255,7 +255,16 @@ fun MediaScreen(state: AppState) {
             onToggleInfo = { infoExpanded = !infoExpanded },
             action = {
                 if (kind == "image") {
-                    ImageEditAction(state)
+                    if (state.mediaReadOnly) {
+                        FlatPillButton(
+                            text = "只读",
+                            onClick = { state.toast("CORE 图像不支持编辑") },
+                            icon = IconKind.Lock,
+                            fontSize = 11,
+                        )
+                    } else {
+                        ImageEditAction(state)
+                    }
                 } else if (kind == "audio") {
                     FlatPillButton(
                         text = "音效转换",

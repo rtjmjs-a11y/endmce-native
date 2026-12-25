@@ -859,7 +859,7 @@ object RwFieldFill {
         return Triple("单位类型", hint, list)
     }
 
-    private val ROOT_LINK_RE = Regex("(?i)(?<![A-Za-z0-9_])ROOT:([^\\s,;\"'<>|\\]\\)}]+)")
+    private val ROOT_LINK_RE = Regex("(?i)(?<![A-Za-z0-9_])(ROOT|CORE|SHARED):([^\\s,;\"'<>|\\]\\)}]+)")
 
     /**
      * Raw path token to resolve for the 「跳转」 action on the current line:
