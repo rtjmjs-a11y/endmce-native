@@ -37,7 +37,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun EndmceRoot(state: AppState) {
     BackHandler(enabled = state.screen == "editor" || state.screen == "media") {
-        state.screen = "browser"
+        if (state.screen == "media") state.leaveMedia() else state.screen = "browser"
     }
     Box(Modifier.fillMaxSize()) {
         // Animated astrolabe star field — the lowest layer of the whole app;

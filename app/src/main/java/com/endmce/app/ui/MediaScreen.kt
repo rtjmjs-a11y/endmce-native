@@ -109,7 +109,7 @@ fun mediaKindOf(name: String): String? {
 fun MediaScreen(state: AppState) {
     val path = state.mediaPath
     if (path == null) {
-        LaunchedEffect(Unit) { state.screen = "browser" }
+        LaunchedEffect(Unit) { state.leaveMedia() }
         return
     }
     val kind = state.mediaKind
@@ -246,7 +246,7 @@ fun MediaScreen(state: AppState) {
             icon = typeInfo.icon,
             accent = typeInfo.color,
             infoExpanded = infoExpanded,
-            onBack = { state.screen = "browser" },
+            onBack = { state.leaveMedia() },
             onToggleInfo = { infoExpanded = !infoExpanded },
             action = {
                 if (kind == "image") {

@@ -215,6 +215,8 @@ class AppState(private val context: Context) {
     /** Original file path (may differ from mediaPath for privileged Android/data copies). */
     var mediaSourcePath by mutableStateOf<String?>(null)
     var mediaKind by mutableStateOf("image")
+    /** Screen to return to when leaving the media viewer ("editor" or "browser"). */
+    var mediaReturnScreen by mutableStateOf("browser")
     /** Bumped after endpix saves an edited image back, so the image viewer reloads. */
     var mediaReload by mutableStateOf(0)
     var message by mutableStateOf<String?>(null)
@@ -2131,6 +2133,20 @@ class AppState(private val context: Context) {
         toast("已保存并返回 endmce")
     }
 
+    /** Remember where the media viewer was opened from so Back returns there. */
+    private fun captureMediaReturnTarget() {
+        mediaReturnScreen = when (screen) {
+            "editor" -> "editor"
+            "media", "imageEdit" -> mediaReturnScreen
+            else -> "browser"
+        }
+    }
+
+    /** Leave the in-app media viewer: back to the editor that opened it, else browser. */
+    fun leaveMedia() {
+        screen = if (mediaReturnScreen == "editor" && tabs.isNotEmpty()) "editor" else "browser"
+    }
+
     // ------------------------------------------------- lightweight image editor (single layer)
 
     /** True when endpix is installed so the viewer can offer the endpix edit mode. */
@@ -3667,6 +3683,7 @@ class AppState(private val context: Context) {
         val restricted = PrivilegedFs.isRestricted(path) && !directFile
         val mediaKind = mediaKindOf(file.name)
         if (mediaKind != null) {
+            captureMediaReturnTarget()
             if (restricted) {
                 if (PrivilegedFs.mode() == null) {
                     toast("需要 Root / Shizuku 授权才能打开此媒体文件")
@@ -3775,6 +3792,7 @@ class AppState(private val context: Context) {
         }
         val mediaKind = mediaKindOf(name)
         if (mediaKind != null) {
+            captureMediaReturnTarget()
             return try {
                 val cacheDir = File(context.cacheDir, "archivemedia").apply { mkdirs() }
                 val tmp = File(cacheDir, name)
