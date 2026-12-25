@@ -61,25 +61,35 @@ fun FlatDialog(
     strongShadow: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(closing) {
+        if (closing) {
+            delay(150)
+            onDismiss()
+        }
+    }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!closing) closing = true },
         properties = DialogProperties(usePlatformDefaultWidth = !wide),
     ) {
         var shown by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { shown = true }
+        val open = shown && !closing
         val scale by animateFloatAsState(
-            targetValue = if (shown) 1f else 0.84f,
-            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+            targetValue = if (open) 1f else if (closing) 0.92f else 0.84f,
+            animationSpec = if (closing) tween(150, easing = FastOutSlowInEasing)
+            else spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
             label = "dialogScale",
         )
         val alpha by animateFloatAsState(
-            targetValue = if (shown) 1f else 0f,
-            animationSpec = tween(210, easing = FastOutSlowInEasing),
+            targetValue = if (open) 1f else 0f,
+            animationSpec = tween(if (closing) 150 else 210, easing = FastOutSlowInEasing),
             label = "dialogAlpha",
         )
         val rise by animateFloatAsState(
-            targetValue = if (shown) 0f else 28f,
-            animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+            targetValue = if (open) 0f else if (closing) 14f else 28f,
+            animationSpec = if (closing) tween(150, easing = FastOutSlowInEasing)
+            else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
             label = "dialogRise",
         )
         val columnModifier = Modifier

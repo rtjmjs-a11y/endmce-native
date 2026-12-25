@@ -17,8 +17,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -166,7 +168,11 @@ fun FileBrowserScreen(state: AppState) {
             onOpenMenu = { showMenu = true },
         )
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
-        if (!state.allFilesGranted) {
+        AnimatedVisibility(
+            visible = !state.allFilesGranted,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(190, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
             PermissionBanner(onGrant = { requestAccess() })
         }
 

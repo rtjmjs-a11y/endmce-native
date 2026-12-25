@@ -1,5 +1,6 @@
 package com.endmce.app.ui
 
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -321,6 +322,13 @@ class CodeEditorView(context: Context) : View(context) {
 
     private var assistExpanded = false
     private var assistOverlayNotified = false
+    /** Lightweight overlay motion (completion popup / assist panel appear + expand). */
+    private var completionAnimator: ValueAnimator? = null
+    private var completionAnim = 1f
+    private var assistAnimator: ValueAnimator? = null
+    private var assistAnim = 1f
+    private var assistAnimKey = ""
+    private var assistAnimVisible = false
     /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips,
      *  5 = group header row (原版单位 / 模组单位 / 特殊 …), 6 = 「跳转」 action chip. */
     private var assistTouchMode = 0
@@ -1615,6 +1623,7 @@ class CodeEditorView(context: Context) : View(context) {
             hideCompletion()
             return
         }
+        val wasHidden = completionStart < 0 || completionItems.isEmpty()
         completionItems.clear()
         completionItems.addAll(items)
         completionStart = start
@@ -1626,10 +1635,27 @@ class CodeEditorView(context: Context) : View(context) {
         completionTouchActive = false
         completionDragging = false
         assistExpanded = false
+        if (wasHidden) {
+            completionAnim = 0f
+            completionAnimator?.cancel()
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 140L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    completionAnim = it.animatedValue as Float
+                    invalidate()
+                }
+            }
+            completionAnimator = anim
+            anim.start()
+        }
         invalidate()
     }
 
     private fun hideCompletion() {
+        completionAnimator?.cancel()
+        completionAnimator = null
+        completionAnim = 1f
         if (completionStart < 0 && completionItems.isEmpty()) return
         completionItems.clear()
         completionStart = -1
@@ -1709,6 +1735,18 @@ class CodeEditorView(context: Context) : View(context) {
         val w = popupWidth
         val h = popupHeight
         val r = 7f * d
+        val anim = completionAnim.coerceIn(0f, 1f)
+        val animLayer = if (anim < 0.999f) {
+            canvas.saveLayerAlpha(
+                left - 18f * d, top - 18f * d, left + w + 18f * d, top + h + 18f * d,
+                (255f * anim).roundToInt().coerceIn(0, 255),
+            )
+        } else {
+            -1
+        }
+        if (anim < 0.999f) {
+            canvas.scale(0.96f + 0.04f * anim, 0.94f + 0.06f * anim, left, top + h)
+        }
         // 与对话框 / 子菜单 / 侧栏同一套外部柔和投影：12 层外扩轮廓、半径 4.5dp、向下偏移 2.16dp、
         // strong(maxAlpha 0.70)。纯黑画笔的 alpha 由 drawSoftBottomShadow 逐层改写。
         popupShadowRect.set(left, top, left + w, top + h)
@@ -1767,6 +1805,7 @@ class CodeEditorView(context: Context) : View(context) {
             val sw = 1.5f * d
             canvas.drawRoundRect(sx, thumbTop, sx + sw, thumbTop + thumbH, sw / 2f, sw / 2f, popupScrollPaint)
         }
+        if (animLayer >= 0) canvas.restoreToCount(animLayer)
     }
 
     // =====================================================================
@@ -2322,11 +2361,51 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun drawAssistPanel(canvas: Canvas) {
-        val data = layoutAssistPanel() ?: return
+        val data = layoutAssistPanel()
+        if (data == null) {
+            if (assistAnimVisible) {
+                assistAnimVisible = false
+                assistAnimKey = ""
+                assistAnim = 1f
+                assistAnimator?.cancel()
+                assistAnimator = null
+            }
+            return
+        }
         val dl = assistLineDisplay ?: return
         val d = density
         val info = data.info
         val rect = assistPanelRect
+        val animKey = "${data.line}:${info?.key.orEmpty()}:${assistExpanded}:${data.raw.length}:${info?.typeLabel.orEmpty()}"
+        if (animKey != assistAnimKey) {
+            val first = !assistAnimVisible
+            assistAnimVisible = true
+            assistAnimKey = animKey
+            assistAnim = if (first) 0f else 0.55f
+            assistAnimator?.cancel()
+            val animator = ValueAnimator.ofFloat(assistAnim, 1f).apply {
+                duration = if (first) 150L else 130L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    assistAnim = it.animatedValue as Float
+                    invalidate()
+                }
+            }
+            assistAnimator = animator
+            animator.start()
+        }
+        val anim = assistAnim.coerceIn(0f, 1f)
+        val animLayer = if (anim < 0.999f) {
+            canvas.saveLayerAlpha(
+                rect.left - 16f * d, rect.top - 16f * d, rect.right + 16f * d, rect.bottom + 16f * d,
+                (255f * anim).roundToInt().coerceIn(0, 255),
+            )
+        } else {
+            -1
+        }
+        if (anim < 0.999f) {
+            canvas.scale(0.96f + 0.04f * anim, 0.90f + 0.10f * anim, rect.left, rect.top)
+        }
         val r = 8f * d
         popupShadowRect.set(rect)
         canvas.drawSoftBottomShadow(popupShadowRect, r, d, assistShadowPaint, strong = true)
@@ -2552,6 +2631,7 @@ class CodeEditorView(context: Context) : View(context) {
                 }
             }
         }
+        if (animLayer >= 0) canvas.restoreToCount(animLayer)
     }
 
     private fun applyAssistFill(option: RwFillOption) {
@@ -4090,6 +4170,10 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        completionAnimator?.cancel()
+        completionAnimator = null
+        assistAnimator?.cancel()
+        assistAnimator = null
         super.onDetachedFromWindow()
         blinkHandler.removeCallbacks(blinkRunnable)
         cancelLongPressRunnable()

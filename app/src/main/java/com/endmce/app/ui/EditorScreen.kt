@@ -28,7 +28,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -823,13 +825,19 @@ fun EditorScreen(state: AppState) {
             // 非模态：只画在代码区顶部、不拦截触摸/不抢焦点/不改编辑器布局，7 秒自动淡出。
             val explainNow = issueExplain
             SideEffect { if (explainNow != null) lastIssueExplain = explainNow }
-            if (explainNow != null) {
-                val shown = lastIssueExplain ?: explainNow
+            androidx.compose.animation.AnimatedVisibility(
+                visible = explainNow != null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 4 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 5 },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                val shown = lastIssueExplain ?: explainNow ?: return@AnimatedVisibility
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
                         .softBottomShadow(ShapeMedium, elevation = 8.dp)
                         .clip(ShapeMedium)
                         .background(Palette.PanelHi)

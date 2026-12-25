@@ -2,12 +2,17 @@ package com.endmce.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +31,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,36 +84,43 @@ fun EndmceRoot(state: AppState) {
             }
         }
         val msg = state.message
-        if (msg != null) {
-            LaunchedEffect(msg) {
+        var lastMsg by remember { mutableStateOf<String?>(null) }
+        if (msg != null) lastMsg = msg
+        LaunchedEffect(msg) {
+            if (msg != null) {
                 delay(2200)
                 if (state.message == msg) state.message = null
             }
-            Box(
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = msg != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 } +
+                scaleIn(tween(220), initialScale = 0.94f),
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 4 } +
+                scaleOut(tween(160), targetScale = 0.96f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 64.dp),
+        ) {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 64.dp),
+                    // 悬浮提示条：与子菜单同款外部柔和投影（写 clip 之前；外层已留 16/64dp 空隙）。
+                    .softBottomShadow(ShapeLarge, elevation = 16.dp, strong = true)
+                    .clip(ShapeLarge)
+                    .background(Palette.PanelHi)
+                    .border(1.dp, Palette.Line, ShapeLarge)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        // 悬浮提示条：与子菜单同款外部柔和投影（写 clip 之前；外层已留 16/64dp 空隙）。
-                        .softBottomShadow(ShapeLarge, elevation = 16.dp, strong = true)
-                        .clip(ShapeLarge)
-                        .background(Palette.PanelHi)
-                        .border(1.dp, Palette.Line, ShapeLarge)
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(Palette.Accent))
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = msg,
-                        color = Palette.TextHi,
-                        fontSize = 12.5.sp,
-                    )
-                }
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Palette.Accent))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = msg ?: lastMsg.orEmpty(),
+                    color = Palette.TextHi,
+                    fontSize = 12.5.sp,
+                )
             }
         }
     }

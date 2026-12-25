@@ -1,5 +1,11 @@
 package com.endmce.app.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,8 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +50,7 @@ import com.endmce.app.TreeNodeKind
  * swiping right from the left edge of the code area). Folders expand/collapse
  * in place; tapping a file switches the editor to that file.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EditorFileDrawer(
     state: AppState,
@@ -116,13 +123,24 @@ fun EditorFileDrawer(
                 state = listState,
             ) {
                 items(nodes, key = { it.key }) { node ->
-                    DrawerTreeRow(
-                        node = node,
-                        currentPath = currentPath,
-                        openPaths = openPaths,
-                        state = state,
-                        onClose = onClose,
-                    )
+                    Box(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(170, easing = FastOutSlowInEasing),
+                            placementSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            fadeOutSpec = tween(110),
+                        ),
+                    ) {
+                        DrawerTreeRow(
+                            node = node,
+                            currentPath = currentPath,
+                            openPaths = openPaths,
+                            state = state,
+                            onClose = onClose,
+                        )
+                    }
                 }
             }
         }
@@ -165,13 +183,18 @@ private fun DrawerTreeRow(
     ) {
         when {
             isDir -> {
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (node.expanded) 90f else 0f,
+                    animationSpec = tween(170),
+                    label = "editorDrawerChevron",
+                )
                 Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                     FlatIcon(
                         kind = IconKind.ChevronRight,
                         tint = if (node.kind == TreeNodeKind.Root) Palette.Accent else Palette.TextMid,
                         modifier = Modifier
                             .size(11.dp)
-                            .rotate(if (node.expanded) 90f else 0f),
+                            .graphicsLayer { rotationZ = chevronRotation },
                     )
                 }
                 Spacer(Modifier.width(4.dp))

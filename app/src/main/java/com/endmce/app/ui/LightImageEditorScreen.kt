@@ -6,11 +6,16 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -36,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -423,10 +429,21 @@ fun LightImageEditorScreen(state: AppState) {
                     }
                 }
 
-                // 子菜单：悬浮在工具列右侧
-                if (openMenu == LT_BRUSH || openMenu == LT_ERASER) {
-                    val isPen = openMenu == LT_BRUSH
-                    Box(Modifier.align(Alignment.CenterStart).padding(start = 48.dp)) {
+                // 子菜单：悬浮在工具列右侧（淡入 + 从按钮方向轻滑入；关闭淡出）
+                val subEnter = fadeIn(tween(150)) +
+                    slideInHorizontally(tween(190, easing = FastOutSlowInEasing)) { -it / 6 } +
+                    scaleIn(tween(190, easing = FastOutSlowInEasing), initialScale = 0.94f)
+                val subExit = fadeOut(tween(120)) +
+                    slideOutHorizontally(tween(140)) { -it / 8 } +
+                    scaleOut(tween(140), targetScale = 0.96f)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openMenu == LT_BRUSH || openMenu == LT_ERASER,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 48.dp),
+                    enter = subEnter,
+                    exit = subExit,
+                ) {
+                    key(openMenu) {
+                        val isPen = openMenu == LT_BRUSH
                         LightPenSubmenu(
                             isPen = isPen,
                             color = color,
@@ -443,84 +460,109 @@ fun LightImageEditorScreen(state: AppState) {
                         )
                     }
                 }
-                if (openMenu == LT_BUCKET) {
-                    Box(Modifier.align(Alignment.CenterStart).padding(start = 48.dp)) {
-                        LightBucketSubmenu(erase = bucketErase, onErase = { bucketErase = it })
-                    }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openMenu == LT_BUCKET,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 48.dp),
+                    enter = subEnter,
+                    exit = subExit,
+                ) {
+                    LightBucketSubmenu(erase = bucketErase, onErase = { bucketErase = it })
                 }
-                if (openMenu == LT_SHAPE) {
-                    Box(Modifier.align(Alignment.CenterStart).padding(start = 48.dp)) {
-                        LightShapeSubmenu(
-                            type = shapeType,
-                            filled = shapeFilled,
-                            linePx = shapeLinePx,
-                            onType = { shapeType = it },
-                            onFilled = { shapeFilled = it },
-                            onLinePx = { shapeLinePx = it },
-                        )
-                    }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openMenu == LT_SHAPE,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 48.dp),
+                    enter = subEnter,
+                    exit = subExit,
+                ) {
+                    LightShapeSubmenu(
+                        type = shapeType,
+                        filled = shapeFilled,
+                        linePx = shapeLinePx,
+                        onType = { shapeType = it },
+                        onFilled = { shapeFilled = it },
+                        onLinePx = { shapeLinePx = it },
+                    )
                 }
-                if (openMenu == LT_SELECT) {
-                    Box(Modifier.align(Alignment.CenterStart).padding(start = 48.dp)) {
-                        LightSelectSubmenu(
-                            hasSelection = hasSelection,
-                            hasClipboard = hasClipboard,
-                            hasFloat = hasFloat,
-                            onSelectAll = { view.selectAll() },
-                            onClear = { view.clearSelection() },
-                            onCopy = { view.copySelection() },
-                            onCut = { view.cutSelection() },
-                            onPaste = { view.pasteClipboard() },
-                            onDelete = { view.deleteSelection() },
-                            onCrop = { view.cropToSelection() },
-                            onCommitFloat = { view.commitFloat() },
-                            onCancelFloat = { view.cancelFloat() },
-                        )
-                    }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openMenu == LT_SELECT,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 48.dp),
+                    enter = subEnter,
+                    exit = subExit,
+                ) {
+                    LightSelectSubmenu(
+                        hasSelection = hasSelection,
+                        hasClipboard = hasClipboard,
+                        hasFloat = hasFloat,
+                        onSelectAll = { view.selectAll() },
+                        onClear = { view.clearSelection() },
+                        onCopy = { view.copySelection() },
+                        onCut = { view.cutSelection() },
+                        onPaste = { view.pasteClipboard() },
+                        onDelete = { view.deleteSelection() },
+                        onCrop = { view.cropToSelection() },
+                        onCommitFloat = { view.commitFloat() },
+                        onCancelFloat = { view.cancelFloat() },
+                    )
                 }
-                if (openMenu == LT_MORE) {
-                    Box(Modifier.align(Alignment.CenterStart).padding(start = 48.dp)) {
-                        LightMoreToolsMenu(
-                            gridOn = gridOn,
-                            checkerOn = checkerOn,
-                            onFit = { view.recenter() },
-                            onFlipH = { view.flipHorizontal() },
-                            onFlipV = { view.flipVertical() },
-                            onResize = {
-                                openMenu = -1
-                                showResize = true
-                            },
-                            onGrid = { gridOn = it },
-                            onChecker = { checkerOn = it },
-                            onGray = { view.grayscale() },
-                        )
-                    }
-                }
-
-                // 颜色菜单：选中色块左侧
-                if (colorMenu) {
-                    Box(Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)) {
-                        LightColorMenu(
-                            onPick = {
-                                colorMenu = false
-                                panMode = false
-                                tool = LT_PICK
-                            },
-                            onHsv = {
-                                colorMenu = false
-                                hsvStart = color
-                                showHsv = true
-                            },
-                        )
-                    }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openMenu == LT_MORE,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 48.dp),
+                    enter = subEnter,
+                    exit = subExit,
+                ) {
+                    LightMoreToolsMenu(
+                        gridOn = gridOn,
+                        checkerOn = checkerOn,
+                        onFit = { view.recenter() },
+                        onFlipH = { view.flipHorizontal() },
+                        onFlipV = { view.flipVertical() },
+                        onResize = {
+                            openMenu = -1
+                            showResize = true
+                        },
+                        onGrid = { gridOn = it },
+                        onChecker = { checkerOn = it },
+                        onGray = { view.grayscale() },
+                    )
                 }
 
-                // 浮动像素：确认 / 取消
-                if (hasFloat) {
+                // 颜色菜单：选中色块左侧（从右侧轻滑入）
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = colorMenu,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp),
+                    enter = fadeIn(tween(150)) +
+                        slideInHorizontally(tween(190, easing = FastOutSlowInEasing)) { it / 6 } +
+                        scaleIn(tween(190, easing = FastOutSlowInEasing), initialScale = 0.94f),
+                    exit = fadeOut(tween(120)) +
+                        slideOutHorizontally(tween(140)) { it / 8 } +
+                        scaleOut(tween(140), targetScale = 0.96f),
+                ) {
+                    LightColorMenu(
+                        onPick = {
+                            colorMenu = false
+                            panMode = false
+                            tool = LT_PICK
+                        },
+                        onHsv = {
+                            colorMenu = false
+                            hsvStart = color
+                            showHsv = true
+                        },
+                    )
+                }
+
+                // 浮动像素：确认 / 取消（底部轻弹入）
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = hasFloat,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    enter = fadeIn(tween(150)) +
+                        slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 } +
+                        scaleIn(tween(200, easing = FastOutSlowInEasing), initialScale = 0.94f),
+                    exit = fadeOut(tween(120)) +
+                        slideOutVertically(tween(140)) { it / 3 } +
+                        scaleOut(tween(140), targetScale = 0.96f),
+                ) {
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FlatPillButton(
@@ -595,7 +637,11 @@ fun LightImageEditorScreen(state: AppState) {
         )
     }
 
-    if (showHsv) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showHsv,
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(160)),
+    ) {
         LightHsvDialog(
             initial = hsvStart,
             onColor = { color = it },
@@ -751,7 +797,7 @@ private fun LightZoomCluster(
             )
         }
         Spacer(Modifier.width(6.dp))
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = zoomState.intValue != 100,
             enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.8f),
             exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.8f),

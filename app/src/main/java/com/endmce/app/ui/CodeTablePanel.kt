@@ -9,8 +9,12 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -101,6 +105,7 @@ private fun itemMatches(item: RwItem, q: String): Boolean =
         item.scope.lowercase().contains(q)
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun CodeTablePanel(onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val groups = remember { RwCompletion.catalogGroups() }
@@ -246,16 +251,27 @@ fun CodeTablePanel(onClose: () -> Unit) {
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(rows, key = { it.key }) { row ->
-                    when (row) {
-                        is CodeTableRow.Header -> CodeTableGroupHeader(
-                            group = row.group,
-                            expanded = row.expanded,
-                            shownCount = row.shownCount,
-                            onToggle = { expanded[row.group.id] = !row.expanded },
-                        )
-                        is CodeTableRow.Code -> CodeTableItemRow(row.item)
-                        is CodeTableRow.Empty -> CodeTableEmptyNote()
-                        is CodeTableRow.Label -> CodeTableSectionLabel(row.text)
+                    Box(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(160, easing = FastOutSlowInEasing),
+                            placementSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            fadeOutSpec = tween(110),
+                        ),
+                    ) {
+                        when (row) {
+                            is CodeTableRow.Header -> CodeTableGroupHeader(
+                                group = row.group,
+                                expanded = row.expanded,
+                                shownCount = row.shownCount,
+                                onToggle = { expanded[row.group.id] = !row.expanded },
+                            )
+                            is CodeTableRow.Code -> CodeTableItemRow(row.item)
+                            is CodeTableRow.Empty -> CodeTableEmptyNote()
+                            is CodeTableRow.Label -> CodeTableSectionLabel(row.text)
+                        }
                     }
                 }
                 item(key = "ct-footer") { Spacer(Modifier.height(24.dp)) }

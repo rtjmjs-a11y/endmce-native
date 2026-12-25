@@ -18,6 +18,7 @@ import android.view.TextureView
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -64,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -379,7 +382,17 @@ private fun ImageEditAction(state: AppState) {
         return
     }
     var menuOpen by remember { mutableStateOf(false) }
+    var popupRendered by remember { mutableStateOf(false) }
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) {
+            popupRendered = true
+        } else if (popupRendered) {
+            delay(150)
+            popupRendered = false
+        }
+    }
     val density = LocalDensity.current
+    val densityPx = density.density
     Box {
         FlatPillButton(
             text = "编辑",
@@ -393,7 +406,7 @@ private fun ImageEditAction(state: AppState) {
                 }
             },
         )
-        if (menuOpen) {
+        if (popupRendered) {
             Popup(
                 alignment = Alignment.TopEnd,
                 offset = IntOffset(
@@ -401,10 +414,32 @@ private fun ImageEditAction(state: AppState) {
                     with(density) { 40.dp.roundToPx() },
                 ),
                 onDismissRequest = { menuOpen = false },
-                properties = PopupProperties(focusable = true),
+                properties = PopupProperties(focusable = menuOpen),
             ) {
+                val menuScale by animateFloatAsState(
+                    targetValue = if (menuOpen) 1f else 0.88f,
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    label = "editMenuScale",
+                )
+                val menuAlpha by animateFloatAsState(
+                    targetValue = if (menuOpen) 1f else 0f,
+                    animationSpec = tween(140),
+                    label = "editMenuAlpha",
+                )
+                val menuRise by animateFloatAsState(
+                    targetValue = if (menuOpen) 0f else -10f,
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    label = "editMenuRise",
+                )
                 Column(
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = menuScale
+                            scaleY = menuScale
+                            alpha = menuAlpha
+                            translationY = menuRise * densityPx
+                            transformOrigin = TransformOrigin(1f, 0f)
+                        }
                         // 投影要画在圆角之外：先留出 SoftShadowRoom，再投影、裁剪。
                         .padding(SoftShadowRoom)
                         .widthIn(min = 172.dp)
