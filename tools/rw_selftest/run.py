@@ -112,6 +112,7 @@ def main():
             str(MAIN / "RwMemory.kt"),
             str(MAIN / "RwFieldSpecs.kt"),
             str(MAIN / "RwDocIndex.kt"),
+            str(MAIN / "RwColorCode.kt"),
             str(MAIN / "RwAnnotations.kt"),
             str(MAIN / "RwUnitTemplate.kt"),
             str(MAIN / "RwFieldFill.kt"),

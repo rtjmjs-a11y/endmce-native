@@ -374,56 +374,52 @@ fun LightImageEditorScreen(state: AppState) {
                     LightToolButton(LG_MORE, "更多工具", openMenu == LT_MORE, 0) { onToolClick(LT_MORE) }
                 }
 
-                // 右侧调色板列（32 色，可滚动）
+                // 右侧调色板列：与左侧 6 个 42dp 工具按钮对称（可见 6 格 42×42，可滚动余下颜色/更多颜色）
                 Column(
-                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                        .width(42.dp)
+                        .height(272.dp) // 6 × 42dp + 5 × 4dp，与工具列等高对称
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 330.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        EP_SIDE_EXT32.forEachIndexed { i, c ->
-                            val selected = i == paletteIdx
-                            Box(
-                                modifier = Modifier
-                                    .width(26.dp)
-                                    .height(16.dp)
-                                    .combinedClickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(color = Palette.TextHi.copy(alpha = 0.14f)),
-                                        onClick = {
-                                            if (selected) {
-                                                colorMenu = !colorMenu
-                                                if (colorMenu) openMenu = -1
-                                            } else {
-                                                paletteIdx = i
-                                                color = c
-                                                colorMenu = false
-                                                panMode = false
-                                            }
-                                        },
-                                        onLongClick = {
+                    EP_SIDE_EXT32.forEachIndexed { i, c ->
+                        val selected = i == paletteIdx
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(color = Palette.TextHi.copy(alpha = 0.14f)),
+                                    onClick = {
+                                        if (selected) {
+                                            colorMenu = !colorMenu
+                                            if (colorMenu) openMenu = -1
+                                        } else {
+                                            paletteIdx = i
+                                            color = c
                                             colorMenu = false
-                                            showPalette = true
-                                        },
-                                    )
-                                    .semantics { contentDescription = "调色板色块 $i" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                LightCheckerSwatch(
-                                    color = if (selected) color else c,
-                                    selected = selected,
-                                    width = 26.dp,
-                                    height = 16.dp,
+                                            panMode = false
+                                        }
+                                    },
+                                    onLongClick = {
+                                        colorMenu = false
+                                        showPalette = true
+                                    },
                                 )
-                            }
+                                .semantics { contentDescription = "调色板色块 $i" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LightCheckerSwatch(
+                                color = if (selected) color else c,
+                                selected = selected,
+                                width = 42.dp,
+                                height = 42.dp,
+                            )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    LightGlyphButton(LG_MORE, "更多颜色", Palette.TextMid, size = 26.dp, iconSize = 14.dp) {
+                    LightGlyphButton(LG_MORE, "更多颜色", Palette.TextMid, size = 42.dp, iconSize = 20.dp) {
                         colorMenu = false
                         showPalette = true
                     }

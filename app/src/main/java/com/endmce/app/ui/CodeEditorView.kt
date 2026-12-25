@@ -84,6 +84,8 @@ class CodeEditorView(context: Context) : View(context) {
         /** True while the 「待填入」 panel is on screen (collapsed or expanded) — the UI hides
          *  the bottom-right diagnostics overlay so the two never stack on top of each other. */
         fun onAssistOverlayChanged(visible: Boolean) {}
+        /** Tap on an INI `#RRGGBB` / `#AARRGGBB` color literal in RW Shell mode. */
+        fun onColorLiteralTap(start: Int, end: Int, argb: Int, literal: String, line: Int) {}
     }
 
     var listener: Listener? = null
@@ -182,6 +184,11 @@ class CodeEditorView(context: Context) : View(context) {
         typeface = Typeface.MONOSPACE
         textSize = textSizePx
     }
+    // Live HSV preview for an INI color literal (document is only updated on confirm).
+    private var rwColorPreviewStart = -1
+    private var rwColorPreviewEnd = -1
+    private var rwColorPreviewArgb = 0
+    private var rwColorPreviewText: String? = null
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
         textSize = textSizePx * 0.82f
@@ -687,6 +694,23 @@ class CodeEditorView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Live preview of a new colour/hex for an existing INI color literal (no document edit). */
+    fun setColorPreview(start: Int, end: Int, argb: Int, text: String?) {
+        rwColorPreviewStart = start
+        rwColorPreviewEnd = end
+        rwColorPreviewArgb = argb
+        rwColorPreviewText = text
+        invalidate()
+    }
+
+    fun clearColorPreview() {
+        if (rwColorPreviewStart < 0 && rwColorPreviewText == null) return
+        rwColorPreviewStart = -1
+        rwColorPreviewEnd = -1
+        rwColorPreviewText = null
+        invalidate()
+    }
+
     /**
      * Resolver used by the 「跳转」 chip of the 「待填入」 panel: raw token of the current line
      * (`ROOT:…` link or `file` value) → reachable target path, or null when it cannot be reached.
@@ -1154,8 +1178,21 @@ class CodeEditorView(context: Context) : View(context) {
                             }
                             val runStart = max(ds, cursorIdx)
                             if (runStart < de) {
+                                var previewArgb: Int? = null
+                                var previewText: String? = null
+                                if (rwShellMode && kind == 14 && rwColorPreviewStart >= 0) {
+                                    val absLine = cacheStarts.getOrElse(rel) { -1 }
+                                    if (absLine >= 0 && absLine + tStart == rwColorPreviewStart &&
+                                        absLine + tEnd == rwColorPreviewEnd
+                                    ) {
+                                        val tokDs = dl.rawToDisp[tStart.coerceIn(0, dl.rawLen)]
+                                        val tokDe = dl.rawToDisp[tEnd.coerceIn(0, dl.rawLen)]
+                                        previewArgb = rwColorPreviewArgb
+                                        if (runStart == tokDs && de == tokDe) previewText = rwColorPreviewText
+                                    }
+                                }
                                 if (!(rwShellMode && kind == 14 &&
-                                        drawRwColorLiteral(canvas, dl, runStart, de, top, baseline))
+                                        drawRwColorLiteral(canvas, dl, runStart, de, top, baseline, previewArgb, previewText))
                                 ) {
                                     drawRunStyled(
                                         canvas, dl, runStart, de, baseline,
@@ -1362,6 +1399,13 @@ class CodeEditorView(context: Context) : View(context) {
      * (luminance > 50%) and white otherwise; glyphs use the parsed colour composited
      * over that background with its alpha (AARRGGBB). Returns true when drawn.
      */
+    /**
+     * INI color literal rendering: glyphs and a matching underline use the literal's
+     * own colour; colours too close to the dark editor background (grey, near-black…)
+     * get a light grey-white (#E6E6E6) chip behind the hex text for readability.
+     * `#RRGGBB` / `#AARRGGBB`; [overrideArgb]/[overrideText] render a live HSV preview
+     * without touching the document. Returns true when drawn.
+     */
     private fun drawRwColorLiteral(
         canvas: Canvas,
         dl: DisplayLine,
@@ -1369,46 +1413,79 @@ class CodeEditorView(context: Context) : View(context) {
         end: Int,
         top: Float,
         baseline: Float,
+        overrideArgb: Int? = null,
+        overrideText: String? = null,
     ): Boolean {
         if (start < 0 || end > dl.display.length || end <= start) return false
-        val text = dl.display.substring(start, end)
-        if (!text.startsWith("#")) return false
-        val hex = text.substring(1)
-        if (hex.length != 6 && hex.length != 8) return false
-        val v = hex.toLongOrNull(16) ?: return false
-        val a: Int
-        val r: Int
-        val g: Int
-        val b: Int
-        if (hex.length == 8) {
-            a = ((v ushr 24) and 0xFF).toInt()
-            r = ((v ushr 16) and 0xFF).toInt()
-            g = ((v ushr 8) and 0xFF).toInt()
-            b = (v and 0xFF).toInt()
-        } else {
-            a = 255
-            r = ((v ushr 16) and 0xFF).toInt()
-            g = ((v ushr 8) and 0xFF).toInt()
-            b = (v and 0xFF).toInt()
-        }
-        val lum = 0.299f * r + 0.587f * g + 0.114f * b
-        val darkBg = lum > 127.5f
-        val bgR = if (darkBg) 0 else 255
-        val bgG = if (darkBg) 0 else 255
-        val bgB = if (darkBg) 0 else 255
-        val bg = (0xFF shl 24) or (bgR shl 16) or (bgG shl 8) or bgB
-        val fgR = ((r * a + bgR * (255 - a)) / 255).coerceIn(0, 255)
-        val fgG = ((g * a + bgG * (255 - a)) / 255).coerceIn(0, 255)
-        val fgB = ((b * a + bgB * (255 - a)) / 255).coerceIn(0, 255)
+        val rawText = overrideText ?: dl.display.substring(start, end)
+        if (!rawText.startsWith("#")) return false
+        val argb = overrideArgb ?: RwColorCode.parseLiteral(rawText) ?: return false
         val x1 = dl.cellAt[start.coerceIn(0, dl.cellAt.size - 1)] * charWidth
         val x2 = dl.cellAt[end.coerceIn(0, dl.cellAt.size - 1)] * charWidth
         if (x2 <= x1) return false
-        rwColorBgPaint.color = bg
-        canvas.drawRect(x1, top, x2, top + baseLineHeight, rwColorBgPaint)
-        rwColorTextPaint.color = (0xFF shl 24) or (fgR shl 16) or (fgG shl 8) or fgB
-        canvas.drawText(dl.display, start, end, x1, baseline, rwColorTextPaint)
+        val chip = RwColorCode.needsLightChip(argb)
+        if (chip) {
+            rwColorBgPaint.color = (0xFF shl 24) or RwColorCode.LIGHT_CHIP_RGB
+            canvas.drawRect(x1, top, x2, top + baseLineHeight, rwColorBgPaint)
+        }
+        val paintColor = RwColorCode.displayColor(argb, chip)
+        rwColorTextPaint.color = paintColor
+        if (overrideText != null) {
+            canvas.drawText(overrideText, 0, overrideText.length, x1, baseline, rwColorTextPaint)
+        } else {
+            canvas.drawText(dl.display, start, end, x1, baseline, rwColorTextPaint)
+        }
+        // Coloured underline hugging the hex code so dark/grey colours still read as previews.
+        val d = density
+        val ulH = max(1.5f * d, textSizePx * 0.085f)
+        val uy = min(
+            baseline + max(1.8f * d, textSizePx * 0.09f),
+            top + baseLineHeight - ulH - 0.6f * d,
+        ).coerceAtLeast(baseline + 0.5f * d)
+        rwColorBgPaint.color = paintColor
+        canvas.drawRoundRect(x1 + 0.4f * d, uy, x2 - 0.4f * d, uy + ulH, ulH / 2f, ulH / 2f, rwColorBgPaint)
         return true
     }
+
+    /** Color literal (`kind == 14` in RW Shell mode) under (x, y), with absolute doc offsets. */
+    private fun colorLiteralAt(x: Float, y: Float): ColorLiteralHit? {
+        if (!rwShellMode || docId < 0) return null
+        val lh = lineHeight
+        val lineNo = ((scrollPxY + y) / lh).toInt().coerceIn(0, max(0, lineCount - 1))
+        ensureWindow()
+        val rel = lineNo - cacheFirst
+        val dl = cacheLines.getOrNull(rel) ?: return null
+        val tk = cacheTokens.getOrElse(rel) { IntArray(0) }
+        if (tk.isEmpty()) return null
+        val textLeft = gutterWidth + padH
+        val cellF = (scrollPxX + (x - textLeft)) / charWidth
+        val targetCell = if (cellF <= 0f) 0 else (cellF + 0.5f).toInt()
+        val dispIdx = lowerBoundCells(dl.cellAt, targetCell).coerceIn(0, dl.display.length)
+        val rawCol = dl.dispToRaw[dispIdx.coerceIn(0, dl.dispToRaw.size - 1)]
+        val absLine = cacheStarts.getOrElse(rel) { -1 }
+        if (absLine < 0) return null
+        var t = 0
+        while (t + 2 < tk.size) {
+            val tStart = tk[t]
+            val tLen = tk[t + 1]
+            val kind = tk[t + 2]
+            val tEnd = tStart + tLen
+            if (kind == 14 && rawCol in tStart until tEnd) {
+                val ds = dl.rawToDisp[tStart.coerceIn(0, dl.rawLen)]
+                val de = dl.rawToDisp[tEnd.coerceIn(0, dl.rawLen)]
+                if (de > ds) {
+                    val literal = dl.display.substring(ds, de)
+                    if (RwColorCode.parseLiteral(literal) != null) {
+                        return ColorLiteralHit(absLine + tStart, absLine + tEnd, literal, lineNo)
+                    }
+                }
+            }
+            t += 3
+        }
+        return null
+    }
+
+    private data class ColorLiteralHit(val start: Int, val end: Int, val literal: String, val line: Int)
 
     private fun drawSelectionHighlight(canvas: Canvas, dl: DisplayLine, lineStart: Int, top: Float, lh: Float) {
         val bounds = selectionBounds() ?: return
@@ -3953,6 +4030,19 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
+        if (rwShellMode) {
+            val hit = colorLiteralAt(x, y)
+            if (hit != null) {
+                val argb = RwColorCode.parseLiteral(hit.literal)
+                if (argb != null) {
+                    hideCompletion()
+                    assistExpanded = false
+                    cancelPendingKeyboardShow()
+                    listener?.onColorLiteralTap(hit.start, hit.end, argb, hit.literal, hit.line)
+                    return
+                }
+            }
+        }
         val newPos = docPosFromScreen(x, y)
         if (newPos == null) {
             // Cursor mapping unavailable (e.g. document still loading); still focus so

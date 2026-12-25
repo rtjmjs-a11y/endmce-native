@@ -639,6 +639,21 @@ private fun runRw32Checks() {
     val fillResult = RwFieldFill.fillLine("@copyFromSection: ", secFill, "action_a")
     ok(fillResult.first.trim() == "@copyFromSection: action_a") { "copyFromSection fillLine: ${fillResult.first}" }
 
+    // INI color literal helpers (underline / light chip / hex format / live preview).
+    ok(RwColorCode.parseLiteral("#FFAA00") == 0xFFFFAA00.toInt()) { "parse 6-digit color" }
+    ok(RwColorCode.parseLiteral("#80FF0000") == 0x80FF0000.toInt()) { "parse 8-digit color" }
+    ok(RwColorCode.parseLiteral("#abc") == null) { "reject short color" }
+    ok(RwColorCode.parseLiteral("#1234567") == null) { "reject 7-digit color" }
+    ok(RwColorCode.formatLiteral(0xFFFFAA00.toInt(), false) == "#FFAA00") { "format 6-digit" }
+    ok(RwColorCode.formatLiteral(0x80FF0000.toInt(), true) == "#80FF0000") { "format 8-digit" }
+    ok(RwColorCode.needsLightChip(0xFF808080.toInt())) { "mid gray needs light chip" }
+    ok(RwColorCode.needsLightChip(0xFF000000.toInt())) { "black needs light chip" }
+    ok(!RwColorCode.needsLightChip(0xFFFFAA00.toInt())) { "bright yellow no chip" }
+    ok(!RwColorCode.needsLightChip(0xFFFFFFFF.toInt())) { "white no chip" }
+    ok(RwColorCode.displayColor(0xFFFFAA00.toInt(), false) == 0xFFFFAA00.toInt()) { "no-chip keeps argb" }
+    ok(RwColorCode.displayColor(0xFF808080.toInt(), true) == 0xFF808080.toInt()) { "chip opaque gray unchanged" }
+    ok(RwColorCode.displayColor(0x80FF0000.toInt(), true) == 0xFFF27272.toInt()) { "chip composites alpha over E6E6E6: ${Integer.toHexString(RwColorCode.displayColor(0x80FF0000.toInt(), true))}" }
+
     println("RW32 checks=$checks ok")
 }
 

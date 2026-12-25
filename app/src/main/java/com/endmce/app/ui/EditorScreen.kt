@@ -206,6 +206,19 @@ fun EditorScreen(state: AppState) {
     // 「待填入」面板只要在屏幕上（折叠或展开都算）就通知这里为 true，代码检查悬浮面板
     // 随之淡出让位（错误红字仍在代码里），待填入收起 / 消失后自动淡入回来。
     var assistOverlay by remember { mutableStateOf(false) }
+    // INI color-literal HSV editor: tap a colored #RRGGBB/#AARRGGBB literal to preview and edit.
+    var colorEditTarget by remember { mutableStateOf<RwColorEditTarget?>(null) }
+    var lastColorEditTarget by remember { mutableStateOf<RwColorEditTarget?>(null) }
+    val colorEditColor = remember { intArrayOf(0) }
+    val currentDocIdRef = remember { longArrayOf(-1) }
+    currentDocIdRef[0] = tab.docId
+    LaunchedEffect(tab.docId) {
+        val t = colorEditTarget
+        if (t != null && t.docId != tab.docId) {
+            editorRef.value?.clearColorPreview()
+            colorEditTarget = null
+        }
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null && exportDocId >= 0) state.exportDocToUri(uri, exportDocId)
     }
@@ -279,6 +292,25 @@ fun EditorScreen(state: AppState) {
 
             override fun onAssistOverlayChanged(visible: Boolean) {
                 assistOverlay = visible
+            }
+
+            override fun onColorLiteralTap(start: Int, end: Int, argb: Int, literal: String, line: Int) {
+                val doc = currentDocIdRef[0]
+                if (doc < 0) return
+                val keepAlpha = literal.length == 9
+                colorEditColor[0] = argb
+                val target = RwColorEditTarget(doc, start, end, literal, keepAlpha, argb)
+                lastColorEditTarget = target
+                colorEditTarget = target
+                editorRef.value?.setColorPreview(
+                    start, end, argb, RwColorCode.formatLiteral(argb, keepAlpha),
+                )
+                try {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    val token = editorRef.value?.windowToken ?: hostView.windowToken
+                    if (token != null) imm?.hideSoftInputFromWindow(token, 0)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -1247,7 +1279,55 @@ fun EditorScreen(state: AppState) {
             },
         )
     }
+
+    // INI color code HSV palette: drag previews live in the code literal, confirm writes once.
+    val colorTarget = colorEditTarget
+    SideEffect { if (colorTarget != null) lastColorEditTarget = colorTarget }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = colorTarget != null,
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(160)),
+    ) {
+        val t = colorTarget ?: lastColorEditTarget
+        if (t != null) {
+            LightHsvDialog(
+                initial = colorEditColor[0],
+                onColor = { c ->
+                    colorEditColor[0] = c
+                    editorRef.value?.setColorPreview(
+                        t.start, t.end, c, RwColorCode.formatLiteral(c, t.keepAlpha),
+                    )
+                },
+                onConfirm = { c ->
+                    editorRef.value?.clearColorPreview()
+                    val text = RwColorCode.formatLiteral(c, t.keepAlpha)
+                    if (text != t.literal && t.docId == tab.docId) {
+                        try {
+                            NativeBridge.nativeReplace(t.docId, t.start, t.end, text)
+                            editorRef.value?.refreshNow()
+                        } catch (e: Exception) {
+                            state.toast(e.message ?: "颜色修改失败")
+                        }
+                    }
+                    colorEditTarget = null
+                },
+                onCancel = {
+                    editorRef.value?.clearColorPreview()
+                    colorEditTarget = null
+                },
+            )
+        }
+    }
 }
+
+private data class RwColorEditTarget(
+    val docId: Long,
+    val start: Int,
+    val end: Int,
+    val literal: String,
+    val keepAlpha: Boolean,
+    val originalArgb: Int,
+)
 
 @Composable
 private fun SelectionAction(label: String, color: Color, onClick: () -> Unit) {
