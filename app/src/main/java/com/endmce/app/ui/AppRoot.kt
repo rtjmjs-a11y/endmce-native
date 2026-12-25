@@ -44,14 +44,14 @@ fun EndmceRoot(state: AppState) {
         // every screen paints translucent scrims on top of it.
         // The file manager draws its own centred plate (FileManagerBackground.kt),
         // so the shared one is skipped there to avoid two backgrounds at once.
-        if (state.screen != "browser") {
+        if (state.screen != "browser" && state.screen != "imageEdit") {
             AstrolabeBackground(Modifier.fillMaxSize())
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             AnimatedContent(
                 targetState = state.screen,
                 transitionSpec = {
-                    if (targetState == "editor" || targetState == "media") {
+                    if (targetState == "editor" || targetState == "media" || targetState == "imageEdit") {
                         (slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { it / 3 } +
                             fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
                             (slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { -it / 5 } +
@@ -68,6 +68,8 @@ fun EndmceRoot(state: AppState) {
                 when (screen) {
                     "editor" -> EditorScreen(state)
                     "media" -> MediaScreen(state)
+                    // 轻量图片编辑器自带返回拦截（未保存确认），root 的 BackHandler 不接管 imageEdit。
+                    "imageEdit" -> LightImageEditorScreen(state)
                     else -> FileBrowserScreen(state)
                 }
             }

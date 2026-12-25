@@ -66,14 +66,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.endmce.app.AppState
 import com.endmce.app.audio.AudioConvert
 import kotlinx.coroutines.Dispatchers
@@ -246,12 +250,7 @@ fun MediaScreen(state: AppState) {
             onToggleInfo = { infoExpanded = !infoExpanded },
             action = {
                 if (kind == "image") {
-                    FlatPillButton(
-                        text = "endpix 编辑",
-                        onClick = { state.launchEndpixEdit() },
-                        icon = IconKind.Edit,
-                        fontSize = 11,
-                    )
+                    ImageEditAction(state)
                 } else if (kind == "audio") {
                     FlatPillButton(
                         text = "音效转换",
@@ -356,6 +355,96 @@ private fun MediaTopBar(
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+    }
+}
+
+/**
+ * 图像查看器右上角的「编辑」入口（编辑模式）。
+ *
+ *  - 装了 endpix：按钮展开一个贴右上角的灰白扁平小菜单，只有「轻量编辑 / endpix 编辑」两项；
+ *  - 没装 endpix：**不显示菜单、也不显示 endpix 选项**，只留一个直接进入「轻量编辑」的按钮。
+ */
+@Composable
+private fun ImageEditAction(state: AppState) {
+    val endpixInstalled = remember(state.mediaPath) { state.isEndpixInstalled() }
+    if (!endpixInstalled) {
+        FlatPillButton(
+            text = "轻量编辑",
+            onClick = { state.openLightImageEditor() },
+            icon = IconKind.Edit,
+            fontSize = 11,
+        )
+        return
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    Box {
+        FlatPillButton(
+            text = "编辑",
+            onClick = { menuOpen = true },
+            fontSize = 11,
+            leading = { tint ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlatIcon(IconKind.Edit, tint, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    FlatIcon(IconKind.Down, tint, Modifier.size(11.dp))
+                }
+            },
+        )
+        if (menuOpen) {
+            Popup(
+                alignment = Alignment.TopEnd,
+                offset = IntOffset(
+                    with(density) { 8.dp.roundToPx() },
+                    with(density) { 40.dp.roundToPx() },
+                ),
+                onDismissRequest = { menuOpen = false },
+                properties = PopupProperties(focusable = true),
+            ) {
+                Column(
+                    modifier = Modifier
+                        // 投影要画在圆角之外：先留出 SoftShadowRoom，再投影、裁剪。
+                        .padding(SoftShadowRoom)
+                        .widthIn(min = 172.dp)
+                        .softBottomShadow(ShapeLarge, elevation = 16.dp, strong = true)
+                        .clip(ShapeLarge)
+                        .background(Palette.Panel)
+                        .border(1.dp, Palette.Line, ShapeLarge)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                ) {
+                    EditModeItem("轻量编辑", IconKind.Edit) {
+                        menuOpen = false
+                        state.openLightImageEditor()
+                    }
+                    EditModeItem("endpix 编辑", IconKind.Export) {
+                        menuOpen = false
+                        state.launchEndpixEdit()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditModeItem(label: String, icon: IconKind, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ShapeSmall)
+            .pressable(onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FlatIcon(icon, Palette.TextMid, Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = Palette.TextHi,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

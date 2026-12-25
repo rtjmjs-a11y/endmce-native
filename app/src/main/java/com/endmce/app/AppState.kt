@@ -6,6 +6,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -48,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -2125,6 +2129,108 @@ class AppState(private val context: Context) {
         mediaReload += 1
         screen = "media"
         toast("已保存并返回 endmce")
+    }
+
+    // ------------------------------------------------- lightweight image editor (single layer)
+
+    /** True when endpix is installed so the viewer can offer the endpix edit mode. */
+    fun isEndpixInstalled(): Boolean {
+        return try {
+            context.packageManager.getPackageInfo("com.endpix.nativeapp", 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Open the built-in single-layer lightweight image editor for the current image. */
+    fun openLightImageEditor(): Boolean {
+        val local = mediaPath
+        val source = mediaSourcePath ?: local
+        if (local == null || source == null) {
+            toast("没有可编辑的图像")
+            return false
+        }
+        val ext = File(source).name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext != "png" && ext != "jpg" && ext != "jpeg" && ext != "webp") {
+            toast("轻量编辑仅支持 PNG / JPG / WebP")
+            return false
+        }
+        if (!File(local).isFile) {
+            toast("图像文件不存在")
+            return false
+        }
+        screen = "imageEdit"
+        return true
+    }
+
+    /**
+     * Encode the edited bitmap for the current image's format: PNG lossless,
+     * JPEG q95 flattened on white, WebP lossless on API 30+ (lossy q100 below).
+     * Safe to call on a worker thread; returns null on failure.
+     */
+    fun encodeEditedImage(bitmap: Bitmap, quality: Int = 100): ByteArray? {
+        val source = mediaSourcePath ?: mediaPath ?: return null
+        val ext = File(source).name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val out = ByteArrayOutputStream()
+        return try {
+            when (ext) {
+                "jpg", "jpeg" -> {
+                    val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(flat)
+                    c.drawColor(Color.WHITE)
+                    c.drawBitmap(bitmap, 0f, 0f, null)
+                    val ok = flat.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    flat.recycle()
+                    if (ok) out.toByteArray() else null
+                }
+                "webp" -> {
+                    val fmt = if (Build.VERSION.SDK_INT >= 30) {
+                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    if (bitmap.compress(fmt, quality.coerceIn(1, 100), out)) out.toByteArray() else null
+                }
+                else -> if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) out.toByteArray() else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Write encoded image bytes back to the original file / archive entry with `.bak`. */
+    fun saveEditedImageBytes(data: ByteArray): Boolean {
+        val local = mediaPath
+        val source = mediaSourcePath ?: local
+        if (data.isEmpty() || local == null || source == null) {
+            toast("没有可保存的图像")
+            return false
+        }
+        val ok = try {
+            if (ArchiveFs.isVirtual(source)) {
+                val (archive, entry) = ArchiveFs.split(source)
+                ArchiveFs.writeEntry(archive, entry, data, backup = true)
+            } else {
+                writeAnyBytes(source, data, backup = true)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok) {
+            toast("写回原文件失败：$source")
+            return false
+        }
+        if (local != source) {
+            try {
+                File(local).writeBytes(data)
+            } catch (_: Throwable) {
+            }
+        }
+        mediaReload += 1
+        toast("已保存 ${File(source).name}")
+        return true
     }
 
     /**
