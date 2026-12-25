@@ -78,6 +78,8 @@ class CodeEditorView(context: Context) : View(context) {
         fun onEdgeSwipeLeft() {}
         /** Long press on a `ROOT:…` file reference: raw link text + relative path. */
         fun onRootLinkLongPress(rawLink: String, relative: String) {}
+        /** Tap on the 「跳转」 chip of the 「待填入」 panel: resolved, reachable target path. */
+        fun onPathJump(target: String) {}
         /** True while the 「待填入」 panel is on screen (collapsed or expanded) — the UI hides
          *  the bottom-right diagnostics overlay so the two never stack on top of each other. */
         fun onAssistOverlayChanged(visible: Boolean) {}
@@ -263,6 +265,8 @@ class CodeEditorView(context: Context) : View(context) {
         val activeCol: Int,
         val selStart: Int,
         val selEnd: Int,
+        /** Reachable target of the 「跳转」 chip, or null when there is nothing to jump to. */
+        val jumpTarget: String?,
     )
 
     /** One group header row of the 「待填入」 picker, in content space (y from 0, full content width). */
@@ -280,8 +284,25 @@ class CodeEditorView(context: Context) : View(context) {
     private var assistExpanded = false
     private var assistOverlayNotified = false
     /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips,
-     *  5 = group header row (原版单位 / 模组单位 / 特殊 …). */
+     *  5 = group header row (原版单位 / 模组单位 / 特殊 …), 6 = 「跳转」 action chip. */
     private var assistTouchMode = 0
+    /** Resolves a raw path token of the current line to a reachable target (null = not jumpable). */
+    private var pathJumpResolver: ((String) -> String?)? = null
+    /** Cached 「跳转」 result: file IO only when the document path or the candidate changes. */
+    private var assistJumpPrimed = false
+    private var assistJumpDocPath = ""
+    private var assistJumpCandidate: String? = null
+    private var assistJumpTarget: String? = null
+    /** 「跳转」 chip: visual rect + generous hit rect (view coordinates, reset every layout). */
+    private val assistJumpRect = RectF()
+    private val assistJumpChipRect = RectF()
+    /** Target captured on ACTION_DOWN of the jump chip; cleared when the touch turns into a drag. */
+    private var assistHitJump: String? = null
+    private var assistJumpPressed = false
+    private val assistJumpLabel = "跳转"
+    private val assistJumpArrowW = 6f * density
+    private var assistJumpLabelW = -1f
+    private var assistPillLabelW = -1f
     private var assistHitChip: RwFillOption? = null
     private var assistHitGroup: String? = null
     private var assistDownX = 0f
@@ -397,6 +418,23 @@ class CodeEditorView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT
         textSize = 10f * resources.displayMetrics.scaledDensity
         color = Palette.Accent.toArgb()
+    }
+    /** 「跳转」 chip: gold fill (brighter while pressed) + gold hairline border + arrow glyph. */
+    private val assistJumpBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.AccentSoft.toArgb() }
+    private val assistJumpPressedBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Accent.copy(alpha = 0.34f).toArgb()
+    }
+    private val assistJumpBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Accent.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
+    private val assistJumpArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Accent.toArgb()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * resources.displayMetrics.density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     /** Group header label (原版单位 / 模组单位 / 特殊) — muted gold, slightly bold. */
     private val assistGroupLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -529,6 +567,9 @@ class CodeEditorView(context: Context) : View(context) {
             0f
         }
         lineHeight = baseLineHeight + annotationHeight
+        // ROOT: 链接下划线随字号缩放（默认字号约 1dp，缩到 4sp 时兜底 1.2px 仍清晰可见），
+        // 配合 drawEditor 里紧贴基线的偏移，任何字号下都不会在路径下方留出一段空白带。
+        rootLinkPaint.strokeWidth = max(1.2f, textSizePx * 0.07f)
         for (p in tokenPaints) p.textSize = textSizePx
         errorPaint.textSize = textSizePx
         gutterPaint.textSize = textSizePx * 0.82f
@@ -554,7 +595,55 @@ class CodeEditorView(context: Context) : View(context) {
         if (documentPath == path) return
         documentPath = path
         assistData = null
+        resetAssistJumpCache()
         invalidate()
+    }
+
+    /**
+     * Resolver used by the 「跳转」 chip of the 「待填入」 panel: raw token of the current line
+     * (`ROOT:…` link or `file` value) → reachable target path, or null when it cannot be reached.
+     * The UI passes a fresh lambda on every recomposition, so this only stores it and drops the
+     * cached result (no per-frame IO: the next layout re-resolves once, then caches again).
+     */
+    fun setPathJumpResolver(resolver: ((String) -> String?)?) {
+        if (pathJumpResolver === resolver) return
+        pathJumpResolver = resolver
+        resetAssistJumpCache()
+        assistHitJump = null
+        assistJumpPressed = false
+        invalidate()
+    }
+
+    /** Drop the cached 「跳转」 target so the next layout re-checks the file system. */
+    private fun resetAssistJumpCache() {
+        assistJumpPrimed = false
+        assistJumpDocPath = ""
+        assistJumpCandidate = null
+        assistJumpTarget = null
+    }
+
+    /** Resolve [candidate] through [pathJumpResolver], cached per (document path, candidate). */
+    private fun assistJumpTargetFor(candidate: String?): String? {
+        val resolver = pathJumpResolver
+        if (resolver == null || candidate == null) {
+            assistJumpPrimed = true
+            assistJumpDocPath = documentPath
+            assistJumpCandidate = null
+            assistJumpTarget = null
+            return null
+        }
+        if (assistJumpPrimed && candidate == assistJumpCandidate && documentPath == assistJumpDocPath) {
+            return assistJumpTarget
+        }
+        assistJumpPrimed = true
+        assistJumpDocPath = documentPath
+        assistJumpCandidate = candidate
+        assistJumpTarget = try {
+            resolver.invoke(candidate)
+        } catch (e: Exception) {
+            null
+        }
+        return assistJumpTarget
     }
 
     /** Enable/disable Rusted Warfare mod-code completion for the bound document. */
@@ -983,9 +1072,11 @@ class CodeEditorView(context: Context) : View(context) {
             if (cursorIdx < eIdx) {
                 drawRunStyled(canvas, dl, cursorIdx, eIdx, baseline, textPaint, errSpans)
             }
-            // Underline ROOT: file references.
+            // Underline ROOT: file references — hugs the glyph bottoms and scales with the font
+            // (a fixed 3dp sat ~9px under the baseline at 14sp, leaving an empty band under the
+            // path that pushed the caret / text apart and made precise input look off).
             if (dl.rootLinks.isNotEmpty()) {
-                val uy = baseline + 3f * density
+                val uy = baseline + max(1.5f, textSizePx * 0.08f)
                 for (link in dl.rootLinks) {
                     if (link.rawStart < 0 || link.rawEnd > dl.rawLen || link.rawEnd <= link.rawStart) continue
                     val ds0 = dl.rawToDisp[link.rawStart]
@@ -1009,7 +1100,15 @@ class CodeEditorView(context: Context) : View(context) {
                 val cx = dl.cellAt[dispCol] * charWidth
                 val top = cursorLine * lh - scrollPxY
                 if (isFocused && blinkOn) {
-                    canvas.drawRect(cx, top + 2f * density, cx + cursorWidth, top + baseLineHeight - 2f * density, cursorPaint)
+                    // Caret follows the real font box (ascent/descent ± 1dp, clamped inside the
+                    // code row) instead of fixed 2dp insets, so it matches the glyphs at every
+                    // font size and never leaves an empty band / runs through the ROOT underline.
+                    val cBase = top + (baseLineHeight - (fm.descent - fm.ascent)) / 2f - fm.ascent
+                    val cPad = 1f * density
+                    val cTop = (cBase + fm.ascent - cPad).coerceAtLeast(top + 0.5f * density)
+                    val cBottom = (cBase + fm.descent + cPad)
+                        .coerceAtMost(top + baseLineHeight - 0.5f * density)
+                    canvas.drawRect(cx, cTop, cx + cursorWidth, max(cBottom, cTop + 2f), cursorPaint)
                 }
                 if (composing.isNotEmpty()) {
                     drawComposing(canvas, cx, top, baseLineHeight, textLeft + (w - gutterWidth) + scrollPxX)
@@ -1491,6 +1590,8 @@ class CodeEditorView(context: Context) : View(context) {
         if (raw.length != dl.rawLen) return null
         val activeCol = (if (line == cursorLine) cursorRawCol else selAnchorCol).coerceIn(0, raw.length)
         val info = RwFieldFill.analyzeLine(raw, activeCol, documentPath)
+        // 「跳转」：当前行的 ROOT: 链接或 file 字段值能解析成可达路径时才出现。
+        val jumpTarget = resolveAssistJump(raw, activeCol, info)
         var selS = -1
         var selE = -1
         val b = selectionBounds()
@@ -1503,7 +1604,17 @@ class CodeEditorView(context: Context) : View(context) {
                 selE = e - lineStart
             }
         }
-        return AssistData(line, lineStart, raw, info, activeCol, selS, selE)
+        return AssistData(line, lineStart, raw, info, activeCol, selS, selE, jumpTarget)
+    }
+
+    /** 「跳转」 target of the current line (cached; only hits the file system when it changes). */
+    private fun resolveAssistJump(raw: String, activeCol: Int, info: RwFieldInfo?): String? {
+        val candidate = try {
+            RwFieldFill.jumpCandidate(raw, activeCol, info)
+        } catch (e: Exception) {
+            null
+        }
+        return assistJumpTargetFor(candidate)
     }
 
     private fun assistVisible(data: AssistData?): Boolean {
@@ -1668,6 +1779,18 @@ class CodeEditorView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Width of the 「待填入」 pill (label measured once; the paint never changes). */
+    private fun assistPillWidth(d: Float): Float {
+        if (assistPillLabelW <= 0f) assistPillLabelW = assistPillTextPaint.measureText("待填入")
+        return assistPillLabelW + 12f * d
+    }
+
+    /** Width of the 「跳转」 chip: label + small arrow glyph + padding (measured once). */
+    private fun assistJumpChipWidth(d: Float): Float {
+        if (assistJumpLabelW <= 0f) assistJumpLabelW = assistPillTextPaint.measureText(assistJumpLabel)
+        return 5.5f * d * 2f + assistJumpLabelW + 2.5f * d + assistJumpArrowW
+    }
+
     /** Compute the assist panel geometry; returns null when it should be hidden. */
     private fun layoutAssistPanel(): AssistData? {
         recycleAssistRects()
@@ -1676,6 +1799,8 @@ class CodeEditorView(context: Context) : View(context) {
         assistPreviewRect.setEmpty()
         assistToggleRect.setEmpty()
         assistChipsRect.setEmpty()
+        assistJumpRect.setEmpty()
+        assistJumpChipRect.setEmpty()
         assistChipsContentH = 0f
         assistMaxScroll = 0f
         val data = buildAssistData()
@@ -1769,6 +1894,32 @@ class CodeEditorView(context: Context) : View(context) {
             left + pad, top + pad + previewH + gap,
             left + panelW - pad, top + pad + previewH + gap + toggleH,
         )
+        // 「跳转」动作 chip：折叠 / 展开都常驻开关行，夹在标题与右侧箭头之间；
+        // 标题让出宽度继续省略，chip 自身优先保证完整可见（面板再窄也不裁它）。
+        if (data.jumpTarget != null) {
+            val tr = assistToggleRect
+            val chipH = 17f * d
+            val cy = tr.centerY()
+            val chipW = assistJumpChipWidth(d)
+            val chevronLeft = tr.right - 13.5f * d
+            val chipRight = chevronLeft - 5f * d
+            val minLeft = tr.left + assistPillWidth(d) + 4f * d
+            val chipLeft = (chipRight - chipW).coerceAtLeast(minLeft)
+            assistJumpChipRect.set(chipLeft, cy - chipH / 2f, chipLeft + chipW, cy + chipH / 2f)
+            // 命中区比视觉 chip 宽（至少 44dp），纵向铺满开关行；不越界、不抢右侧箭头。
+            val hitW = max(chipW, 44f * d)
+            var hitLeft = assistJumpChipRect.centerX() - hitW / 2f
+            var hitRight = hitLeft + hitW
+            if (hitLeft < tr.left) {
+                hitRight += tr.left - hitLeft
+                hitLeft = tr.left
+            }
+            if (hitRight > chevronLeft) {
+                hitLeft = max(tr.left, hitLeft - (hitRight - chevronLeft))
+                hitRight = chevronLeft
+            }
+            assistJumpRect.set(hitLeft, tr.top, hitRight, tr.bottom)
+        }
         var y = top + pad + previewH + gap + toggleH
         if (assistExpanded) {
             y += gap
@@ -1874,7 +2025,7 @@ class CodeEditorView(context: Context) : View(context) {
         val tr = assistToggleRect
         val pillText = "待填入"
         val pillPadX = 6f * d
-        val pillW = assistPillTextPaint.measureText(pillText) + pillPadX * 2f
+        val pillW = assistPillWidth(d)
         val pillH = 17f * d
         val pillRect = RectF(tr.left, tr.centerY() - pillH / 2f, tr.left + pillW, tr.centerY() + pillH / 2f)
         canvas.drawRoundRect(pillRect, 4.5f * d, 4.5f * d, assistPillBgPaint)
@@ -1888,12 +2039,20 @@ class CodeEditorView(context: Context) : View(context) {
         }
         val titleLeft = pillRect.right + 6f * d
         val chevronX = tr.right - 9f * d
-        val titleRight = chevronX - 8f * d
+        // 有「跳转」chip 时标题让出它的宽度（chip 优先）；没有时与从前逐像素一致。
+        val titleRight = if (assistJumpChipRect.width() > 0f) {
+            assistJumpChipRect.left - 5f * d
+        } else {
+            chevronX - 8f * d
+        }
         val availTitle = (titleRight - titleLeft).coerceAtLeast(1f)
-        val shownTitle = ellipsizeAssist(title, assistLabelPaint, availTitle)
-        val fmLabel = assistLabelPaint.fontMetrics
-        val labelBase = tr.centerY() - (fmLabel.ascent + fmLabel.descent) / 2f
-        canvas.drawText(shownTitle, titleLeft, labelBase, if (info != null) assistLabelPaint else assistSubPaint)
+        // 标题被「跳转」chip 挤到只剩几个像素时直接不画，省略号也不许压到 chip 上。
+        if (assistJumpChipRect.width() <= 0f || titleRight - titleLeft > 8f * d) {
+            val shownTitle = ellipsizeAssist(title, assistLabelPaint, availTitle)
+            val fmLabel = assistLabelPaint.fontMetrics
+            val labelBase = tr.centerY() - (fmLabel.ascent + fmLabel.descent) / 2f
+            canvas.drawText(shownTitle, titleLeft, labelBase, if (info != null) assistLabelPaint else assistSubPaint)
+        }
         if (info != null) {
             val cy = tr.centerY()
             val cw = 4.5f * d
@@ -1905,6 +2064,30 @@ class CodeEditorView(context: Context) : View(context) {
                 canvas.drawLine(chevronX - cw, cy - ch, chevronX, cy + ch, assistChevronPaint)
                 canvas.drawLine(chevronX + cw, cy - ch, chevronX, cy + ch, assistChevronPaint)
             }
+        }
+
+        // ---- 「跳转」 action chip (drawn last so it always stays on top of the title) ----
+        if (assistJumpChipRect.width() > 0f) {
+            val jr = assistJumpChipRect
+            val jr8 = 4.5f * d
+            canvas.drawRoundRect(
+                jr, jr8, jr8,
+                if (assistJumpPressed) assistJumpPressedBgPaint else assistJumpBgPaint,
+            )
+            canvas.drawRoundRect(
+                jr.left + 0.5f * d, jr.top + 0.5f * d,
+                jr.right - 0.5f * d, jr.bottom - 0.5f * d, jr8, jr8, assistJumpBorderPaint,
+            )
+            val jb = jr.centerY() - (fmPill.ascent + fmPill.descent) / 2f
+            canvas.drawText(assistJumpLabel, jr.left + 5.5f * d, jb, assistPillTextPaint)
+            // 小箭头（→）：和文字一起表明「点了会打开这个路径」。
+            val ay = jr.centerY()
+            val ax1 = jr.right - 5.5f * d
+            val ax0 = ax1 - assistJumpArrowW
+            val ah = 2.6f * d
+            canvas.drawLine(ax0, ay, ax1, ay, assistJumpArrowPaint)
+            canvas.drawLine(ax1 - ah, ay - ah, ax1, ay, assistJumpArrowPaint)
+            canvas.drawLine(ax1 - ah, ay + ah, ax1, ay, assistJumpArrowPaint)
         }
 
         // ---- expanded hint + option chips (chips scroll inside their own window) ----
@@ -2039,6 +2222,8 @@ class CodeEditorView(context: Context) : View(context) {
         updateCompletion: Boolean = false,
     ) {
         if (docId < 0) return
+        // 文档变了（编辑 / 保存 / 换语言）：「跳转」结果重新解析一次，避免刚保存的文件不可点。
+        resetAssistJumpCache()
         try {
             val newRev = NativeBridge.nativeDocRevision(docId)
             val newLineCount = NativeBridge.nativeDocLineCount(docId)
@@ -2141,6 +2326,9 @@ class CodeEditorView(context: Context) : View(context) {
         assistTouchMode = 0
         assistHitChip = null
         assistHitGroup = null
+        assistHitJump = null
+        assistJumpPressed = false
+        resetAssistJumpCache()
         // 换文档：分组折叠状态一律回到「全部展开」。
         if (assistCollapsedGroups.isNotEmpty()) {
             assistCollapsedGroups.clear()
@@ -2191,6 +2379,8 @@ class CodeEditorView(context: Context) : View(context) {
     /** Re-read metadata/cursor from the core and redraw (used after tab switches). */
     fun refreshNow() {
         hideCompletion()
+        // 刚保存 / 刚建好的文件现在可能可跳转：丢掉缓存的「跳转」结果重新解析一次。
+        resetAssistJumpCache()
         refreshFromNative(keepCursorVisible = true)
     }
 
@@ -2719,12 +2909,22 @@ class CodeEditorView(context: Context) : View(context) {
                     assistDownY = event.y
                     assistHitChip = null
                     assistHitGroup = null
+                    assistHitJump = null
+                    assistJumpPressed = false
                     assistScrollDragging = false
                     assistStartScrollY = assistScrollY
                     assistScroller.forceFinished(true)
                     val cv = assistChipsRect
                     val inChips = assistExpanded && cv.width() > 0f && event.y >= cv.top && event.y <= cv.bottom
                     assistTouchMode = when {
+                        // 「跳转」chip 先判定：点它既不折叠面板、也不填 chip。
+                        assistJumpRect.width() > 0f && assistJumpRect.contains(event.x, event.y) -> {
+                            val target = assistData?.jumpTarget
+                            assistHitJump = target
+                            assistJumpPressed = target != null
+                            invalidate()
+                            6
+                        }
                         assistToggleRect.contains(event.x, event.y) -> {
                             if (assistData?.info != null) 1 else 3
                         }
@@ -2884,6 +3084,14 @@ class CodeEditorView(context: Context) : View(context) {
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         if (assistTouchMode == 2) assistHitChip = null
                         if (assistTouchMode == 5) assistHitGroup = null
+                        // 手指滑走：取消「跳转」按下态，这次触摸不再触发跳转。
+                        if (assistTouchMode == 6) {
+                            assistHitJump = null
+                            if (assistJumpPressed) {
+                                assistJumpPressed = false
+                                invalidate()
+                            }
+                        }
                         assistTouchMode = 3
                     }
                     return true
@@ -3008,10 +3216,13 @@ class CodeEditorView(context: Context) : View(context) {
                     val mode = assistTouchMode
                     val chip = assistHitChip
                     val group = assistHitGroup
+                    val jump = assistHitJump
                     val scrolled = assistScrollDragging
                     assistTouchMode = 0
                     assistHitChip = null
                     assistHitGroup = null
+                    assistHitJump = null
+                    assistJumpPressed = false
                     assistScrollDragging = false
                     parent?.requestDisallowInterceptTouchEvent(false)
                     if (scrolled) {
@@ -3038,6 +3249,13 @@ class CodeEditorView(context: Context) : View(context) {
                         applyAssistFill(chip)
                     } else if (mode == 5 && group != null) {
                         toggleAssistGroup(group)
+                    } else if (mode == 6) {
+                        if (jump != null) {
+                            invalidate()
+                            listener?.onPathJump(jump)
+                        } else {
+                            invalidate()
+                        }
                     }
                     return true
                 }
@@ -3107,6 +3325,8 @@ class CodeEditorView(context: Context) : View(context) {
                 assistTouchMode = 0
                 assistHitChip = null
                 assistHitGroup = null
+                assistHitJump = null
+                assistJumpPressed = false
                 assistScrollDragging = false
                 assistScroller.forceFinished(true)
                 pinching = false

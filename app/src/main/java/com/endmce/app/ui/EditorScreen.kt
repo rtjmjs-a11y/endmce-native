@@ -242,6 +242,19 @@ fun EditorScreen(state: AppState) {
                 rootLinkMenu = Pair(rawLink, relative)
             }
 
+            override fun onPathJump(target: String) {
+                try {
+                    if (state.isDirectoryPath(target)) {
+                        state.selectDir(File(target))
+                        state.screen = "browser"
+                    } else {
+                        state.openFile(File(target))
+                    }
+                } catch (e: Exception) {
+                    state.toast(e.message ?: "跳转失败")
+                }
+            }
+
             override fun onAssistOverlayChanged(visible: Boolean) {
                 assistOverlay = visible
             }
@@ -762,6 +775,7 @@ fun EditorScreen(state: AppState) {
                     CodeEditorView(ctx).also { v ->
                         v.listener = listener
                         v.setDocumentPath(tab.path.ifEmpty { tab.title })
+                        v.setPathJumpResolver { raw -> state.resolveCodePath(tab.path.ifEmpty { tab.title }, raw) }
                         v.setFontSize(state.editorFontSize)
                         v.setCompletionEnabled(completionOn)
                         v.setAnnotationsEnabled(rwFile)
@@ -772,6 +786,7 @@ fun EditorScreen(state: AppState) {
                 update = { v ->
                     v.listener = listener
                     v.setDocumentPath(tab.path.ifEmpty { tab.title })
+                    v.setPathJumpResolver { raw -> state.resolveCodePath(tab.path.ifEmpty { tab.title }, raw) }
                     if (kotlin.math.abs(v.currentFontSize() - state.editorFontSize) > 0.01f) {
                         v.setFontSize(state.editorFontSize)
                     }
@@ -1008,7 +1023,7 @@ fun EditorScreen(state: AppState) {
         val rawLink = rootLink.first
         val relative = rootLink.second
         val resolved = remember(rawLink, relative, tab.path) {
-            state.resolveRootLink(tab.path, relative)
+            state.resolveCodePath(tab.path, rawLink)
         }
         FlatMenuDialog(
             title = rawLink,

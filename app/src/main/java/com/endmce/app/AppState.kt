@@ -32,6 +32,7 @@ import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
 import com.endmce.app.ui.RwCompletion
+import com.endmce.app.ui.RwPathResolver
 import com.endmce.app.ui.RwUnitCatalog
 import com.endmce.app.ui.ShortcutBarDefaults
 import com.endmce.app.ui.ShortcutButton
@@ -1865,27 +1866,20 @@ class AppState(private val context: Context) {
     }
 
     /**
+     * Resolve a RW file reference (`ROOT:…` / `CORE:…` / `SHARED:…` / relative /
+     * absolute path) from the file at [currentFilePath]. Returns the existing
+     * target path (local or archive-virtual) or null when it cannot be reached.
+     */
+    fun resolveCodePath(currentFilePath: String, rawValue: String): String? {
+        return RwPathResolver.resolve(currentFilePath, rawValue) { existsPath(it) }
+    }
+
+    /**
      * Resolve a `ROOT:relative/path` reference from the file at [currentFilePath].
-     * Tries the file's folder first, then ancestor folders (mod root / units / storage).
+     * Mod root first (game semantics), then file folder → ancestor folders.
      */
     fun resolveRootLink(currentFilePath: String, relative: String): String? {
-        val rel = relative.trim().trim('"', '\'')
-        if (rel.isEmpty()) return null
-        if (rel.startsWith("/")) return if (existsPath(rel)) rel else null
-        val clean = rel.removePrefix("./")
-        var dir: File? = try {
-            File(currentFilePath).parentFile
-        } catch (e: Exception) {
-            null
-        }
-        var depth = 0
-        while (dir != null && depth < 10) {
-            val cand = File(dir, clean).absolutePath
-            if (existsPath(cand)) return cand
-            dir = dir.parentFile
-            depth += 1
-        }
-        return null
+        return resolveCodePath(currentFilePath, "ROOT:$relative")
     }
 
     // ------------------------------------------------- endpix image edit bridge

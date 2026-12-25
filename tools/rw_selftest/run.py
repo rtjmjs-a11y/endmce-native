@@ -107,6 +107,7 @@ def main():
         sources = [
             str(MAIN / "RwCompletion.kt"),
             str(MAIN / "RwUnitCatalog.kt"),
+            str(MAIN / "RwPathResolver.kt"),
             str(MAIN / "RwUnitTemplate.kt"),
             str(MAIN / "RwFieldFill.kt"),
             str(MAIN / "RwValidator.kt"),

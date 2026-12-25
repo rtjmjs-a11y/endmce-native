@@ -323,6 +323,46 @@ object RwFieldFill {
         return Triple("单位类型", hint, list)
     }
 
+    private val ROOT_LINK_RE = Regex("(?i)(?<![A-Za-z0-9_])ROOT:([^\\s,;\"'<>|\\]\\)}]+)")
+
+    /**
+     * Raw path token to resolve for the 「跳转」 action on the current line:
+     * the `ROOT:…` link under the cursor (or on the line), else the current
+     * value token for a `file` / `file(s)` field (the comma-separated token
+     * under the cursor, or the first one).
+     */
+    fun jumpCandidate(line: String, cursorCol: Int, info: RwFieldInfo?): String? {
+        val cursor = cursorCol.coerceIn(0, line.length)
+        val links = ROOT_LINK_RE.findAll(line).toList()
+        links.firstOrNull { cursor >= it.range.first && cursor <= it.range.last + 1 }?.let { return it.value }
+        if (info != null) {
+            val t = info.typeRaw.lowercase(Locale.ROOT)
+            if (t == "file" || t == "file(s)") {
+                val vs = info.valueStart.coerceIn(0, line.length)
+                val ve = info.valueEnd.coerceIn(vs, line.length)
+                if (ve > vs) {
+                    val tokens = ArrayList<Pair<Int, Int>>()
+                    var i = vs
+                    while (i < ve) {
+                        while (i < ve && (line[i].isWhitespace() || line[i] == ',' || line[i] == '，')) i++
+                        val s = i
+                        while (i < ve && !(line[i].isWhitespace() || line[i] == ',' || line[i] == '，')) i++
+                        if (i > s) tokens.add(Pair(s, i))
+                    }
+                    val pick = tokens.firstOrNull { cursor in it.first..it.second }
+                        ?: tokens.firstOrNull { it.first >= cursor }
+                        ?: tokens.lastOrNull()
+                    if (pick != null) {
+                        val raw = line.substring(pick.first, pick.second).trim().trim('"', '\'')
+                        if (raw.isNotEmpty() && !raw.equals("NONE", true) && !raw.equals("IGNORE", true)) return raw
+                    }
+                }
+            }
+        }
+        links.firstOrNull()?.let { return it.value }
+        return null
+    }
+
     private fun integerInfo(key: String, item: RwItem): Triple<String, String, List<RwFillOption>> {
         if (key.equals("techLevel", ignoreCase = true)) {
             return Triple(

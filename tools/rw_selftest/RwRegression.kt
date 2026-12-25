@@ -490,6 +490,63 @@ fun main(args: Array<String>) {
             "outside mod folder has no mod units: ${outside?.options?.map { it.group + ':' + it.value }}"
         }
         println("UNIT_FILL checks=5 ok")
+
+        // Path reference resolver (ROOT/CORE/SHARED/relative/archive) + 待填入 jump candidate.
+        File(modDir, "shared").mkdirs()
+        File(modDir, "shared/x.png").writeText("x")
+        File(modDir, "units/sib.ini").writeText("")
+        File(modDir, "mod-info.txt").writeText("name: test\n")
+        val cur = File(modDir, "units/myTank.ini").absolutePath
+        fun fExists(p: String): Boolean = File(p).exists()
+        check(RwPathResolver.resolve(cur, "ROOT:shared/x.png", ::fExists) == File(modDir, "shared/x.png").absolutePath) {
+            "ROOT resolves relative to mod root"
+        }
+        check(RwPathResolver.resolve(cur, "sib.ini", ::fExists) == File(modDir, "units/sib.ini").absolutePath) {
+            "relative path resolves from current file folder"
+        }
+        check(RwPathResolver.resolve(cur, "shared/x.png", ::fExists) == null) {
+            "relative path must not fall back to mod root"
+        }
+        check(RwPathResolver.resolve(cur, "ROOT:missing.png", ::fExists) == null) { "missing ROOT target is null" }
+        check(RwPathResolver.resolve(cur, "NONE", ::fExists) == null) { "NONE is not jumpable" }
+        val gameDir = File(modDir, "game")
+        File(gameDir, "units/shared").mkdirs()
+        File(gameDir, "mods/unitmod/units").mkdirs()
+        File(gameDir, "units/common.ini").writeText("")
+        File(gameDir, "units/shared/blank.png").writeText("")
+        val gcur = File(gameDir, "mods/unitmod/units/a.ini").absolutePath
+        check(RwPathResolver.resolve(gcur, "CORE:common.ini", ::fExists) == File(gameDir, "units/common.ini").absolutePath) {
+            "CORE resolves to game units dir"
+        }
+        check(RwPathResolver.resolve(gcur, "SHARED:blank.png", ::fExists) == File(gameDir, "units/shared/blank.png").absolutePath) {
+            "SHARED resolves to game units/shared dir"
+        }
+        val vcur = "mod.rwmod!/units/test.ini"
+        val vExists: (String) -> Boolean = { p ->
+            p == "mod.rwmod!/mod-info.txt" || p == "mod.rwmod!/shared/x.png" || p == "mod.rwmod!/units/sib.ini"
+        }
+        check(RwPathResolver.resolve(vcur, "ROOT:shared/x.png", vExists) == "mod.rwmod!/shared/x.png") {
+            "ROOT resolves inside rwmod archive"
+        }
+        check(RwPathResolver.resolve(vcur, "../shared/x.png", vExists) == "mod.rwmod!/shared/x.png") {
+            "relative .. resolves inside rwmod archive"
+        }
+        check(RwPathResolver.resolve(vcur, "sib.ini", vExists) == "mod.rwmod!/units/sib.ini") {
+            "relative resolves inside rwmod archive folder"
+        }
+        val imgInfo = RwFieldFill.analyzeLine("image: ROOT:shared/x.png", 25)
+        check(RwFieldFill.jumpCandidate("image: ROOT:shared/x.png", 10, imgInfo) == "ROOT:shared/x.png") {
+            "jump candidate for ROOT file field"
+        }
+        val copyLine = "copyFrom: a.ini, b.ini"
+        val copyInfo = RwFieldFill.analyzeLine(copyLine, 19)
+        check(RwFieldFill.jumpCandidate(copyLine, 19, copyInfo) == "b.ini") {
+            "jump candidate picks file(s) token under cursor, got ${RwFieldFill.jumpCandidate(copyLine, 19, copyInfo)}"
+        }
+        check(RwFieldFill.jumpCandidate("name: pn23Unit", 8, RwFieldFill.analyzeLine("name: pn23Unit", 8)) == null) {
+            "non-path field has no jump candidate"
+        }
+        println("PATH_JUMP checks=12 ok")
     } finally {
         modDir.deleteRecursively()
     }
