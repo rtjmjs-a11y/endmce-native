@@ -147,6 +147,7 @@ fun RwUnitEngineeringDialog(
     initialAnimation: String? = null,
     onDismiss: () -> Unit,
     onExit: () -> Unit,
+    onSave: (UnitPreviewScene) -> String = { "" },
 ) {
     val spec = data.spec
     val scene = remember(data) { UnitPreviewScene(data) }
@@ -156,6 +157,13 @@ fun RwUnitEngineeringDialog(
     var selected by remember(data) { mutableStateOf<String?>(null) }
     var turretWindow by remember(data) { mutableStateOf(false) }
     var turretSel by remember(data) { mutableIntStateOf(spec.mainTurretIndex.coerceAtLeast(0)) }
+    var saveNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(saveNotice) {
+        if (saveNotice != null) {
+            delay(3000)
+            saveNotice = null
+        }
+    }
     val initialAnimName = remember(data, initialAnimation) { resolveAnimationName(data, initialAnimation) }
     var tab by remember(data) { mutableStateOf(if (initialAnimName != null) "anim" else "parts") }
 
@@ -307,6 +315,15 @@ fun RwUnitEngineeringDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                FlatChip(
+                    text = "保存",
+                    mono = false,
+                    accent = Palette.Accent,
+                ) {
+                    val msg = onSave(scene)
+                    if (msg.isNotBlank()) saveNotice = msg
+                }
+                Spacer(Modifier.width(6.dp))
                 FlatChip(
                     text = "炮塔窗口",
                     mono = false,
@@ -523,7 +540,7 @@ fun RwUnitEngineeringDialog(
                     FlatChip("动画 ${data.animations.size}", selected = tab == "anim", mono = false) { tab = "anim" }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "Δ 仅预览",
+                        "Δ 预览 · 可保存",
                         color = Palette.TextLow,
                         fontSize = 9.sp,
                     )
@@ -554,7 +571,7 @@ fun RwUnitEngineeringDialog(
                         if (sel == null) {
                             Text(
                                 "在构成中选中图片，或直接在画布上点选/拖动；可调本体/影子/背图/炮塔/腿，以及开火点 barrelX/Y/Height。" +
-                                    "炮塔开火点与炮塔参数建议点顶部「炮塔窗口」在独立窗口调整。",
+                                    "炮塔开火点建议点顶部「炮塔窗口」独立调整；调整后点顶部「保存」写回 INI。",
                                 color = Palette.TextMid,
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp,
@@ -832,8 +849,30 @@ fun RwUnitEngineeringDialog(
                 version = version,
                 initialIndex = turretSel,
                 onChanged = { version++ },
+                onSave = {
+                    val msg = onSave(scene)
+                    if (msg.isNotBlank()) saveNotice = msg
+                },
                 onClose = { turretWindow = false },
             )
+        }
+        val notice = saveNotice
+        if (notice != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 52.dp, start = 16.dp, end = 16.dp)
+                    .softBottomShadow(ShapeLarge, elevation = 12.dp, strong = true)
+                    .clip(ShapeLarge)
+                    .background(Palette.PanelHi)
+                    .border(1.dp, Palette.Line, ShapeLarge)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Palette.Cyan))
+                Spacer(Modifier.width(8.dp))
+                Text(notice, color = Palette.TextHi, fontSize = 11.sp, lineHeight = 15.sp)
+            }
         }
         }
     }
@@ -984,6 +1023,7 @@ private fun TurretAdjustOverlay(
     version: Int,
     initialIndex: Int,
     onChanged: () -> Unit,
+    onSave: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val spec = data.spec
@@ -1069,6 +1109,8 @@ private fun TurretAdjustOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            FlatChip("保存", mono = false, accent = Palette.Accent, onClick = onSave)
+            Spacer(Modifier.width(6.dp))
             FlatChip("关闭", mono = false, accent = Palette.Warning, onClick = onClose)
         }
 
@@ -1210,7 +1252,7 @@ private fun TurretAdjustOverlay(
             }
             Text(
                 text = "炮塔 ${t.name} · 角度 ${angleNow.roundToInt()}° · 挂载 $parentName" +
-                    (if (t.invisible) " · 隐藏" else "") + " · Δ仅预览",
+                    (if (t.invisible) " · 隐藏" else "") + " · Δ预览",
                 color = Palette.TextMid,
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
@@ -1399,7 +1441,7 @@ private fun TurretAdjustOverlay(
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "说明：开火点在炮塔局部坐标（barrelX/barrelY/barrelHeight）按炮塔朝向旋转；拖动黄色准星或滑条/± 调整（Δ 仅预览，不改 INI）。",
+                "说明：开火点在炮塔局部坐标（barrelX/barrelY/barrelHeight）按炮塔朝向旋转；拖动黄色准星或滑条/± 调整（Δ 预览，点「保存」写入 INI；炮塔朝向滑条仅预览不保存）。",
                 color = Palette.TextLow,
                 fontSize = 9.sp,
                 lineHeight = 12.sp,

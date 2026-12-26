@@ -417,6 +417,44 @@ fun EditorScreen(state: AppState) {
         }
     }
 
+    /** 工程模式「保存」：把本次工程调整折算回 INI 文本、保存文件并刷新预览。返回结果提示。 */
+    fun saveEngineeringChanges(scene: UnitPreviewScene): String {
+        val preview = unitPreview ?: return "没有可保存的工程预览"
+        return try {
+            val count = NativeBridge.nativeDocCharCount(tab.docId)
+            if (count <= 0 || count > 600_000) {
+                return "文件过大或为空，无法保存工程"
+            }
+            val text = NativeBridge.nativeGetText(tab.docId, 0, count)
+            val result = RwUnitEngineeringSave.apply(preview, scene, text)
+            val skippedNote = if (result.skipped.isNotEmpty()) "（未写入：${result.skipped.joinToString("、")}）" else ""
+            if (!result.changed) {
+                return if (result.skipped.isNotEmpty()) {
+                    "没有可写入 INI 的工程修改$skippedNote"
+                } else {
+                    "工程模式没有需要保存的修改"
+                }
+            }
+            val oldCursor = try {
+                NativeBridge.nativeDocCursor(tab.docId)
+            } catch (_: Throwable) {
+                -1
+            }
+            NativeBridge.nativeReplace(tab.docId, 0, count, result.text)
+            if (oldCursor >= 0) {
+                NativeBridge.nativeSetCursor(tab.docId, oldCursor.coerceIn(0, result.text.length))
+            }
+            scene.resetAdjustments()
+            editorRef.value?.refreshNow()
+            RwUnitCatalog.invalidateModCache()
+            val ok = state.saveTab(tab)
+            val head = if (ok) "已保存工程修改" else "工程修改已写入，但写回原文件失败"
+            "$head：${result.changes.joinToString("、")}$skippedNote"
+        } catch (e: Exception) {
+            "保存工程失败：${e.message}"
+        }
+    }
+
     // ------------------------------------------- configurable shortcut bar
     // Ids must stay in sync with ShortcutActions (ui/ShortcutBar.kt).
 
@@ -1020,6 +1058,7 @@ fun EditorScreen(state: AppState) {
                     engineeringMode = false
                     engineeringAnimation = null
                 },
+                onSave = { scene -> saveEngineeringChanges(scene) },
             )
         }
 
