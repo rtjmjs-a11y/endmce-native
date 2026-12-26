@@ -8,11 +8,15 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
 import android.util.Patterns
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -32,10 +36,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -107,6 +116,121 @@ object BrowserHub {
     var visible by mutableStateOf(false)
         private set
 
+    /** 当前网页中正在播放的可捕获音频（仅 aigei.com 页面，由注入的媒体钩子上报）。 */
+    var playingAudio by mutableStateOf<BrowserAudioPlay?>(null)
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingJsFetch = ConcurrentHashMap<String, JsFetchCollector>()
+
+    private class JsFetchCollector {
+        val out = ByteArrayOutputStream()
+        val deferred = CompletableDeferred<ByteArray?>()
+    }
+
+    /** 供 [BrowserAudioCapture] 下载音源时读取当前 UA。 */
+    fun currentUserAgent(): String = if (activeTab?.desktop == true) DESKTOP_UA else MOBILE_UA
+
+    internal fun isAigeiUrl(u: String?): Boolean {
+        if (u.isNullOrBlank()) return false
+        val host = try {
+            Uri.parse(u).host?.lowercase(Locale.ROOT)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        return host == "aigei.com" || host.endsWith(".aigei.com")
+    }
+
+    private fun onAudioBridgeState(tabId: Int, json: String?) {
+        if (json.isNullOrBlank()) return
+        val obj = try {
+            JSONObject(json)
+        } catch (_: Throwable) {
+            return
+        }
+        val playing = obj.optBoolean("playing", false)
+        val audioUrl = obj.optString("url", "")
+        val audioTitle = obj.optString("title", "")
+        val durationMs = obj.optLong("durationMs", 0L)
+        mainHandler.post {
+            if (tabId != activeId || !visible) return@post
+            val t = activeTab ?: return@post
+            if (t.isHome || !isAigeiUrl(t.url)) {
+                playingAudio = null
+                return@post
+            }
+            if (playing && audioUrl.isNotBlank()) {
+                val next = BrowserAudioPlay(audioUrl, audioTitle.ifBlank { "网页音效" }, durationMs)
+                if (playingAudio != next) playingAudio = next
+            } else if (!playing) {
+                val cur = playingAudio
+                if (cur != null && (audioUrl.isBlank() || cur.url == audioUrl)) playingAudio = null
+            }
+        }
+    }
+
+    private fun onJsFetchChunk(id: String?, b64: String?, last: Boolean) {
+        if (id.isNullOrBlank()) return
+        val col = pendingJsFetch[id] ?: return
+        try {
+            if (!b64.isNullOrEmpty()) {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                synchronized(col.out) { col.out.write(bytes) }
+            }
+            if (last) {
+                val data = synchronized(col.out) { col.out.toByteArray() }
+                pendingJsFetch.remove(id)
+                col.deferred.complete(data.takeIf { it.isNotEmpty() })
+            }
+        } catch (_: Throwable) {
+            onJsFetchError(id, "decode failed")
+        }
+    }
+
+    private fun onJsFetchError(id: String?, msg: String?) {
+        if (id.isNullOrBlank()) return
+        val col = pendingJsFetch.remove(id) ?: return
+        col.deferred.complete(null)
+    }
+
+    /** 对 blob: / data: 音源用网页上下文 fetch 取字节（阻塞调用，需在 IO 线程）。 */
+    fun fetchAudioViaJs(url: String): ByteArray? {
+        val wv = activeTab?.wv ?: return null
+        val id = "f" + System.nanoTime()
+        val col = JsFetchCollector()
+        pendingJsFetch[id] = col
+        val js = JS_FETCH_AUDIO.replace("__ID__", JSONObject.quote(id)).replace("__URL__", JSONObject.quote(url))
+        mainHandler.post {
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+                onJsFetchError(id, "eval failed")
+            }
+        }
+        return try {
+            runBlocking { withTimeoutOrNull(20_000L) { col.deferred.await() } }
+        } finally {
+            pendingJsFetch.remove(id)
+        }
+    }
+
+    private class AudioBridge(private val tabId: Int) {
+        @JavascriptInterface
+        fun onAudioState(json: String?) {
+            BrowserHub.onAudioBridgeState(tabId, json)
+        }
+
+        @JavascriptInterface
+        fun onFetchChunk(id: String?, b64: String?, last: Boolean) {
+            BrowserHub.onJsFetchChunk(id, b64, last)
+        }
+
+        @JavascriptInterface
+        fun onFetchError(id: String?, msg: String?) {
+            BrowserHub.onJsFetchError(id, msg)
+        }
+    }
+
     /** Flat toast callback installed by [AppState.openBrowser]. */
     var onToast: ((String) -> Unit)? = null
 
@@ -134,6 +258,191 @@ object BrowserHub {
     private const val TARGET_BLANK_JS =
         "(function(){try{var a=document.querySelectorAll('a[target=_blank]');" +
             "for(var i=0;i<a.length;i++)a[i].target='_self';}catch(e){}})();"
+
+    private const val JS_FETCH_AUDIO = """
+(function(){
+  var id = __ID__;
+  var url = __URL__;
+  function err(m){ try { __mceAudioBridge.onFetchError(id, String(m)); } catch (e) {} }
+  try {
+    fetch(url).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function(buf){
+      var u8 = new Uint8Array(buf);
+      if (u8.length === 0) { try { __mceAudioBridge.onFetchChunk(id, '', true); } catch (e) {} return; }
+      var chunk = 16384;
+      for (var i = 0; i < u8.length; i += chunk) {
+        var end = Math.min(i + chunk, u8.length);
+        var s = '';
+        for (var j = i; j < end; j++) s += String.fromCharCode(u8[j]);
+        __mceAudioBridge.onFetchChunk(id, btoa(s), end >= u8.length);
+      }
+    }).catch(function(e){ err(e && e.message ? e.message : e); });
+  } catch (e) { err(e); }
+})();
+"""
+
+    private const val AIGEI_AUDIO_HOOK_JS = """
+(function(){
+  try {
+    if (window.__mceAudioHooked) { if (window.__mceAudioTick) window.__mceAudioTick(); return; }
+    window.__mceAudioHooked = true;
+    var bridge = window.__mceAudioBridge;
+    if (!bridge) return;
+    var tracked = [];
+    var lastKey = '';
+    var lastClickTitle = '';
+    var lastClickAt = 0;
+    function isPlaying(el) {
+      try { return !!(el && !el.paused && !el.ended && (el.currentSrc || el.src)); } catch (e) { return false; }
+    }
+    function audioName(el) {
+      try {
+        var u = (el && (el.currentSrc || el.src)) || '';
+        if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0) return '';
+        var p = u.split('?')[0].split('#')[0];
+        var base = p.substring(p.lastIndexOf('/') + 1);
+        try { base = decodeURIComponent(base); } catch (e) {}
+        base = base.replace(/\.[a-zA-Z0-9]+$/, '');
+        if (base && !/^[0-9a-fA-F]{16,}$/.test(base)) return base;
+      } catch (e) {}
+      return '';
+    }
+    function pageName() {
+      try {
+        var boxes = document.querySelectorAll('.audio-item-box');
+        for (var i = 0; i < boxes.length; i++) {
+          var cls = String(boxes[i].className || '');
+          if (/(^|[-_ ])(playing|is-playing|current|active)([-_ ]|$)/i.test(cls)) {
+            var unit = boxes[i].closest ? boxes[i].closest('.js-unit-container') : null;
+            if (!unit) unit = boxes[i].parentElement;
+            if (unit) {
+              var tt = unit.querySelector('.title-name');
+              if (tt && tt.textContent && tt.textContent.trim()) return tt.textContent.trim();
+            }
+          }
+        }
+      } catch (e) {}
+      try {
+        var t = String(document.title || '').split(/[_|]/)[0].trim();
+        if (t) return t;
+      } catch (e) {}
+      return '网页音效';
+    }
+    function report(el) {
+      try {
+        if (!isPlaying(el)) return;
+        var u = el.currentSrc || el.src || '';
+        if (!u) return;
+        var d = 0;
+        try { if (isFinite(el.duration) && el.duration > 0) d = Math.round(el.duration * 1000); } catch (e) {}
+        var title = audioName(el);
+        if (!title) {
+          if (lastClickTitle && (Date.now() - lastClickAt) < 60000) title = lastClickTitle;
+          else title = pageName();
+        }
+        var key = u + '|' + title + '|' + d;
+        if (key === lastKey) return;
+        lastKey = key;
+        bridge.onAudioState(JSON.stringify({ playing: true, url: u, title: title, durationMs: d }));
+      } catch (e) {}
+    }
+    function stopped(el) {
+      try {
+        var u = (el && (el.currentSrc || el.src)) || '';
+        if (isPlaying(el)) return;
+        var any = false;
+        var all = document.querySelectorAll('audio,video');
+        for (var i = 0; i < all.length; i++) if (isPlaying(all[i])) any = true;
+        for (var i = 0; i < tracked.length; i++) if (isPlaying(tracked[i])) any = true;
+        if (!any) {
+          lastKey = '';
+          bridge.onAudioState(JSON.stringify({ playing: false, url: u, title: '', durationMs: 0 }));
+        }
+      } catch (e) {}
+    }
+    function attach(el) {
+      try {
+        if (!el || el.__mceAudioAttached) return;
+        el.__mceAudioAttached = true;
+        tracked.push(el);
+        el.addEventListener('playing', function(){ report(el); });
+        el.addEventListener('play', function(){ setTimeout(function(){ report(el); }, 80); });
+        el.addEventListener('pause', function(){ stopped(el); });
+        el.addEventListener('ended', function(){ stopped(el); });
+        el.addEventListener('emptied', function(){ stopped(el); });
+      } catch (e) {}
+    }
+    try {
+      var nativePlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function() {
+        var self = this;
+        attach(self);
+        var r = nativePlay.apply(self, arguments);
+        setTimeout(function(){ report(self); }, 100);
+        setTimeout(function(){ report(self); }, 450);
+        return r;
+      };
+    } catch (e) {}
+    try {
+      if (window.Audio) {
+        var NativeAudio = window.Audio;
+        var WrappedAudio = function(src) {
+          var el = (src === undefined || src === null) ? new NativeAudio() : new NativeAudio(src);
+          attach(el);
+          return el;
+        };
+        WrappedAudio.prototype = NativeAudio.prototype;
+        window.Audio = WrappedAudio;
+      }
+    } catch (e) {}
+    try {
+      document.addEventListener('play', function(ev) {
+        var el = ev.target;
+        if (el && el.tagName && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO')) {
+          attach(el);
+          setTimeout(function(){ report(el); }, 60);
+        }
+      }, true);
+    } catch (e) {}
+    try {
+      document.addEventListener('click', function(ev) {
+        try {
+          var t = ev.target;
+          var box = t && t.closest ? t.closest('.unit-container') : null;
+          if (box) {
+            var tt = box.querySelector('.title-name');
+            if (tt && tt.textContent) {
+              var s = String(tt.textContent).split(/[;；]/)[0].trim();
+              if (s) { lastClickTitle = s.slice(0, 40); lastClickAt = Date.now(); }
+            }
+          }
+        } catch (e2) {}
+      }, true);
+    } catch (e) {}
+    window.__mceAudioTick = function() {
+      try {
+        var all = document.querySelectorAll('audio,video');
+        var found = null;
+        for (var i = 0; i < all.length; i++) {
+          attach(all[i]);
+          if (isPlaying(all[i])) found = all[i];
+        }
+        if (!found) for (var i = 0; i < tracked.length; i++) if (isPlaying(tracked[i])) { found = tracked[i]; break; }
+        if (found) {
+          report(found);
+        } else if (lastKey !== '') {
+          lastKey = '';
+          bridge.onAudioState(JSON.stringify({ playing: false, url: '', title: '', durationMs: 0 }));
+        }
+      } catch (e) {}
+    };
+    setInterval(window.__mceAudioTick, 800);
+    window.__mceAudioTick();
+  } catch (e) {}
+})();
+"""
 
     private fun toast(msg: String) {
         try {
@@ -178,6 +487,7 @@ object BrowserHub {
     /** Called when leaving the browser screen (keeps tabs for re-open, pauses rendering/timers). */
     fun close() {
         visible = false
+        playingAudio = null
         if (hasPendingFileChooser()) cancelFileChooser()
         saveTabs(true)
         try {
@@ -306,6 +616,7 @@ object BrowserHub {
     }
 
     private fun syncActiveState() {
+        playingAudio = null
         val t = activeTab
         if (t == null) {
             url = ""
@@ -508,6 +819,10 @@ object BrowserHub {
         } catch (_: Throwable) {
         }
         wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        try {
+            wv.addJavascriptInterface(AudioBridge(tab.id), "__mceAudioBridge")
+        } catch (_: Throwable) {
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -548,6 +863,7 @@ object BrowserHub {
                     progress = 0
                     error = ""
                     failedUrl = ""
+                    playingAudio = null
                 }
                 refreshHistory(view)
             }
@@ -580,6 +896,20 @@ object BrowserHub {
                 try {
                     view.evaluateJavascript(TARGET_BLANK_JS, null)
                 } catch (_: Throwable) {
+                }
+                if (isHttp && isAigeiUrl(u)) {
+                    try {
+                        view.evaluateJavascript(AIGEI_AUDIO_HOOK_JS, null)
+                    } catch (_: Throwable) {
+                    }
+                    view.postDelayed({
+                        try {
+                            if (t != null && !t.isHome && isAigeiUrl(t.url)) {
+                                view.evaluateJavascript(AIGEI_AUDIO_HOOK_JS, null)
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }, 900)
                 }
                 if (t != null && t.desktop && isHttp) {
                     try {
@@ -1064,6 +1394,7 @@ object BrowserHub {
         canBack = false
         canForward = false
         secure = false
+        playingAudio = null
         saveTabs()
         hostView?.let { f ->
             if (f.childCount > 0) f.removeAllViews()

@@ -119,6 +119,7 @@ fun BrowserScreen(state: AppState) {
     var showTabs by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var capturePlay by remember { mutableStateOf<BrowserAudioPlay?>(null) }
     var host by remember { mutableStateOf<FrameLayout?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -231,6 +232,35 @@ fun BrowserScreen(state: AppState) {
                 )
             }
 
+            val playing = BrowserHub.playingAudio
+            if (playing != null && !BrowserHub.isHome && BrowserHub.error.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 16.dp)
+                        .softBottomShadow(ShapeLarge, elevation = 12.dp, strong = true)
+                        .clip(ShapeLarge)
+                        .background(PanelSolid)
+                        .border(1.dp, Palette.LineStrong, ShapeLarge)
+                        .pressable {
+                            hideInput()
+                            closePanels()
+                            capturePlay = playing
+                        }
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FlatIcon(IconKind.Music, Palette.Accent, Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "捕获音效",
+                        color = Palette.TextHi,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
             // 点击空白区域收起面板
             AnimatedVisibility(
                 visible = showTabs || showMenu,
@@ -295,6 +325,16 @@ fun BrowserScreen(state: AppState) {
                 confirmClear = false
                 BrowserHub.clearBrowsingData()
             },
+        )
+    }
+
+    val cap = capturePlay
+    if (cap != null) {
+        BrowserAudioCaptureDialog(
+            state = state,
+            play = cap,
+            pageUrl = BrowserHub.url,
+            onDismiss = { capturePlay = null },
         )
     }
 }
@@ -637,36 +677,7 @@ private fun BrowserHome(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
     ) {
-        Spacer(Modifier.height(24.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .softBottomShadow(ShapeLarge, elevation = 8.dp, strong = true)
-                    .clip(ShapeLarge)
-                    .background(Palette.AccentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                FlatIcon(IconKind.Globe, Palette.Accent, Modifier.size(24.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "endmce 浏览器",
-                    color = Palette.TextHi,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "高性能内核 · 扁平原生界面 · 多标签",
-                    color = Palette.TextLow,
-                    fontSize = 11.5.sp,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(26.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -700,7 +711,7 @@ private fun BrowserHome(
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (query.text.isEmpty()) {
                                     Text(
-                                        text = "使用 $engineName 搜索或输入网址",
+                                        text = "搜索或输入网址",
                                         color = Palette.TextLow,
                                         fontSize = 13.5.sp,
                                         maxLines = 1,
@@ -721,15 +732,7 @@ private fun BrowserHome(
             }
         }
 
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = "快捷访问",
-            color = Palette.TextLow,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 0.6.sp,
-        )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(22.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             browserQuickLinks.chunked(4).forEach { rowLinks ->
                 Row(
@@ -753,22 +756,7 @@ private fun BrowserHome(
                 }
             }
         }
-
         Spacer(Modifier.height(24.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(ShapeLarge)
-                .background(Palette.Panel)
-                .border(1.dp, Palette.Line, ShapeLarge)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            HomeHintRow(IconKind.Tabs, "最多保留 ${BrowserHub.MAX_TABS} 个标签页，后台标签自动暂停渲染")
-            HomeHintRow(IconKind.Desktop, "右上菜单可切换电脑版网站、搜索引擎与清除浏览数据")
-            HomeHintRow(IconKind.Download, "网页文件下载保存在系统 Download 目录")
-        }
-        Spacer(Modifier.height(28.dp))
     }
 }
 
