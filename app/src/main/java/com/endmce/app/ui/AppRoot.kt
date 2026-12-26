@@ -46,11 +46,13 @@ import kotlinx.coroutines.delay
 @Composable
 fun EndmceRoot(state: AppState) {
     BackHandler(
-        enabled = state.screen == "editor" || state.screen == "media" || state.screen == "dex"
+        enabled = state.screen == "editor" || state.screen == "media" ||
+            state.screen == "dex" || state.screen == "web"
     ) {
         when (state.screen) {
             "media" -> state.leaveMedia()
             "dex" -> state.leaveDex()
+            "web" -> if (!BrowserHub.handleBack()) state.leaveBrowser()
             else -> state.screen = "browser"
         }
     }
@@ -59,7 +61,7 @@ fun EndmceRoot(state: AppState) {
         // every screen paints translucent scrims on top of it.
         // The file manager draws its own centred plate (FileManagerBackground.kt),
         // so the shared one is skipped there to avoid two backgrounds at once.
-        if (state.screen != "browser" && state.screen != "imageEdit") {
+        if (state.screen != "browser" && state.screen != "imageEdit" && state.screen != "web") {
             AstrolabeBackground(Modifier.fillMaxSize())
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -67,7 +69,8 @@ fun EndmceRoot(state: AppState) {
                 targetState = state.screen,
                 transitionSpec = {
                     if (targetState == "editor" || targetState == "media" ||
-                        targetState == "dex" || targetState == "imageEdit"
+                        targetState == "dex" || targetState == "imageEdit" ||
+                        targetState == "web"
                     ) {
                         (slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { it / 3 } +
                             fadeIn(tween(300, easing = FastOutSlowInEasing))) togetherWith
@@ -86,6 +89,7 @@ fun EndmceRoot(state: AppState) {
                     "editor" -> EditorScreen(state)
                     "media" -> MediaScreen(state)
                     "dex" -> DexViewerScreen(state)
+                    "web" -> BrowserScreen(state)
                     // 轻量图片编辑器自带返回拦截（未保存确认），root 的 BackHandler 不接管 imageEdit。
                     "imageEdit" -> LightImageEditorScreen(state)
                     else -> FileBrowserScreen(state)

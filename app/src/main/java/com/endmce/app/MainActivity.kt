@@ -1,5 +1,6 @@
 package com.endmce.app
 
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -9,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
 import com.endmce.app.core.PrivilegedFs
+import com.endmce.app.ui.BrowserHub
 import com.endmce.app.ui.EndmceRoot
 
 class MainActivity : ComponentActivity() {
@@ -59,6 +61,15 @@ class MainActivity : ComponentActivity() {
                 pendingBridgeOriginal = bo
             }
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == BrowserHub.FILE_CHOOSER_REQUEST_CODE) {
+            val uris = if (resultCode == Activity.RESULT_OK) BrowserHub.collectFileChooserUris(data) else null
+            BrowserHub.onFileChooserResult(uris)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onResume() {

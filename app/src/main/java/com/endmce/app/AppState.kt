@@ -35,6 +35,7 @@ import com.endmce.app.core.GameApkSample
 import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
+import com.endmce.app.ui.BrowserHub
 import com.endmce.app.ui.MediaThumbnails
 import com.endmce.app.ui.RwCompletion
 import com.endmce.app.ui.RwPathResolver
@@ -497,6 +498,10 @@ class AppState(private val context: Context) {
 
     /** Called from Activity.onPause/onStop: flush the session before the process may die. */
     fun onAppBackground() {
+        try {
+            BrowserHub.onAppBackground()
+        } catch (_: Throwable) {
+        }
         draftDebounceJob?.cancel()
         scheduleRecoveryNow(waitMs = 650)
     }
@@ -538,7 +543,11 @@ class AppState(private val context: Context) {
     private fun scheduleRecoveryNow(waitMs: Long = 0) {
         val snaps = captureRecoveryTabs()
         val active = activeTab
-        val scr = if (screen == "editor") "editor" else "browser"
+        val scr = when (screen) {
+            "editor" -> "editor"
+            "web" -> "web"
+            else -> "browser"
+        }
         val latch = if (waitMs > 0) CountDownLatch(1) else null
         try {
             recoveryExecutor.execute {
@@ -735,6 +744,15 @@ class AppState(private val context: Context) {
                 toast("已恢复 $recoveredDirty 个未保存修改（崩溃/后台保护）")
             }
         }
+        // 浏览器在前台时被系统重建 Activity（例如文件选择器返回），恢复回浏览器页。
+        if (root.optString("screen") == "web") {
+            try {
+                BrowserHub.onToast = { toast(it) }
+                BrowserHub.open(context)
+                screen = "web"
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // ------------------------------------------------------------ permission
@@ -754,6 +772,10 @@ class AppState(private val context: Context) {
 
     /** Called from Activity.onResume (e.g. returning from the all-files settings page). */
     fun onAppResume() {
+        try {
+            BrowserHub.onAppResume()
+        } catch (_: Throwable) {
+        }
         PrivilegedFs.invalidateModeCache()
         refreshPermission()
         refreshQuickFoldersAsync()
@@ -3996,6 +4018,20 @@ class AppState(private val context: Context) {
     fun leaveDex() {
         dexSourcePath = null
         screen = if (dexReturnScreen == "editor" && tabs.isNotEmpty()) "editor" else "browser"
+    }
+
+    // ------------------------------------------------------ built-in browser
+
+    /** Open the built-in Chromium browser screen (optionally navigating to [initialUrl]). */
+    fun openBrowser(initialUrl: String? = null) {
+        BrowserHub.onToast = { toast(it) }
+        BrowserHub.open(context, initialUrl)
+        screen = "web"
+    }
+
+    fun leaveBrowser() {
+        BrowserHub.close()
+        screen = "browser"
     }
 
     fun closeTab(index: Int, force: Boolean = false) {

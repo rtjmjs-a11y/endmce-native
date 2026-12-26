@@ -22,6 +22,7 @@ enum class IconKind {
     FileImage, FileVideo, FileAudio, FileApk, FileArchive, FileDoc,
     FileSheet, FileSlides, FileBinary, FileUnknown,
     Menu, Sort, Storage, SdCard,
+    Globe, Home, Tabs, Desktop, Download, Stop, Shield,
 }
 
 /**
@@ -448,6 +449,50 @@ fun FlatIcon(kind: IconKind, tint: Color, modifier: Modifier = Modifier) {
                 q.lineTo(pt(12f, 15.2f).x, pt(12f, 15.2f).y)
                 drawPath(q, tint, style = Stroke(width = 1.9f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 circle(12f, 18f, 1.1f, fill = true)
+            }
+            IconKind.Globe -> {
+                circle(12f, 12f, 8.5f)
+                line(3.5f, 12f, 20.5f, 12f, 1.8f)
+                val left = Path()
+                left.moveTo(pt(12f, 3.5f).x, pt(12f, 3.5f).y)
+                left.quadraticBezierTo(pt(6.6f, 8f).x, pt(6.6f, 8f).y, pt(6.6f, 12f).x, pt(6.6f, 12f).y)
+                left.quadraticBezierTo(pt(6.6f, 16f).x, pt(6.6f, 16f).y, pt(12f, 20.5f).x, pt(12f, 20.5f).y)
+                left.quadraticBezierTo(pt(17.4f, 16f).x, pt(17.4f, 16f).y, pt(17.4f, 12f).x, pt(17.4f, 12f).y)
+                left.quadraticBezierTo(pt(17.4f, 8f).x, pt(17.4f, 8f).y, pt(12f, 3.5f).x, pt(12f, 3.5f).y)
+                drawPath(left, tint, style = Stroke(width = 1.8f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            IconKind.Home -> {
+                poly(3f, 11f, 12f, 3.5f, 21f, 11f, w = 1.9f)
+                poly(5.5f, 9.5f, 5.5f, 20.5f, 18.5f, 20.5f, 18.5f, 9.5f, w = 1.9f)
+                poly(10f, 20.5f, 10f, 14.5f, 14f, 14.5f, 14f, 20.5f, w = 1.8f)
+            }
+            IconKind.Tabs -> {
+                rect(3.5f, 7f, 12f, 12f, w = 1.8f)
+                poly(8f, 4f, 20.5f, 4f, 20.5f, 16f, w = 1.8f)
+            }
+            IconKind.Desktop -> {
+                rect(3f, 4.5f, 18f, 12f, w = 1.9f)
+                line(12f, 16.5f, 12f, 20f, 1.9f)
+                line(8f, 20f, 16f, 20f, 1.9f)
+            }
+            IconKind.Download -> {
+                line(12f, 3.5f, 12f, 15f, 1.9f)
+                poly(7f, 10.5f, 12f, 15.6f, 17f, 10.5f, w = 1.9f)
+                poly(4f, 16.5f, 4f, 20.5f, 20f, 20.5f, 20f, 16.5f, w = 1.9f)
+            }
+            IconKind.Stop -> {
+                rect(6f, 6f, 12f, 12f, fill = true)
+            }
+            IconKind.Shield -> {
+                val p = Path()
+                p.moveTo(pt(12f, 3f).x, pt(12f, 3f).y)
+                p.lineTo(pt(19.5f, 6f).x, pt(19.5f, 6f).y)
+                p.lineTo(pt(19.5f, 12f).x, pt(19.5f, 12f).y)
+                p.quadraticBezierTo(pt(18.5f, 17.5f).x, pt(18.5f, 17.5f).y, pt(12f, 21f).x, pt(12f, 21f).y)
+                p.quadraticBezierTo(pt(5.5f, 17.5f).x, pt(5.5f, 17.5f).y, pt(4.5f, 12f).x, pt(4.5f, 12f).y)
+                p.lineTo(pt(4.5f, 6f).x, pt(4.5f, 6f).y)
+                p.close()
+                drawPath(p, tint, style = Stroke(width = 1.9f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }

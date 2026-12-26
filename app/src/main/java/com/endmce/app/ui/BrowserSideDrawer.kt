@@ -155,6 +155,19 @@ fun BrowserSideDrawer(state: AppState, onClose: () -> Unit) {
                 }
             }
 
+            // ---- 工具 ----
+            DrawerSectionTitle("工具")
+            DrawerPlaceRow(
+                icon = IconKind.Globe,
+                label = "内置浏览器",
+                path = "高性能 WebView · 多标签 · 下载",
+                active = false,
+                onClick = {
+                    onClose()
+                    state.openBrowser()
+                },
+            )
+
             // ---- 书签 ----
             DrawerSectionTitle("书签")
             val list = state.bookmarks

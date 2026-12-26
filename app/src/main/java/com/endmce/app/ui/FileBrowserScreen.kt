@@ -548,6 +548,10 @@ fun FileBrowserScreen(state: AppState) {
                 ),
                 MenuGroup(
                     listOf(
+                        MenuEntry("内置浏览器", IconKind.Globe) {
+                            showMenu = false
+                            state.openBrowser()
+                        },
                         MenuEntry("软件声明", IconKind.Info) { showDeclaration = true },
                         MenuEntry("设置", IconKind.Settings) { showSettings = true },
                     ),
