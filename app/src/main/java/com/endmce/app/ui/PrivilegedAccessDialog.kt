@@ -3,8 +3,11 @@ package com.endmce.app.ui
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -52,6 +55,7 @@ fun PrivilegedAccessDialog(
     val ctx = LocalContext.current
     var connected by remember { mutableStateOf(AdbShell.isConnected()) }
     var modeLabel by remember { mutableStateOf(state.privilegedModeLabel()) }
+    var wifiConnected by remember { mutableStateOf(isWifiConnected(ctx)) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageOk by remember { mutableStateOf(false) }
@@ -69,6 +73,7 @@ fun PrivilegedAccessDialog(
                 }
             }
             modeLabel = state.privilegedModeLabel()
+            wifiConnected = isWifiConnected(ctx)
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -145,18 +150,25 @@ fun PrivilegedAccessDialog(
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace,
             )
+            if (!wifiConnected && !connected) {
+                Text(
+                    text = "Wi‑Fi 未连接：系统「无线调试」要求先连接 Wi‑Fi 才能开启",
+                    color = Palette.Danger,
+                    fontSize = 10.sp,
+                )
+            }
             Text(
                 text = "1. 点「配对通知输入」，发送带输入框的配对通知（需允许通知权限）",
                 color = Palette.TextMid,
                 fontSize = 10.sp,
             )
             Text(
-                text = "2. 点「打开无线调试」，在系统开发者选项开启无线调试（需连接 Wi‑Fi）",
+                text = "2. 点「打开无线调试」，在系统开发者选项开启无线调试（必须先连接 Wi‑Fi）",
                 color = Palette.TextMid,
                 fontSize = 10.sp,
             )
             Text(
-                text = "3. 在系统无线调试页点「使用配对码配对设备」，显示 6 位配对码",
+                text = "3. 在系统无线调试页点「输入配对码配对设备」，显示 6 位配对码",
                 color = Palette.TextMid,
                 fontSize = 10.sp,
             )
@@ -191,6 +203,15 @@ fun PrivilegedAccessDialog(
                 },
                 color = Palette.Accent,
                 filled = true,
+            )
+        }
+        if (!wifiConnected && !connected) {
+            Spacer(Modifier.height(8.dp))
+            FlatTextButton(
+                text = "打开 Wi‑Fi 设置",
+                onClick = { openWifiSettings(ctx) },
+                color = Palette.Accent,
+                container = Palette.PanelHi,
             )
         }
         val msg = message
@@ -235,9 +256,48 @@ fun PrivilegedAccessDialog(
     }
 }
 
+private fun isWifiConnected(ctx: Context): Boolean {
+    return try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        @Suppress("DEPRECATION")
+        val networks = cm.allNetworks
+        networks.any { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@any false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private fun openWifiSettings(ctx: Context) {
+    try {
+        val i = Intent(Settings.ACTION_WIFI_SETTINGS)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+    } catch (_: Throwable) {
+        try {
+            val i = Intent(Settings.ACTION_SETTINGS)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+        } catch (_: Throwable) {
+        }
+    }
+}
+
 private fun openWirelessDebuggingSettings(ctx: Context) {
+    // Android 17 / vivo 上 android.settings.WIRELESS_DEBUGGING_SETTINGS 已无法解析，
+    // 回退到开发者选项并提示用户在其中找到「无线调试」。
+    val direct = Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS")
+    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        if (direct.resolveActivity(ctx.packageManager) != null) {
+            ctx.startActivity(direct)
+            return
+        }
+    } catch (_: Throwable) {
+    }
     val candidates = listOf(
-        Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
         Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
         Intent(Settings.ACTION_SETTINGS),
     )
@@ -245,6 +305,10 @@ private fun openWirelessDebuggingSettings(ctx: Context) {
         try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(intent)
+            try {
+                Toast.makeText(ctx, "请在开发者选项中找到「无线调试」", Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) {
+            }
             return
         } catch (_: Throwable) {
         }

@@ -51,14 +51,14 @@ object PairingNotifier {
         )
     }
 
-    private fun post(
+    private fun build(
         ctx: Context,
         title: String,
         text: String,
         waiting: Boolean,
         alert: Boolean,
-    ) {
-        try {
+    ): android.app.Notification? {
+        return try {
             val app = ctx.applicationContext
             channel(app)
             val b = NotificationCompat.Builder(app, CHANNEL_ID)
@@ -94,13 +94,38 @@ object PairingNotifier {
                     .build()
                 b.addAction(action)
             }
-            NotificationManagerCompat.from(app).notify(NOTIFY_ID, b.build())
+            b.build()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun post(
+        ctx: Context,
+        title: String,
+        text: String,
+        waiting: Boolean,
+        alert: Boolean,
+    ) {
+        try {
+            val n = build(ctx, title, text, waiting, alert) ?: return
+            NotificationManagerCompat.from(ctx.applicationContext).notify(NOTIFY_ID, n)
         } catch (_: Throwable) {
         }
     }
 
+    /** 前台服务用的「正在配对并连接…」通知（与配对通知同 id）。 */
+    fun buildBusy(ctx: Context, text: String = "正在配对并连接…"): android.app.Notification {
+        return build(ctx, "配对无线调试", text, waiting = false, alert = false)
+            ?: android.app.Notification.Builder(ctx.applicationContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_pair_notify)
+                .setContentTitle("配对无线调试")
+                .setContentText(text)
+                .build()
+    }
+
     /** 发送/更新等待输入的配对通知（带通知栏直接回复）。 */
-    fun postWaiting(ctx: Context, text: String = "打开系统「无线调试 → 使用配对码配对设备」，然后下拉通知栏在这里输入 6 位配对码并发送") {
+    fun postWaiting(ctx: Context, text: String = "打开系统「无线调试 → 输入配对码配对设备」，然后下拉通知栏在这里输入 6 位配对码并发送") {
         post(ctx, "配对无线调试", text, waiting = true, alert = true)
     }
 

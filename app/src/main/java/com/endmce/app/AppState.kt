@@ -2068,9 +2068,12 @@ class AppState(private val context: Context) {
         if (ArchiveFs.isVirtual(p)) {
             val (archive, entry) = ArchiveFs.split(p)
             val clean = entry.trimEnd('/')
-            if (clean.isEmpty()) return null
+            // 压缩包根目录用压缩包本身的路径表示（与 openArchiveRoot 一致）；
+            // 不能用 "$archive!/"：java.io.File 会去掉末尾斜杠变成 "$archive!"，既不是
+            // 虚拟路径也不是压缩包文件，上一级/后退会判定不可访问而原地不动。
+            if (clean.isEmpty()) return File(archive)
             val slash = clean.lastIndexOf('/')
-            val parent = if (slash > 0) "$archive!/${clean.substring(0, slash)}" else "$archive!/"
+            val parent = if (slash > 0) "$archive!/${clean.substring(0, slash)}" else archive
             return File(parent)
         }
         if (ArchiveFs.isArchiveFile(p)) {
@@ -2097,6 +2100,13 @@ class AppState(private val context: Context) {
         if (ArchiveFs.isVirtual(path)) {
             return try {
                 ArchiveFs.isDir(path)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (ArchiveFs.isArchiveFile(path)) {
+            return try {
+                File(path).isFile
             } catch (_: Throwable) {
                 false
             }
