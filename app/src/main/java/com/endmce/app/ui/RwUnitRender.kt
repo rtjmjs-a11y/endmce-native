@@ -23,7 +23,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,12 +82,42 @@ object UnitPreviewKeys {
     const val BODY = "body"
     const val SHADOW = "shadow"
     const val BACK = "back"
+    const val GLOBAL_TURRET = "global_turret"
     fun turret(i: Int) = "turret:$i"
     fun leg(i: Int) = "leg:$i"
     fun muzzle(i: Int) = "muzzle:$i"
+    fun decal(i: Int) = "decal:$i"
     fun turretIndex(key: String): Int? = if (key.startsWith("turret:")) key.substringAfter(':').toIntOrNull() else null
     fun legIndex(key: String): Int? = if (key.startsWith("leg:")) key.substringAfter(':').toIntOrNull() else null
     fun muzzleIndex(key: String): Int? = if (key.startsWith("muzzle:")) key.substringAfter(':').toIntOrNull() else null
+    fun decalIndex(key: String): Int? = if (key.startsWith("decal:")) key.substringAfter(':').toIntOrNull() else null
+}
+
+/** Mutable per-decal tuning values (start from the parsed INI spec, saved back by RwUnitEngineeringSave). */
+data class RwDecalParams(
+    var xAbs: Float,
+    var yAbs: Float,
+    var xRel: Float,
+    var yRel: Float,
+    var h: Float,
+    var dir: Float,
+    var pivot: Float,
+    var scale: Float,
+    var order: Float,
+) {
+    companion object {
+        fun from(spec: RwDecalSpec) = RwDecalParams(
+            xAbs = spec.xOffsetAbsolute,
+            yAbs = spec.yOffsetAbsolute,
+            xRel = spec.xOffsetRelative,
+            yRel = spec.yOffsetRelative,
+            h = spec.hOffset,
+            dir = spec.dirOffset,
+            pivot = spec.pivotOffset,
+            scale = spec.imageScale,
+            order = spec.order,
+        )
+    }
 }
 
 /** Runtime state of one leg/arm (LegRuntimeState + owner-independent fields). */
@@ -129,6 +162,24 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
     /** Preview-only local barrelX/barrelY offsets for firing positions (`muzzle:i`). */
     val muzzleAdjust = HashMap<Int, RwOffset>()
     private val muzzleHeightAdjust = HashMap<Int, Float>()
+    /** Preview/engineering edits for `[decal_*]` offsets (absolute values; null = INI defaults). */
+    val decalEdits = LinkedHashMap<Int, RwDecalParams>()
+    /** Preview-only body image_offsetH adjustment. */
+    var bodyHAdjust = 0f
+    /** Preview-only turret image_drawOffsetX/Y adjustments (image offset inside the turret mount). */
+    val turretDrawAdjust = HashMap<Int, RwOffset>()
+
+    fun decalParams(i: Int): RwDecalParams {
+        val d = spec.decals.getOrNull(i)
+            ?: return RwDecalParams(0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)
+        return decalEdits.getOrPut(i) { RwDecalParams.from(d) }
+    }
+
+    fun turretDrawOffset(i: Int): RwOffset = turretDrawAdjust.getOrPut(i) { RwOffset(0f, 0f) }
+
+    fun resetTurretDraw(i: Int) {
+        turretDrawAdjust.remove(i)
+    }
 
     // Movement/leg simulation state.
     var unitX = 0f
@@ -192,6 +243,9 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         adjustments.clear()
         muzzleAdjust.clear()
         muzzleHeightAdjust.clear()
+        decalEdits.clear()
+        bodyHAdjust = 0f
+        turretDrawAdjust.clear()
     }
 
     fun resetComponent(key: String) {
@@ -200,6 +254,13 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
             muzzleAdjust.remove(it)
             muzzleHeightAdjust.remove(it)
         }
+        UnitPreviewKeys.decalIndex(key)?.let {
+            decalEdits.remove(it)
+        }
+        UnitPreviewKeys.turretIndex(key)?.let {
+            turretDrawAdjust.remove(it)
+        }
+        if (key == UnitPreviewKeys.BODY) bodyHAdjust = 0f
     }
 
     fun resetTurrets() {
@@ -624,6 +685,7 @@ data class RenderOpts(
     val panY: Float,
     val density: Float,
     val showShadow: Boolean = true,
+    val showDecals: Boolean = true,
     val showFootprint: Boolean = true,
     val showCenterLines: Boolean = false,
     val showBindings: Boolean = false,
@@ -639,6 +701,11 @@ data class RenderOpts(
  */
 object RwUnitRenderer {
     private val bmpPaint = Paint().apply {
+        isFilterBitmap = false
+        isAntiAlias = false
+        isDither = false
+    }
+    private val decalPaint = Paint().apply {
         isFilterBitmap = false
         isAntiAlias = false
         isDither = false
@@ -844,6 +911,207 @@ object RwUnitRenderer {
         }
     }
 
+    // ------------------------------------------------------------ decals (DecalModule)
+
+    /** Resolved placement of one decal (source renderDecals: base → abs/relative offsets → hOffset). */
+    data class DecalPlacement(
+        val x: Float,
+        val y: Float,
+        /** World y before baseZ/hOffset (image_shadow is drawn here, without z/hOffset). */
+        val rawY: Float,
+        val drawRot: Float,
+        val scale: Float,
+        val params: RwDecalParams,
+        val anchorX: Float,
+        val anchorY: Float,
+        val baseLabel: String,
+    )
+
+    fun decalPlacement(scene: UnitPreviewScene, index: Int): DecalPlacement? {
+        val data = scene.data
+        val spec = scene.spec
+        val asset = data.decals.getOrNull(index) ?: return null
+        val d = asset.spec
+        val p = scene.decalParams(index)
+        var baseX = 0f
+        var baseY = 0f
+        var baseZ = scene.z
+        var baseRot = scene.rotation
+        var drawBase = scene.rotation + 90f
+        var anchorX = 0f
+        var anchorY = -scene.z
+        var baseLabel = "本体"
+        if (d.baseFromTurretIndex in spec.turrets.indices) {
+            val ti = d.baseFromTurretIndex
+            val tb = computeTurretPos(scene, ti)
+            val tadj = scene.offset(UnitPreviewKeys.turret(ti))
+            baseX = tb[0] + tadj.x
+            baseY = tb[1] + tadj.y
+            baseZ = scene.z + tb[2]
+            val ang = scene.turretAngles.getOrElse(ti) { 0f }
+            baseRot = ang
+            drawBase = ang + 90f
+            anchorX = baseX
+            anchorY = baseY - baseZ
+            baseLabel = "炮塔 ${spec.turrets[ti].name}"
+        } else if (d.baseFromLegEndIndex in spec.legs.indices) {
+            val li = d.baseFromLegEndIndex
+            val st = scene.legs[li]
+            val ls = spec.legs[li]
+            val ladj = scene.offset(UnitPreviewKeys.leg(li))
+            baseX = st.currentX + ladj.x
+            baseY = st.currentY + ladj.y
+            baseZ = scene.z + st.height
+            val r = st.rotation + st.legDirection + ls.drawDirOffset
+            baseRot = r
+            drawBase = 90f + r
+            anchorX = baseX
+            anchorY = baseY - baseZ
+            baseLabel = if (ls.isLeg) "腿 ${ls.name}" else "臂 ${ls.name}"
+        }
+        if (d.alwaysStartDirAtZero) drawBase = 0f
+        if (d.alwaysStartHeightAtZero) baseZ = 0f
+        val pivotRot = baseRot + p.pivot
+        val rr = rad(pivotRot)
+        val cs = cos(rr).toFloat()
+        val sn = sin(rr).toFloat()
+        var x = baseX + p.xAbs
+        var rawY = baseY + p.yAbs
+        // Source: number += cos(f8)*yRel - sin(f8)*xRel; number2 += sin(f8)*yRel + cos(f8)*xRel.
+        x += cs * p.yRel - sn * p.xRel
+        rawY += sn * p.yRel + cs * p.xRel
+        val y = rawY - baseZ - p.h
+        return DecalPlacement(x, y, rawY, drawBase + p.dir, p.scale, p, anchorX, anchorY, baseLabel)
+    }
+
+    private fun decalFrameSize(d: RwDecalSpec, bmp: Bitmap): Pair<Int, Int> {
+        val fw = when {
+            d.frameWidthCfg > 0 -> d.frameWidthCfg
+            d.totalFrames > 0 -> max(1, bmp.width / d.totalFrames)
+            else -> bmp.width
+        }
+        val fh = if (d.frameHeightCfg > 0) d.frameHeightCfg else bmp.height
+        return fw.coerceAtLeast(1) to fh.coerceAtLeast(1)
+    }
+
+    private fun drawDecalBitmap(
+        c: Canvas,
+        bmp: Bitmap,
+        d: RwDecalSpec,
+        pl: DecalPlacement,
+        frameNum: Int,
+        cx: Float,
+        cy: Float,
+    ) {
+        c.save()
+        c.translate(cx, cy)
+        if (pl.drawRot != 0f) c.rotate(pl.drawRot)
+        if (pl.scale != 1f) c.scale(pl.scale, pl.scale)
+        if (d.hasFrameConfig) {
+            val (fw, fh) = decalFrameSize(d, bmp)
+            val cols = max(1, bmp.width / fw)
+            val rows = max(1, bmp.height / fh)
+            var left = 0
+            var top = 0
+            if (frameNum > 0) {
+                if (!d.frameVerticalOrdering) {
+                    val col = frameNum % cols
+                    val row = frameNum / cols
+                    left = col * fw
+                    top = row * fh
+                } else {
+                    val col = frameNum / rows
+                    val row = frameNum % rows
+                    left = col * fw
+                    top = row * fh
+                }
+            }
+            if (left < 0 || top < 0 || left + fw > bmp.width || top + fh > bmp.height) {
+                left = 0; top = 0
+            }
+            c.drawBitmap(
+                bmp,
+                Rect(left, top, left + fw, top + fh),
+                RectF(-fw * 0.5f, -fh * 0.5f, fw * 0.5f, fh * 0.5f),
+                decalPaint,
+            )
+        } else {
+            val hw = bmp.width * 0.5f
+            val hh = bmp.height * 0.5f
+            c.drawBitmap(bmp, null, RectF(-hw, -hh, hw, hh), decalPaint)
+        }
+        c.restore()
+    }
+
+    private fun drawDecalPass(c: Canvas, scene: UnitPreviewScene, layer: RwDecalLayer, opts: RenderOpts) {
+        val data = scene.data
+        if (data.decals.isEmpty()) return
+        val entries = ArrayList<Pair<Int, Float>>()
+        for (i in data.decals.indices) {
+            val asset = data.decals[i]
+            val d = asset.spec
+            if (d.staticHidden) continue
+            val include = if (layer == RwDecalLayer.SHADOW) {
+                d.layer == RwDecalLayer.SHADOW || (d.layer != RwDecalLayer.SHADOW && asset.shadow != null)
+            } else {
+                d.layer == layer
+            }
+            if (!include) continue
+            entries.add(i to scene.decalParams(i).order)
+        }
+        if (entries.isEmpty()) return
+        entries.sortBy { it.second }
+        val animateFrame = scene.animationFrame
+        for ((i, _) in entries) {
+            val asset = data.decals[i]
+            val d = asset.spec
+            val pl = decalPlacement(scene, i) ?: continue
+            val shadowPass = layer == RwDecalLayer.SHADOW
+            if (shadowPass && d.layer != RwDecalLayer.SHADOW && asset.shadow != null) {
+                // image_shadow: ground shadow at shadowOffset, no z/hOffset and no imageScale (source renderDecals).
+                val sh = asset.shadow
+                decalPaint.alpha = 255
+                decalPaint.colorFilter = null
+                c.save()
+                c.translate(pl.x + d.shadowOffsetX, pl.rawY + d.shadowOffsetY)
+                if (pl.drawRot != 0f) c.rotate(pl.drawRot)
+                c.drawBitmap(
+                    sh,
+                    null,
+                    RectF(-sh.width * 0.5f, -sh.height * 0.5f, sh.width * 0.5f, sh.height * 0.5f),
+                    decalPaint,
+                )
+                c.restore()
+                continue
+            }
+            val alpha = (d.alpha.coerceIn(0f, 1f) * 255f).toInt()
+            if (alpha <= 0) continue
+            decalPaint.alpha = alpha
+            decalPaint.colorFilter = if (d.color != -1) {
+                android.graphics.LightingColorFilter(d.color or 0xFF000000.toInt(), 0)
+            } else null
+            val frameBase = d.frameValue.toInt() + animateFrame * d.addBodyFrameMultipliedBy
+            val bmp = asset.image
+            if (bmp != null) {
+                drawDecalBitmap(c, bmp, d, pl, frameBase, pl.x, pl.y)
+            }
+            if (asset.stack.isNotEmpty()) {
+                val n = asset.stack.size
+                val start = d.stackIndexStart.coerceIn(0, n)
+                val end = if (d.stackIndexCount >= 0) (start + d.stackIndexCount).coerceIn(0, n) else n
+                for (k in start until end) {
+                    val idx = if (d.stackDrawInReverseOrder) (n - 1) - k else k
+                    val sb = asset.stack.getOrNull(idx) ?: continue
+                    val f14 = idx * d.stackHOffset
+                    drawDecalBitmap(c, sb, d, pl, idx * d.stackFrameOffset + frameBase, pl.x, pl.y - f14)
+                }
+            }
+            decalPaint.colorFilter = null
+        }
+        decalPaint.colorFilter = null
+        decalPaint.alpha = 255
+    }
+
     private fun drawRotatedCentered(
         c: Canvas,
         bmp: Bitmap,
@@ -941,12 +1209,18 @@ object RwUnitRenderer {
             c.restore()
         }
 
+        // ---- decal shadow + beforeBody layers (DecalModule.onDrawBeforeBody)
+        if (opts.showDecals) {
+            if (opts.showShadow) drawDecalPass(c, scene, RwDecalLayer.SHADOW, opts)
+            drawDecalPass(c, scene, RwDecalLayer.BEFORE_BODY, opts)
+        }
+
         // ---- body
         val main = data.main
         if (main != null) {
             val adj = scene.offset(UnitPreviewKeys.BODY)
             val cx = spec.imageOffsetX + adj.x
-            val cy = spec.imageOffsetY - spec.imageOffsetH - scene.z + adj.y
+            val cy = spec.imageOffsetY - spec.imageOffsetH - scene.bodyHAdjust - scene.z + adj.y
             val rot = drawingAngle(scene, false)
             val fr = frameRect(
                 data, scene.animationFrame, scene.rotation,
@@ -966,6 +1240,9 @@ object RwUnitRenderer {
             c.restore()
         }
 
+        // ---- decal afterBody layer (DecalModule.onDrawAfterBody)
+        if (opts.showDecals) drawDecalPass(c, scene, RwDecalLayer.AFTER_BODY, opts)
+
         // ---- turrets (MapRenderUtils.drawTurretImages)
         for (i in data.turrets.indices) {
             val asset = data.turrets[i]
@@ -978,8 +1255,9 @@ object RwUnitRenderer {
             val cy = base[1] - scene.z - base[2] + adj.y
             val ang = scene.turretAngles.getOrElse(i) { 0f } + 90f
             val ts = data.turretImageScale
-            val offX = t.imageDrawOffsetX
-            val offY = t.imageDrawOffsetY
+            val tdraw = scene.turretDrawOffset(i)
+            val offX = t.imageDrawOffsetX + tdraw.x
+            val offY = t.imageDrawOffsetY + tdraw.y
             c.save()
             c.translate(cx, cy)
             if (ang != 0f) c.rotate(ang)
@@ -998,6 +1276,12 @@ object RwUnitRenderer {
 
         // ---- legs over body
         drawLegPass(c, scene, overBody = true, underAll = false, bodyScale = bodyScale)
+
+        // ---- decal onTop + beforeUI layers (DecalModule.onDrawTop / onDrawBeforeUi)
+        if (opts.showDecals) {
+            drawDecalPass(c, scene, RwDecalLayer.ON_TOP, opts)
+            drawDecalPass(c, scene, RwDecalLayer.BEFORE_UI, opts)
+        }
 
         c.restore()
 
@@ -1295,6 +1579,37 @@ object RwUnitRenderer {
                 }
             }
         }
+        // decal bindings (base anchor → decal position, layer/order in the tag)
+        if (data.decals.isNotEmpty()) {
+            for (i in data.decals.indices) {
+                val d = data.decals[i].spec
+                if (d.staticHidden) continue
+                val pl = decalPlacement(scene, i) ?: continue
+                val key = UnitPreviewKeys.decal(i)
+                val sel = opts.selectedKey == key
+                val dx = sx(opts, pl.x)
+                val dy = sy(opts, pl.y)
+                val ax = sx(opts, pl.anchorX)
+                val ay = sy(opts, pl.anchorY)
+                val col = if (sel) 0xFFFFE066.toInt() else 0xBBA888F2.toInt()
+                if (sel || d.baseFromTurretIndex >= 0 || d.baseFromLegEndIndex >= 0) {
+                    dashedPaint.color = col
+                    dashedPaint.strokeWidth = (if (sel) 1.8f else 1.05f) * opts.density
+                    dashedPaint.pathEffect = DashPathEffect(floatArrayOf(px(opts, 4f), px(opts, 3f)), 0f)
+                    c.drawLine(ax, ay, dx, dy, dashedPaint)
+                    dashedPaint.pathEffect = null
+                    fillPaint2.color = col
+                    c.drawCircle(ax, ay, px(opts, if (sel) 3.2f else 2.2f), fillPaint2)
+                }
+                val label = when {
+                    sel -> "贴花 ${d.name} · ${d.layer.iniName}" +
+                        if (d.baseFromTurretIndex >= 0 || d.baseFromLegEndIndex >= 0) " · ${pl.baseLabel}" else ""
+                    d.baseFromTurretIndex >= 0 || d.baseFromLegEndIndex >= 0 -> "D${i + 1}→${pl.baseLabel}"
+                    else -> "D${i + 1}"
+                }
+                drawTag(c, label, dx + px(opts, 5f), dy - px(opts, 14f), col, opts, sel)
+            }
+        }
     }
 
     // ------------------------------------------------------ isolated turret window
@@ -1446,13 +1761,34 @@ object RwUnitRenderer {
             val m = computeMuzzle(scene, i)
             return floatArrayOf(m[0], m[1], 4f)
         }
+        UnitPreviewKeys.decalIndex(key)?.let { i ->
+            val asset = data.decals.getOrNull(i) ?: return null
+            val pl = decalPlacement(scene, i) ?: return null
+            val bmp = asset.image ?: asset.stack.firstOrNull { it != null }
+            val r = if (bmp != null) {
+                val (fw, fh) = decalFrameSize(asset.spec, bmp)
+                max(7f, hypot(fw.toFloat(), fh.toFloat()) * 0.5f * abs(pl.scale))
+            } else 8f
+            return floatArrayOf(pl.x, pl.y, r)
+        }
         UnitPreviewKeys.turretIndex(key)?.let { i ->
             if (i !in spec.turrets.indices) return null
+            val t = spec.turrets[i]
             val base = computeTurretPos(scene, i)
             val adj = scene.offset(key)
             val bmp = data.turrets[i].bitmap
             val r = if (bmp != null) hypot(bmp.width * data.turretImageScale * 0.5f, bmp.height * data.turretImageScale * 0.5f) else 8f
-            return floatArrayOf(base[0] + adj.x, base[1] - scene.z - base[2] + adj.y, max(6f, r))
+            val tdraw = scene.turretDrawOffset(i)
+            val localX = -(t.imageDrawOffsetX + tdraw.x)
+            val localY = -(t.imageDrawOffsetY + tdraw.y)
+            val rr = rad(scene.turretAngles.getOrElse(i) { 0f } + 90f)
+            val cs = cos(rr).toFloat()
+            val sn = sin(rr).toFloat()
+            return floatArrayOf(
+                base[0] + adj.x + localX * cs - localY * sn,
+                base[1] - scene.z - base[2] + adj.y + localX * sn + localY * cs,
+                max(6f, r),
+            )
         }
         UnitPreviewKeys.legIndex(key)?.let { i ->
             if (i !in spec.legs.indices) return null
@@ -1473,7 +1809,11 @@ object RwUnitRenderer {
             UnitPreviewKeys.BODY -> {
                 val adj = scene.offset(key)
                 val r = hypot(data.frameWidth.toFloat(), data.frameHeight.toFloat()) * bodyScale * 0.5f
-                floatArrayOf(spec.imageOffsetX + adj.x, spec.imageOffsetY - spec.imageOffsetH - scene.z + adj.y, max(8f, r))
+                floatArrayOf(
+                    spec.imageOffsetX + adj.x,
+                    spec.imageOffsetY - spec.imageOffsetH - scene.bodyHAdjust - scene.z + adj.y,
+                    max(8f, r),
+                )
             }
             UnitPreviewKeys.SHADOW -> {
                 val sh = data.shadow ?: return null
@@ -1509,6 +1849,15 @@ object RwUnitRenderer {
             }
         }
         if (bestKey != null) return bestKey
+        // Top decal layers (onTop / beforeUI) win over body/turret overlap.
+        for (layer in listOf(RwDecalLayer.BEFORE_UI, RwDecalLayer.ON_TOP)) {
+            for (i in spec.decals.indices) {
+                val d = spec.decals[i]
+                if (d.staticHidden || d.layer != layer) continue
+                val info = componentCenter(scene, UnitPreviewKeys.decal(i)) ?: continue
+                if (hypot(wx - info[0], wy - info[1]) <= info[2]) return UnitPreviewKeys.decal(i)
+            }
+        }
         var bestScore = Float.MAX_VALUE
         fun check(key: String) {
             val info = componentCenter(scene, key) ?: return
@@ -1532,6 +1881,15 @@ object RwUnitRenderer {
         check(UnitPreviewKeys.BODY)
         if (data.back != null) check(UnitPreviewKeys.BACK)
         if (data.shadow != null) check(UnitPreviewKeys.SHADOW)
+        if (bestKey != null) return bestKey
+        for (layer in listOf(RwDecalLayer.AFTER_BODY, RwDecalLayer.BEFORE_BODY, RwDecalLayer.SHADOW)) {
+            for (i in spec.decals.indices) {
+                val d = spec.decals[i]
+                if (d.staticHidden || d.layer != layer) continue
+                val info = componentCenter(scene, UnitPreviewKeys.decal(i)) ?: continue
+                if (hypot(wx - info[0], wy - info[1]) <= info[2]) return UnitPreviewKeys.decal(i)
+            }
+        }
         return bestKey
     }
 
@@ -1571,7 +1929,7 @@ object RwUnitRenderer {
         if (data.main != null) {
             val adj = scene.offset(UnitPreviewKeys.BODY)
             val cx = spec.imageOffsetX + adj.x
-            val cy = spec.imageOffsetY - spec.imageOffsetH - scene.z + adj.y
+            val cy = spec.imageOffsetY - spec.imageOffsetH - scene.bodyHAdjust - scene.z + adj.y
             addRotBox(cx, cy, fw * bodyScale * 0.5f, fh * bodyScale * 0.5f, drawingAngle(scene, false))
         }
         data.shadow?.let { sh ->
@@ -1602,10 +1960,13 @@ object RwUnitRenderer {
                 val r = rad(scene.turretAngles.getOrElse(i) { 0f } + 90f)
                 val cs = cos(r).toFloat()
                 val sn = sin(r).toFloat()
+                val tdraw = scene.turretDrawOffset(i)
+                val offX = t.imageDrawOffsetX + tdraw.x
+                val offY = t.imageDrawOffsetY + tdraw.y
                 for (sx in intArrayOf(-1, 1)) {
                     for (sy in intArrayOf(-1, 1)) {
-                        val lx = sx * hw - t.imageDrawOffsetX
-                        val ly = sy * hh - t.imageDrawOffsetY
+                        val lx = sx * hw - offX
+                        val ly = sy * hh - offY
                         addPoint(cx + lx * cs - ly * sn, cy + lx * sn + ly * cs)
                     }
                 }
@@ -1630,6 +1991,26 @@ object RwUnitRenderer {
             addBox(curX, curY, 3f, 3f)
             val att = legAttachWorld(scene, ls)
             addBox(att[0], att[1], 3f, 3f)
+        }
+        for (i in data.decals.indices) {
+            val asset = data.decals[i]
+            val d = asset.spec
+            if (d.staticHidden) continue
+            val pl = decalPlacement(scene, i) ?: continue
+            val bmp = asset.image ?: asset.stack.firstOrNull { it != null }
+            if (bmp != null) {
+                val (dfw, dfh) = decalFrameSize(d, bmp)
+                var extra = 0f
+                if (asset.stack.isNotEmpty()) {
+                    extra = (asset.stack.size - 1) * abs(d.stackHOffset)
+                }
+                addRotBox(
+                    pl.x, pl.y,
+                    dfw * abs(pl.scale) * 0.5f,
+                    dfh * abs(pl.scale) * 0.5f + extra,
+                    pl.drawRot,
+                )
+            } else addPoint(pl.x, pl.y)
         }
         if (spec.displayFootprint != null && !spec.displayFootprint.isEmpty) {
             for (cell in footprintCells(spec, spec.displayFootprint)) addBox((cell[0] + cell[2]) * 0.5f, (cell[1] + cell[3]) * 0.5f, 10f, 10f)
@@ -1689,6 +2070,25 @@ class PreviewViewState {
 }
 
 @Composable
+private fun PreviewStatBadge(text: String, accent: Color) {
+    Box(
+        modifier = Modifier
+            .clip(ShapeSmall)
+            .background(Palette.PanelHi)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = accent,
+            fontSize = 8.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 fun RwUnitPreviewPanel(
     data: RwUnitPreviewData,
     modifier: Modifier = Modifier,
@@ -1706,6 +2106,7 @@ fun RwUnitPreviewPanel(
     var sceneVersion by remember(data) { mutableIntStateOf(0) }
     var panelFrame by remember(data) { mutableIntStateOf(spec.defaultFrame) }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val decalVisibleCount = remember(data) { data.decals.count { !it.spec.staticHidden } }
 
     LaunchedEffect(data, expanded) {
         if (!expanded) return@LaunchedEffect
@@ -1748,18 +2149,22 @@ fun RwUnitPreviewPanel(
         animationSpec = tween(160, easing = FastOutSlowInEasing),
         label = "unitPreviewChevron",
     )
-    val summary = remember(data) {
-        buildString {
-            append("本体")
-            if (data.shadow != null) append(" · 影子")
-            if (data.back != null) append(" · 背图")
-            val nTurret = data.turrets.count { it.bitmap != null && !it.spec.invisible }
-            if (nTurret > 0) append(" · 炮塔 $nTurret")
-            val nLeg = data.legs.count { it.leg != null || it.foot != null }
-            if (nLeg > 0) append(" · 腿 $nLeg")
-            if (data.hasFootprint) append(" · 占地")
-            if (data.animations.isNotEmpty()) append(" · 动画 ${data.animations.size}")
+    val stats = remember(data) {
+        val out = ArrayList<String>()
+        out.add("本体")
+        if (data.shadow != null) out.add("影子")
+        if (data.back != null) out.add("背图")
+        val nTurret = data.turrets.count { it.bitmap != null && !it.spec.invisible }
+        if (nTurret > 0) out.add("炮塔 $nTurret")
+        val nLeg = data.legs.count { it.leg != null || it.foot != null }
+        if (nLeg > 0) out.add("腿 $nLeg")
+        val nDecal = data.decals.count { !it.spec.staticHidden }
+        if (data.decals.isNotEmpty()) {
+            out.add("贴花 $nDecal" + if (nDecal != data.decals.size) "/${data.decals.size}" else "")
         }
+        if (data.hasFootprint) out.add("占地")
+        if (data.animations.isNotEmpty()) out.add("动画 ${data.animations.size}")
+        out
     }
     val frameLabel = if (spec.frameCount > 1 || panelAnim != null) "${panelFrame + 1}/${spec.frameCount}" else ""
 
@@ -1778,39 +2183,57 @@ fun RwUnitPreviewPanel(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { expanded = !expanded }
-                .padding(start = 7.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                .padding(start = 7.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconBadge(IconKind.FileImage, Palette.Accent, size = 16.dp, iconSize = 10.dp)
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = "单位预览",
-                color = Palette.TextHi,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-            Spacer(Modifier.weight(1f))
-            if (frameLabel.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(ShapeMedium)
+                    .background(Palette.Accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                FlatIcon(IconKind.FileImage, Palette.Accent, Modifier.size(11.dp))
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "单位预览",
+                        color = Palette.TextHi,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (frameLabel.isNotEmpty()) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = frameLabel,
+                            color = Palette.TextLow,
+                            fontSize = 8.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Text(
-                    text = frameLabel,
+                    text = spec.unitName.ifBlank { "未命名单位" },
                     color = Palette.TextLow,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 8.5.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(4.dp))
             }
             Box(
                 modifier = Modifier
-                    .height(19.dp)
+                    .height(20.dp)
                     .clip(ShapeSmall)
                     .background(if (engineeringActive) Palette.Accent.copy(alpha = 0.24f) else Palette.AccentSoft)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { onOpenEngineering() }
-                    .padding(horizontal = 5.dp),
+                    .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1921,12 +2344,32 @@ fun RwUnitPreviewPanel(
                                     panY = view.panY,
                                     density = density.density,
                                     showShadow = data.hasShadow,
+                                    showDecals = true,
                                     showFootprint = data.hasFootprint,
                                     showCenterLines = false,
                                     showBindings = false,
                                     showMuzzle = false,
                                     selectedKey = null,
                                 ),
+                            )
+                        }
+                    }
+                    if (decalVisibleCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(4.dp)
+                                .clip(ShapeSmall)
+                                .background(Palette.Ink.copy(alpha = 0.72f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "贴花 $decalVisibleCount",
+                                color = Palette.Purple,
+                                fontSize = 8.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -1965,25 +2408,29 @@ fun RwUnitPreviewPanel(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (s in stats) {
+                        PreviewStatBadge(
+                            text = s,
+                            accent = when {
+                                s.startsWith("贴花") -> Palette.Purple
+                                s.startsWith("动画") -> Palette.Cyan
+                                s.startsWith("炮塔") -> Palette.Warning
+                                s.startsWith("腿") -> Palette.Cyan
+                                else -> Palette.TextMid
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    text = spec.unitName.ifBlank { "未命名单位" },
-                    color = Palette.TextHi,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = summary,
-                    color = Palette.TextLow,
-                    fontSize = 8.5.sp,
-                    lineHeight = 10.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = "双指缩放 · 双击复原",
+                    text = "双指缩放/平移 · 双击复位",
                     color = Palette.TextLow.copy(alpha = 0.75f),
                     fontSize = 8.sp,
                     maxLines = 1,

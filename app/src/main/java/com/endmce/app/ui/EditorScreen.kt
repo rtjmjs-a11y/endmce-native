@@ -1042,7 +1042,7 @@ fun EditorScreen(state: AppState) {
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = previewTop, end = 8.dp)
-                        .width(136.dp),
+                        .width(150.dp),
                 )
             }
         }

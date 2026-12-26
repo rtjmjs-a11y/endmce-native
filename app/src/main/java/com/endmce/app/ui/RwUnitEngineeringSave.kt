@@ -25,7 +25,7 @@ object RwUnitEngineeringSave {
         val changed: Boolean,
     )
 
-    private const val EPS = 0.0008f
+    private const val EPS = 0.00005f
 
     private data class Update(
         val sectionLower: String,
@@ -38,7 +38,8 @@ object RwUnitEngineeringSave {
 
     private fun fmtNum(v: Float): String {
         if (!v.isFinite()) return "0"
-        val r = Math.round(v.toDouble() * 1000.0) / 1000.0
+        // 5 decimal places: keeps arbitrary float precision without float noise.
+        val r = Math.round(v.toDouble() * 100000.0) / 100000.0
         if (abs(r - r.toLong().toDouble()) < 1e-9) return r.toLong().toString()
         return try {
             BigDecimal.valueOf(r).stripTrailingZeros().toPlainString()
@@ -66,6 +67,10 @@ object RwUnitEngineeringSave {
                 updates.add(Update("graphics", "graphics", "image_offsetY", fmtInt(spec.imageOffsetY + bodyAdj.y)))
             }
             changes.add("本体偏移")
+        }
+        if (abs(scene.bodyHAdjust) > EPS) {
+            updates.add(Update("graphics", "graphics", "image_offsetH", fmtNum(spec.imageOffsetH + scene.bodyHAdjust)))
+            changes.add("本体高度")
         }
 
         // ---- shadow offsets
@@ -100,6 +105,17 @@ object RwUnitEngineeringSave {
                     updates.add(Update(secLower, secDisplay, "y", fmtNum((t.offsetY + off.y) / gs)))
                 }
                 changes.add("炮塔 ${t.name} 位置")
+            }
+            scene.turretDrawAdjust[i]?.let { dr ->
+                if (abs(dr.x) > EPS || abs(dr.y) > EPS) {
+                    if (abs(dr.x) > EPS) {
+                        updates.add(Update(secLower, secDisplay, "image_drawOffsetX", fmtNum(t.imageDrawOffsetX + dr.x)))
+                    }
+                    if (abs(dr.y) > EPS) {
+                        updates.add(Update(secLower, secDisplay, "image_drawOffsetY", fmtNum(t.imageDrawOffsetY + dr.y)))
+                    }
+                    changes.add("炮塔 ${t.name} 贴图偏移")
+                }
             }
             val mu = scene.muzzleOffset(i)
             val bhAdj = scene.muzzleHeightOffset(i)
@@ -139,9 +155,9 @@ object RwUnitEngineeringSave {
             val adj = scene.offset(UnitPreviewKeys.leg(i))
             if (abs(adj.x) <= EPS && abs(adj.y) <= EPS) continue
             // body local (positionX, positionY) -> world: wx = cos*py - sin*px, wy = cos*px + sin*py
-            // inverse: dpx = cos*wy + sin*wx, dpy = cos*wx - sin*wy
-            val dLocalX = cs * adj.y + sn * adj.x
-            val dLocalY = cs * adj.x - sn * adj.y
+            // inverse (M^-1 = M^T): dpx = cos*wy - sin*wx, dpy = cos*wx + sin*wy
+            val dLocalX = cs * adj.y - sn * adj.x
+            val dLocalY = cs * adj.x + sn * adj.y
             val num = if (l.isLeg) l.name.removePrefix("leg") else l.name.removePrefix("arm")
             val secDisplay = (if (l.isLeg) "leg_" else "arm_") + num
             val secLower = secDisplay.lowercase(Locale.ROOT)
@@ -152,6 +168,34 @@ object RwUnitEngineeringSave {
                 updates.add(Update(secLower, secDisplay, "y", fmtNum(l.positionY + dLocalY)))
             }
             changes.add("${if (l.isLeg) "腿" else "臂"} ${l.name}")
+        }
+
+        // ---- decals: absolute/relative offsets, height, rotation, pivot, scale, order
+        for (d in spec.decals) {
+            val i = d.index
+            val p = scene.decalEdits[i] ?: continue
+            val secDisplay = d.sectionName
+            val secLower = secDisplay.lowercase(Locale.ROOT)
+            var touched = false
+            fun decalUpdate(key: String, newVal: Float, oldVal: Float) {
+                if (abs(newVal - oldVal) <= EPS) return
+                if (d.exprKeys.contains(key.lowercase(Locale.ROOT))) {
+                    skipped.add("贴花 ${d.name} 的 $key（表达式）")
+                    return
+                }
+                updates.add(Update(secLower, secDisplay, key, fmtNum(newVal)))
+                touched = true
+            }
+            decalUpdate("xOffsetAbsolute", p.xAbs, d.xOffsetAbsolute)
+            decalUpdate("yOffsetAbsolute", p.yAbs, d.yOffsetAbsolute)
+            decalUpdate("xOffsetRelative", p.xRel, d.xOffsetRelative)
+            decalUpdate("yOffsetRelative", p.yRel, d.yOffsetRelative)
+            decalUpdate("hOffset", p.h, d.hOffset)
+            decalUpdate("dirOffset", p.dir, d.dirOffset)
+            decalUpdate("pivotOffset", p.pivot, d.pivotOffset)
+            decalUpdate("imageScale", p.scale, d.imageScale)
+            decalUpdate("order", p.order, d.order)
+            if (touched) changes.add("贴花 ${d.name} 位置")
         }
 
         if (updates.isEmpty()) {

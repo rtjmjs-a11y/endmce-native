@@ -90,6 +90,107 @@ data class RwLegSpec(
     val resetAngle: Float,
 )
 
+/** `DecalLayer` — draw pass for a `[decal_*]` section (RW 1.15p9+, DecalModule). */
+enum class RwDecalLayer(val iniName: String) {
+    SHADOW("shadow"),
+    BEFORE_BODY("beforeBody"),
+    AFTER_BODY("afterBody"),
+    ON_TOP("onTop"),
+    BEFORE_UI("beforeUI"),
+    INACTIVE("inactive");
+
+    companion object {
+        fun parse(raw: String?): RwDecalLayer = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "shadow" -> SHADOW
+            "beforebody" -> BEFORE_BODY
+            "afterbody" -> AFTER_BODY
+            "beforeui" -> BEFORE_UI
+            "inactive" -> INACTIVE
+            else -> ON_TOP
+        }
+    }
+}
+
+/** One `imageStack` entry: `file*count(teamColors=false)`. */
+data class RwDecalStackEntry(
+    val raw: String,
+    val count: Int,
+    val teamColors: Boolean?,
+)
+
+/**
+ * Parsed `[decal_*]` section (DecalModule.loadFromConfig / renderDecals 1.15p9).
+ * Logic expressions are kept as raw strings in [exprKeys]; static parsing falls
+ * back to source defaults and the affected keys are skipped when saving.
+ */
+data class RwDecalSpec(
+    val index: Int,
+    val name: String,
+    val sectionName: String,
+    val layer: RwDecalLayer,
+    val order: Float,
+    val imageRaw: String,
+    val imageShadowRaw: String,
+    val shadowOffsetX: Float,
+    val shadowOffsetY: Float,
+    val imageStackRaw: String,
+    val imageStack: List<RwDecalStackEntry>,
+    val teamColors: Boolean,
+    val imageScale: Float,
+    val hasFrameConfig: Boolean,
+    val totalFrames: Int,
+    val frameWidthCfg: Int,
+    val frameHeightCfg: Int,
+    val frameVerticalOrdering: Boolean,
+    val frameValue: Float,
+    val addBodyFrameMultipliedBy: Int,
+    val stackHOffset: Float,
+    val stackFrameOffset: Int,
+    val stackDrawInReverseOrder: Boolean,
+    val stackIndexStart: Int,
+    val stackIndexCount: Int,
+    val xOffsetAbsolute: Float,
+    val yOffsetAbsolute: Float,
+    val xOffsetRelative: Float,
+    val yOffsetRelative: Float,
+    val hOffset: Float,
+    val dirOffset: Float,
+    val pivotOffset: Float,
+    val alwaysStartDirAtZero: Boolean,
+    val alwaysStartHeightAtZero: Boolean,
+    val baseFromTurretIndex: Int,
+    val baseFromTurretRaw: String,
+    val baseFromLegEndIndex: Int,
+    val baseFromLegEndRaw: String,
+    val basePositionRaw: String,
+    val drawLineToRaw: String,
+    val color: Int,
+    val alpha: Float,
+    val lineWidth: Float,
+    val isVisibleRaw: String,
+    val staticHidden: Boolean,
+    val onlyWhenSelected: Boolean,
+    val onlyInPreview: Boolean,
+    val onlyOnNonPreview: Boolean,
+    val onlyWhileActive: Boolean,
+    val onlyWhileAlive: Boolean,
+    val onlyWithZoomLevelOrMore: Float,
+    val onlyOnBodyFrameOf: Int,
+    val conditionNote: String,
+    /** Lowercase INI keys whose original value is a logic expression (not a plain number). */
+    val exprKeys: Set<String>,
+) {
+    val hasAnyImage: Boolean get() = imageRaw.isNotEmpty() || imageStack.isNotEmpty()
+    val stackCount: Int get() = imageStack.sumOf { it.count }
+}
+
+data class RwDecalAsset(
+    val spec: RwDecalSpec,
+    val image: Bitmap?,
+    val shadow: Bitmap?,
+    val stack: List<Bitmap?>,
+)
+
 enum class RwAnimTrackType { FRAME, SCALE, LEG_X, LEG_Y, LEG_DIR, LEG_HEIGHT, LEG_ALPHA, TURRET_X, TURRET_Y, EVENT }
 
 data class RwAnimKey(val time: Float, val value: Float)
@@ -188,6 +289,7 @@ data class RwUnitPreviewSpec(
     val moveSlidingMode: Boolean,
     val turrets: List<RwTurretSpec>,
     val legs: List<RwLegSpec>,
+    val decals: List<RwDecalSpec>,
     val animations: List<RwAnimationSpec>,
 ) {
     val frameCount: Int get() = totalFrames.coerceAtLeast(1)
@@ -210,6 +312,7 @@ data class RwUnitPreviewData(
     val globalTurret: Bitmap?,
     val turrets: List<RwUnitTurretAsset>,
     val legs: List<RwUnitLegAsset>,
+    val decals: List<RwDecalAsset>,
     val frameWidth: Int,
     val frameHeight: Int,
     val framesPerRow: Int,
@@ -317,6 +420,83 @@ object RwUnitPreview {
         "true", "1" -> true
         "false", "0" -> false
         else -> def
+    }
+
+    /** Static numeric parse: plain literal → (value, false), logic expression → (default, true). */
+    private fun staticNum(raw: String?, def: Float): Pair<Float, Boolean> {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return def to false
+        val num = t.toFloatOrNull()
+        if (num != null) return num to false
+        // Allow simple quoted numeric literal
+        val q = cleanRaw(t)
+        q.toFloatOrNull()?.let { return it to false }
+        return def to true
+    }
+
+    private fun parseRwColorInt(raw: String?): Int {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return -1
+        var h = t
+        if (h.startsWith("#")) h = h.substring(1)
+        else if (h.startsWith("0x", true)) h = h.substring(2)
+        return try {
+            when (h.length) {
+                6 -> (0xFF000000L or h.toLong(16)).toInt()
+                8 -> h.toLong(16).toInt()
+                else -> -1
+            }
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    private fun parseDecalStack(raw: String): List<RwDecalStackEntry> {
+        if (raw.isBlank()) return emptyList()
+        val parts = ArrayList<String>()
+        var depth = 0
+        val sb = StringBuilder()
+        for (ch in raw) {
+            when (ch) {
+                '(' -> { depth++; sb.append(ch) }
+                ')' -> { if (depth > 0) depth--; sb.append(ch) }
+                ',' -> if (depth == 0) { parts.add(sb.toString()); sb.setLength(0) } else sb.append(ch)
+                else -> sb.append(ch)
+            }
+        }
+        if (sb.isNotEmpty()) parts.add(sb.toString())
+        val out = ArrayList<RwDecalStackEntry>()
+        for (p in parts) {
+            var t = p.trim()
+            if (t.isEmpty()) continue
+            var params: String? = null
+            val lp = t.indexOf('(')
+            val rp = t.lastIndexOf(')')
+            if (lp >= 0 && rp > lp) {
+                params = t.substring(lp + 1, rp).trim()
+                t = t.substring(0, lp).trim()
+            }
+            var count = 1
+            val star = t.lastIndexOf('*')
+            if (star >= 0) {
+                t.substring(star + 1).trim().toIntOrNull()?.let { if (it > 0) count = it.coerceAtMost(64) }
+                t = t.substring(0, star).trim()
+            }
+            var tc: Boolean? = null
+            if (params != null) {
+                for (kv in params.split(',')) {
+                    val eq = kv.indexOf('=')
+                    if (eq > 0) {
+                        val k = kv.substring(0, eq).trim().lowercase(Locale.ROOT)
+                        val vv = kv.substring(eq + 1).trim()
+                        if (k == "teamcolors" || k == "teamcolor") tc = boolVal(vv, false)
+                    }
+                }
+            }
+            val ref = cleanRaw(t)
+            if (ref.isNotEmpty()) out.add(RwDecalStackEntry(ref, count, tc))
+        }
+        return out
     }
 
     private fun parseTime(s: String): Float? {
@@ -650,6 +830,158 @@ object RwUnitPreview {
             )
         }
 
+        // ------------------------------------------------------------- decals
+        // DecalModule.loadFromConfig: every [decal_*] section (RW 1.15p9+).
+        val decalSpecs = ArrayList<RwDecalSpec>()
+        val decalSections = sections.values.filter { it.name.lowercase(Locale.ROOT).startsWith("decal_") }
+        for ((di, sec) in decalSections.withIndex()) {
+            fun dv(k: String) = value(sec, k)
+            val exprKeys = HashSet<String>()
+            fun num(key: String, def: Float): Float {
+                val (v, expr) = staticNum(dv(key), def)
+                if (expr) exprKeys.add(key.lowercase(Locale.ROOT))
+                return v
+            }
+            val decalName = sec.name.substring("decal_".length)
+            val layer = RwDecalLayer.parse(dv("layer"))
+            val order = floatVal(dv("order"), 0f)
+            val imageRaw = cleanRaw(dv("image"))
+            val imageShadowRaw = cleanRaw(dv("image_shadow"))
+            val shadowOffsetX = floatVal(dv("shadowOffsetX"), 1f)
+            val shadowOffsetY = floatVal(dv("shadowOffsetY"), 1f)
+            val imageStackRaw = dv("imageStack")?.trim().orEmpty()
+            val imageStack = parseDecalStack(imageStackRaw)
+            val teamColors = boolVal(dv("teamColors"), false)
+            val imageScale = num("imageScale", 1f)
+            val totalFrames = intVal(dv("total_frames"), -1)
+            val frameWidthCfg = intVal(dv("frame_width"), -1)
+            val frameHeightCfg = intVal(dv("frame_height"), -1)
+            val hasFrameConfig = totalFrames > 0 || frameWidthCfg > 0 || frameHeightCfg > 0
+            val frameVerticalOrdering = boolVal(dv("frame_verticalOrdering"), false)
+            val frameValue = num("frame", 0f)
+            val addBodyFrameMultipliedBy = intVal(dv("addBodyFrameMultipliedBy"), 0)
+            val stackHOffset = floatVal(dv("stack_hOffset"), 1f)
+            val stackFrameOffset = intVal(dv("stack_frameOffset"), 0)
+            val stackDrawInReverseOrder = boolVal(dv("stack_drawInReverseOrder"), stackHOffset < 0f)
+            val stackIndexStart = num("stack_indexStart", 0f).toInt()
+            val rawCount = dv("stack_indexCount")?.trim().orEmpty()
+            val stackIndexCount = if (rawCount.isEmpty()) -1 else num("stack_indexCount", -1f).toInt()
+            val xOffsetAbsolute = num("xOffsetAbsolute", 0f)
+            val yOffsetAbsolute = num("yOffsetAbsolute", 0f)
+            val xOffsetRelative = floatVal(dv("xOffsetRelative"), 0f)
+            val yOffsetRelative = floatVal(dv("yOffsetRelative"), 0f)
+            val hOffset = floatVal(dv("hOffset"), 0f)
+            val dirOffset = floatVal(dv("dirOffset"), 0f)
+            val pivotOffset = floatVal(dv("pivotOffset"), 0f)
+            val alwaysStartDirAtZero = boolVal(dv("alwaysStartDirAtZero"), boolVal(dv("alwayStartDirAtZero"), false))
+            val alwaysStartHeightAtZero = boolVal(dv("alwaysStartHeightAtZero"), false)
+            val baseTurretRaw = cleanRaw(dv("basePositionFromTurret"))
+            val baseTurretNorm = baseTurretRaw.removePrefix("turret_").removePrefix("TURRET_")
+            val baseTurretIndex = if (baseTurretRaw.isNotEmpty()) {
+                turretSpecs.indexOfFirst { it.name.equals(baseTurretRaw, true) || it.name.equals(baseTurretNorm, true) }
+            } else -1
+            val baseLegRaw = cleanRaw(dv("basePositionFromLegEnd"))
+            val baseLegNorm = baseLegRaw.lowercase(Locale.ROOT).trim().let {
+                when {
+                    it.startsWith("leg_") -> "leg" + it.substring(4)
+                    it.startsWith("arm_") -> "arm" + it.substring(4)
+                    else -> it
+                }
+            }
+            val baseLegIndex = if (baseLegRaw.isNotEmpty()) {
+                legSpecs.indexOfFirst { it.name.equals(baseLegNorm, true) }
+            } else -1
+            val basePositionRaw = dv("basePosition")?.trim().orEmpty()
+            val drawLineToRaw = dv("drawLineTo")?.trim().orEmpty()
+            val color = parseRwColorInt(dv("color"))
+            val alpha = num("alpha", 1f).coerceIn(0f, 1f)
+            val lineWidth = floatVal(dv("lineWidth"), 1f)
+            val isVisibleRaw = dv("isVisible")?.trim().orEmpty()
+            val visLower = isVisibleRaw.lowercase(Locale.ROOT)
+            val staticHidden = layer == RwDecalLayer.INACTIVE || visLower == "false" || visLower == "0"
+            val visExpr = isVisibleRaw.isNotEmpty() && !staticHidden && visLower != "true" && visLower != "1"
+            val onlyWhenSelected = boolVal(dv("onlyWhenSelectedByOwnPlayer"), false) ||
+                boolVal(dv("onlyWhenSelectedByEnemyPlayer"), false) ||
+                boolVal(dv("onlyWhenSelectedByAllyNotOwnPlayer"), false) ||
+                boolVal(dv("onlyWhenSelectedByAnyPlayer"), false)
+            val onlyInPreview = boolVal(dv("onlyInPreview"), false)
+            val onlyOnNonPreview = boolVal(dv("onlyOnNonPreview"), false)
+            val onlyWhileActive = boolVal(dv("onlyWhileActive"), false)
+            val onlyWhileAlive = boolVal(dv("onlyWhileAlive"), layer == RwDecalLayer.BEFORE_UI)
+            val onlyWithZoomLevelOrMore = floatVal(dv("onlyWithZoomLevelOrMore"), 0f)
+            val onlyOnBodyFrameOf = intVal(dv("onlyOnBodyFrameOf"), -1)
+            val notes = ArrayList<String>()
+            if (onlyWhenSelected) notes.add("选中时")
+            if (visExpr) notes.add("条件可见")
+            if (onlyInPreview) notes.add("仅预览")
+            if (onlyOnNonPreview) notes.add("非预览")
+            if (onlyWhileActive) notes.add("激活时")
+            if (onlyWhileAlive) notes.add("存活时")
+            if (onlyWithZoomLevelOrMore > 0f) notes.add("缩放≥${String.format(Locale.ROOT, "%.1f", onlyWithZoomLevelOrMore)}")
+            if (onlyOnBodyFrameOf >= 0) notes.add("仅本体帧$onlyOnBodyFrameOf")
+            if (teamColors) notes.add("阵营染色")
+            if (basePositionRaw.isNotEmpty()) notes.add("basePosition:$basePositionRaw")
+            if (drawLineToRaw.isNotEmpty()) notes.add("drawLineTo")
+            decalSpecs.add(
+                RwDecalSpec(
+                    index = di,
+                    name = decalName,
+                    sectionName = sec.name,
+                    layer = layer,
+                    order = order,
+                    imageRaw = imageRaw,
+                    imageShadowRaw = imageShadowRaw,
+                    shadowOffsetX = shadowOffsetX,
+                    shadowOffsetY = shadowOffsetY,
+                    imageStackRaw = imageStackRaw,
+                    imageStack = imageStack,
+                    teamColors = teamColors,
+                    imageScale = imageScale,
+                    hasFrameConfig = hasFrameConfig,
+                    totalFrames = totalFrames,
+                    frameWidthCfg = frameWidthCfg,
+                    frameHeightCfg = frameHeightCfg,
+                    frameVerticalOrdering = frameVerticalOrdering,
+                    frameValue = frameValue,
+                    addBodyFrameMultipliedBy = addBodyFrameMultipliedBy,
+                    stackHOffset = stackHOffset,
+                    stackFrameOffset = stackFrameOffset,
+                    stackDrawInReverseOrder = stackDrawInReverseOrder,
+                    stackIndexStart = stackIndexStart,
+                    stackIndexCount = stackIndexCount,
+                    xOffsetAbsolute = xOffsetAbsolute,
+                    yOffsetAbsolute = yOffsetAbsolute,
+                    xOffsetRelative = xOffsetRelative,
+                    yOffsetRelative = yOffsetRelative,
+                    hOffset = hOffset,
+                    dirOffset = dirOffset,
+                    pivotOffset = pivotOffset,
+                    alwaysStartDirAtZero = alwaysStartDirAtZero,
+                    alwaysStartHeightAtZero = alwaysStartHeightAtZero,
+                    baseFromTurretIndex = baseTurretIndex,
+                    baseFromTurretRaw = baseTurretRaw,
+                    baseFromLegEndIndex = baseLegIndex,
+                    baseFromLegEndRaw = baseLegRaw,
+                    basePositionRaw = basePositionRaw,
+                    drawLineToRaw = drawLineToRaw,
+                    color = color,
+                    alpha = alpha,
+                    lineWidth = lineWidth,
+                    isVisibleRaw = isVisibleRaw,
+                    staticHidden = staticHidden,
+                    onlyWhenSelected = onlyWhenSelected,
+                    onlyInPreview = onlyInPreview,
+                    onlyOnNonPreview = onlyOnNonPreview,
+                    onlyWhileActive = onlyWhileActive,
+                    onlyWhileAlive = onlyWhileAlive,
+                    onlyWithZoomLevelOrMore = onlyWithZoomLevelOrMore,
+                    onlyOnBodyFrameOf = onlyOnBodyFrameOf,
+                    conditionNote = notes.joinToString(" · "),
+                    exprKeys = exprKeys,
+                ),
+            )
+        }
+
         // ------------------------------------------------------------- animations
         val animations = ArrayList<RwAnimationSpec>()
         for ((builtinName, prefix) in listOf(
@@ -776,6 +1108,7 @@ object RwUnitPreview {
             moveSlidingMode = moveSlidingMode,
             turrets = turretSpecs,
             legs = legSpecs,
+            decals = decalSpecs,
             animations = animations,
         )
     }
@@ -940,7 +1273,7 @@ object RwUnitPreview {
 
     private val bitmapCache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
-            size > 64
+            size > 96
     }
 
     private fun lock() = bitmapCache
@@ -1090,6 +1423,16 @@ object RwUnitPreview {
                 loadRefBitmap(state, currentFile, parseRawRef(l.footShadowRaw)),
             )
         }
+        val decals = spec.decals.map { d ->
+            val img = if (d.imageRaw.isNotEmpty()) loadRefBitmap(state, currentFile, RawRef(d.imageRaw, false)) else null
+            val sh = if (d.imageShadowRaw.isNotEmpty()) loadRefBitmap(state, currentFile, RawRef(d.imageShadowRaw, false)) else null
+            val stack = ArrayList<Bitmap?>()
+            for (e in d.imageStack) {
+                val b = loadRefBitmap(state, currentFile, RawRef(e.raw, false))
+                repeat(e.count) { stack.add(b) }
+            }
+            RwDecalAsset(d, img, sh, stack)
+        }
 
         val missing = when {
             spec.imageRaw.isEmpty() -> "未填写 image"
@@ -1104,6 +1447,7 @@ object RwUnitPreview {
             globalTurret = globalTurret,
             turrets = turrets,
             legs = legs,
+            decals = decals,
             frameWidth = fw,
             frameHeight = fh,
             framesPerRow = framesPerRow,

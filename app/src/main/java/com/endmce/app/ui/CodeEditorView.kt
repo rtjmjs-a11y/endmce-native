@@ -149,6 +149,8 @@ class CodeEditorView(context: Context) : View(context) {
             textSize = textSizePx
             color = Palette.TokenColors[kind.coerceIn(0, 13)]
             if (kind == 6) textSkewX = -0.12f // comments slightly italic
+            // Headings / [section] headers stay bold upright in every language mode.
+            if (kind == 12) setFakeBoldText(true)
         }
     }
     /**
