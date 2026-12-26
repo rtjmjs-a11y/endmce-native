@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.core.content.FileProvider
 import com.endmce.app.audio.AudioConvert
+import com.endmce.app.core.AdbShell
 import com.endmce.app.core.ArchiveFs
 import com.endmce.app.core.GameApkSample
 import com.endmce.app.core.NativeBridge
@@ -350,6 +351,9 @@ class AppState(private val context: Context) {
     private var quickFolderGen = 0
     private var pendingQuickFolder: QuickFolder? = null
 
+    /** Android/data 访问权限弹窗（无线调试配对 / Root / Shizuku）。 */
+    var privilegedDialog by mutableStateOf(false)
+
     // ---- folder navigation history (bottom bar: 后退 / 前进 / 上一级) ----
     private val dirHistory = mutableStateListOf<String>()
     var dirHistoryIndex by mutableStateOf(-1)
@@ -413,6 +417,16 @@ class AppState(private val context: Context) {
         // Probe Root/Shizuku and listen for Shizuku grants before anything runs on the UI thread.
         PrivilegedFs.prewarm()
         PrivilegedFs.ensurePermissionListener()
+        AdbShell.onConnected = {
+            scope.launch {
+                onPrivilegedAccessGranted()
+                val pending = pendingQuickFolder
+                if (pending != null) {
+                    pendingQuickFolder = null
+                    onQuickFolderClick(pending)
+                }
+            }
+        }
         PrivilegedFs.onPermissionResult = { granted ->
             scope.launch {
                 PrivilegedFs.invalidateModeCache()
@@ -1371,7 +1385,7 @@ class AppState(private val context: Context) {
                 out.add(
                     TreeNode(
                         TreeNodeKind.Hint,
-                        "受系统限制 · 点击授权 Root / Shizuku 访问",
+                        "受系统限制 · 点击授权访问（无线调试 / Root / Shizuku）",
                         null,
                         dir.absolutePath,
                         depth,
@@ -1569,7 +1583,7 @@ class AppState(private val context: Context) {
                     out.add(
                         TreeNode(
                             TreeNodeKind.Hint,
-                            "受系统限制 · 点击授权 Root / Shizuku 访问",
+                            "受系统限制 · 点击授权访问（无线调试 / Root / Shizuku）",
                             null,
                             focus,
                             1,
@@ -1598,7 +1612,7 @@ class AppState(private val context: Context) {
                 out.add(
                     TreeNode(
                         TreeNodeKind.Hint,
-                        "受系统限制 · 点击授权 Root / Shizuku 访问",
+                        "受系统限制 · 点击授权访问（无线调试 / Root / Shizuku）",
                         null,
                         focus,
                         1,
@@ -1750,7 +1764,7 @@ class AppState(private val context: Context) {
         return primary != null && file.absolutePath == primary
     }
 
-    /** Try to enable Root / Shizuku access for Android/data & Android/obb. */
+    /** Try to enable Root / Shizuku / wireless-debugging ADB access for Android/data & Android/obb. */
     fun requestPrivilegedAccess() {
         if (PrivilegedFs.mode() != null) {
             toast("高权限访问已就绪（${PrivilegedFs.modeLabel()}）")
@@ -1772,7 +1786,20 @@ class AppState(private val context: Context) {
                 return
             }
         }
-        toast("Android/data 受系统限制：请安装并激活 Shizuku（或使用 Root 设备）")
+        privilegedDialog = true
+    }
+
+    /** 无线调试 / Shizuku 授权成功后刷新目录树。 */
+    fun onPrivilegedAccessGranted() {
+        PrivilegedFs.invalidateModeCache()
+        invalidateCaches()
+        refreshTree()
+        refreshQuickFoldersAsync()
+        val pending = pendingQuickFolder
+        if (pending != null) {
+            pendingQuickFolder = null
+            onQuickFolderClick(pending)
+        }
     }
 
     fun privilegedModeLabel(): String {
@@ -1965,7 +1992,7 @@ class AppState(private val context: Context) {
             }
             if (!accessible) {
                 if (PrivilegedFs.isRestricted(targetPath)) {
-                    return "受系统限制，请先授予 Root / Shizuku 权限：$targetPath"
+                    return "受系统限制，请先授权访问（无线调试 / Root / Shizuku）：$targetPath"
                 }
                 return "目录不存在或无法访问：$targetPath"
             }
@@ -2869,8 +2896,8 @@ class AppState(private val context: Context) {
                                 resolved = withContext(Dispatchers.IO) { resolveQuickFolderPath(q) }
                             }
                         } else {
-                            pendingQuickFolder = null
-                            toast("QQ/TIM 下载目录位于 Android/data，系统限制访问；请激活 Shizuku（或 Root）后再试")
+                            toast("QQ/TIM 下载目录位于 Android/data，请先用无线调试 / Root / Shizuku 授权")
+                            privilegedDialog = true
                             return@launch
                         }
                     } else {
@@ -3097,7 +3124,7 @@ class AppState(private val context: Context) {
             val restricted = PrivilegedFs.isRestricted(dirPath) || PrivilegedFs.isRestricted(targetPath)
             if (restricted) {
                 if (PrivilegedFs.mode() == null) {
-                    toast("需要 Root / Shizuku 授权才能写入此目录")
+                    toast("需要授权访问（无线调试 / Root / Shizuku）才能写入此目录")
                     return null
                 }
                 if (!PrivilegedFs.writeBytes(targetPath, ByteArray(0))) {
@@ -3172,7 +3199,7 @@ class AppState(private val context: Context) {
             val restricted = PrivilegedFs.isRestricted(dirPath) || PrivilegedFs.isRestricted(targetPath)
             val ok = if (restricted) {
                 if (PrivilegedFs.mode() == null) {
-                    toast("需要 Root / Shizuku 授权才能写入此目录")
+                    toast("需要授权访问（无线调试 / Root / Shizuku）才能写入此目录")
                     return null
                 }
                 PrivilegedFs.mkdirs(targetPath)
@@ -3269,7 +3296,7 @@ class AppState(private val context: Context) {
         val ok = try {
             if (restricted) {
                 if (PrivilegedFs.mode() == null) {
-                    toast("需要 Root / Shizuku 授权")
+                    toast("需要授权访问（无线调试 / Root / Shizuku）")
                     return false
                 }
                 PrivilegedFs.move(oldPath, newPath)
@@ -3333,7 +3360,7 @@ class AppState(private val context: Context) {
                 val restricted = PrivilegedFs.isRestricted(oldPath)
                 if (restricted) {
                     if (PrivilegedFs.mode() == null) {
-                        toast("需要 Root / Shizuku 授权")
+                        toast("需要授权访问（无线调试 / Root / Shizuku）")
                         return false
                     }
                     PrivilegedFs.delete(oldPath)
@@ -3885,7 +3912,7 @@ class AppState(private val context: Context) {
             return if (try { file.exists() } catch (e: Exception) { false }) file else null
         }
         if (PrivilegedFs.mode() == null) {
-            toast("需要 Root / Shizuku 授权")
+            toast("需要授权访问（无线调试 / Root / Shizuku）")
             return null
         }
         val bytes = try {
@@ -3983,7 +4010,7 @@ class AppState(private val context: Context) {
             val targetPath = target.absolutePath
             if (PrivilegedFs.isRestricted(targetPath)) {
                 if (PrivilegedFs.mode() == null) {
-                    toast("需要 Root / Shizuku 授权")
+                    toast("需要授权访问（无线调试 / Root / Shizuku）")
                     return
                 }
                 input.use { ins -> PrivilegedFs.writeBytes(targetPath, ins.readBytes()) }
@@ -4043,7 +4070,7 @@ class AppState(private val context: Context) {
             captureMediaReturnTarget()
             if (restricted) {
                 if (PrivilegedFs.mode() == null) {
-                    toast("需要 Root / Shizuku 授权才能打开此媒体文件")
+                    toast("需要授权访问（无线调试 / Root / Shizuku）才能打开此媒体文件")
                     return false
                 }
                 val bytes = try {
@@ -4086,7 +4113,7 @@ class AppState(private val context: Context) {
         }
         if (restricted) {
             if (PrivilegedFs.mode() == null) {
-                toast("Android/data 受系统限制：请授予 Root / Shizuku 访问权限")
+                toast("Android/data 受系统限制：请先授权访问（无线调试 / Root / Shizuku）")
                 return false
             }
             val bytes = try {

@@ -143,4 +143,7 @@ fun EndmceRoot(state: AppState) {
     if (state.allFilesGuideDialog && !state.allFilesGranted) {
         Android17PermissionGuideDialog(state, onDismiss = { state.allFilesGuideDialog = false })
     }
+    if (state.privilegedDialog) {
+        PrivilegedAccessDialog(state, onDismiss = { state.privilegedDialog = false })
+    }
 }

@@ -1,6 +1,7 @@
 package com.endmce.app.core
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -37,8 +38,16 @@ object PrivilegedFs {
     const val MODE_NONE = 0
     const val MODE_ROOT = 1
     const val MODE_SHIZUKU = 2
+    const val MODE_ADB = 3
 
     @Volatile var hostActivity: Activity? = null
+    @Volatile private var appCtx: Context? = null
+
+    /** 初始化应用上下文（EndmceApp.onCreate）：无线调试 ADB 自动重连需要。 */
+    fun attachContext(ctx: Context) {
+        appCtx = ctx.applicationContext
+        AdbShell.init(ctx)
+    }
 
     @Volatile private var rootChecked = false
     @Volatile private var rootAvailable = false
@@ -165,11 +174,18 @@ object PrivilegedFs {
                 modeCachedAt = now
                 return MODE_ROOT
             }
+            if (AdbShell.isConnected()) {
+                cachedMode = MODE_ADB
+                modeCachedAt = now
+                return MODE_ADB
+            }
             return null
         }
         val m = when {
             shizukuPermissionGranted() -> MODE_SHIZUKU
             checkRoot() -> MODE_ROOT
+            AdbShell.isConnected() -> MODE_ADB
+            appCtx != null && AdbShell.tryReconnect(appCtx!!) -> MODE_ADB
             else -> MODE_NONE
         }
         cachedMode = m
@@ -180,6 +196,7 @@ object PrivilegedFs {
     fun modeLabel(): String = when (cachedMode) {
         MODE_ROOT -> "Root"
         MODE_SHIZUKU -> "Shizuku"
+        MODE_ADB -> "无线调试"
         else -> "未授权"
     }
 
@@ -234,6 +251,10 @@ object PrivilegedFs {
 
     private fun exec(mode: Int, cmd: String, stdin: ByteArray? = null): ShellResult? {
         return try {
+            if (mode == MODE_ADB) {
+                val r = AdbShell.exec(cmd, stdin, 8000L) ?: return null
+                return ShellResult(r.code, r.out, r.err)
+            }
             if (mode == MODE_ROOT) {
                 val proc = ProcessBuilder("su", "-c", cmd).start()
                 execStreams(proc.inputStream, proc.errorStream, proc.outputStream, stdin) {
@@ -349,31 +370,37 @@ object PrivilegedFs {
 
     fun list(path: String): List<RemoteEntry>? {
         val m = mode() ?: return null
+        // Batched stat (single fork for all entries) + pure-shell loop + one final
+        // printf/base64: per-entry forks (stat/basename/base64/tr/printf) cost ~30 ms
+        // each on vivo, so a 100-entry directory took >8 s and timed out. Whole output
+        // is base64-wrapped at 4000 chars/line so adbd's PTY emits only a couple of
+        // packets instead of one per entry.
         val script = buildString {
             append("d=").append(shQuote(path)).append('\n')
             append("if [ ! -d \"\$d\" ]; then exit 2; fi\n")
-            append("for f in \"\$d\"/* \"\$d\"/.[!.]* \"\$d\"/..?*; do\n")
-            append("  [ -e \"\$f\" ] || continue\n")
-            append("  if [ -d \"\$f\" ]; then t=d; elif [ -f \"\$f\" ]; then t=f; else t=o; fi\n")
-            append("  s=\$(stat -c %s \"\$f\" 2>/dev/null || echo 0)\n")
-            append("  m=\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\n")
-            append("  b=\$(basename \"\$f\" | base64 | tr -d '\\n')\n")
-            append("  printf '%s\\t%s\\t%s\\t%s\\n' \"\$t\" \"\$s\" \"\$m\" \"\$b\"\n")
-            append("done")
+            append("stat -L -c '%F\t%s\t%Y\t%n' \"\$d\"/* \"\$d\"/.[!.]* \"\$d\"/..?* 2>/dev/null | {\n")
+            append("out=''\n")
+            append("while IFS='\t' read -r ft s m name; do\n")
+            append("  case \"\$ft\" in directory) t=d;; 'regular file') t=f;; *) t=o;; esac\n")
+            append("  out=\"\$out\$t\t\$s\t\$m\t\${name##*/}\n\"\n")
+            append("done\n")
+            append("printf '%s' \"\$out\"\n")
+            append("} | base64 -w 4000\n")
         }
         val res = exec(m, script) ?: return null
         if (res.code != 0) return null
-        val text = String(res.out, Charsets.UTF_8)
+        val b64 = String(res.out, Charsets.US_ASCII).filterNot { it.isWhitespace() }
+        val text = try {
+            if (b64.isEmpty()) "" else String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (_: Throwable) {
+            return null
+        }
         val out = ArrayList<RemoteEntry>()
         for (line in text.lineSequence()) {
             if (line.isEmpty()) continue
             val parts = line.split('\t')
             if (parts.size < 4) continue
-            val name = try {
-                String(Base64.decode(parts[3], Base64.DEFAULT), Charsets.UTF_8)
-            } catch (t: Throwable) {
-                continue
-            }
+            val name = parts[3]
             if (name.isEmpty() || name == "." || name == "..") continue
             val isDir = parts[0] == "d"
             val size = parts[1].toLongOrNull() ?: 0L
@@ -389,7 +416,8 @@ object PrivilegedFs {
         val script = buildString {
             append("p=").append(shQuote(path)).append('\n')
             append("if [ -d \"\$p\" ]; then printf 'd\\t'; elif [ -e \"\$p\" ]; then printf 'f\\t'; else exit 3; fi\n")
-            append("stat -c '%s\\t%Y' \"\$p\" 2>/dev/null || printf '0\\t0\\n'")
+            // 注意：Android toybox stat 不解析格式串里的 \t（会原样输出），用 printf 生成分隔符。
+            append("printf '%s\\t%s\\n' \"\$(stat -c %s \"\$p\" 2>/dev/null || echo 0)\" \"\$(stat -c %Y \"\$p\" 2>/dev/null || echo 0)\"")
         }
         val res = exec(m, script) ?: return null
         if (res.code != 0) return null
@@ -405,14 +433,39 @@ object PrivilegedFs {
 
     fun readBytes(path: String): ByteArray? {
         val m = mode() ?: return null
-        val res = exec(m, "cat -- " + shQuote(path)) ?: return null
-        return if (res.code == 0) res.out else null
+        // Base64 with long wrapped lines: avoids PTY newline translation and keeps the
+        // number of adbd WRTE packets small (one per 4000-char line instead of one per
+        // source line), so bigger restricted files don't take seconds to stream.
+        val res = exec(m, "base64 -w 4000 < " + shQuote(path) + " 2>/dev/null") ?: return null
+        if (res.code != 0) return null
+        val b64 = String(res.out, Charsets.US_ASCII).filterNot { it.isWhitespace() }
+        return try {
+            if (b64.isEmpty()) ByteArray(0) else Base64.decode(b64, Base64.DEFAULT)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun writeBytes(path: String, data: ByteArray): Boolean {
         val m = mode() ?: return false
-        val res = exec(m, "cat > " + shQuote(path), data) ?: return false
-        return res.code == 0
+        // ADB 走 exec: 服务字符串（base64 内联），按 64KB 分块避免超长 OPEN 包。
+        val chunkSize = 64 * 1024
+        if (data.size <= chunkSize) {
+            val res = exec(m, "cat > " + shQuote(path), data) ?: return false
+            return res.code == 0
+        }
+        var off = 0
+        var first = true
+        while (off < data.size) {
+            val n = minOf(chunkSize, data.size - off)
+            val chunk = data.copyOfRange(off, off + n)
+            val redir = if (first) ">" else ">>"
+            val res = exec(m, "cat $redir " + shQuote(path), chunk) ?: return false
+            if (res.code != 0) return false
+            off += n
+            first = false
+        }
+        return true
     }
 
     fun delete(path: String): Boolean {
