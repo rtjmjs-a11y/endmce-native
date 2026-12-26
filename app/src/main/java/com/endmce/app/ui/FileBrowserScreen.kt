@@ -641,8 +641,8 @@ private fun PathHeader(
                 icon = IconKind.Menu,
                 description = "打开位置与书签侧栏",
                 tint = Palette.TextHi,
-                size = 44.dp,
-                iconSize = 20.dp,
+                size = 40.dp,
+                iconSize = 18.dp,
                 onClick = onOpenDrawer,
             )
             if (editing) {
@@ -775,8 +775,8 @@ private fun PathHeader(
                     icon = IconKind.More,
                     description = if (hasUpdate) "更多操作（有可用更新）" else "更多操作",
                     tint = Palette.TextHi,
-                    size = 44.dp,
-                    iconSize = 20.dp,
+                    size = 40.dp,
+                    iconSize = 18.dp,
                     onClick = onOpenMenu,
                 )
                 UpdateDot(visible = hasUpdate)
@@ -793,7 +793,7 @@ private fun PathHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(20.dp)
-                    .padding(start = 54.dp, end = 52.dp),
+                    .padding(start = 50.dp, end = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FlatIcon(IconKind.Info, Palette.Danger, Modifier.size(11.dp))
