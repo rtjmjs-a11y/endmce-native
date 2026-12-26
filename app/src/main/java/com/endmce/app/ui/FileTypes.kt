@@ -60,6 +60,8 @@ fun fileTypeInfo(name: String): FileTypeInfo {
             FileTypeInfo("VID", Violet, IconKind.FileVideo)
         "mp3", "flac", "wav", "m4a", "ogg", "aac", "ape", "opus", "mid", "midi", "amr" ->
             FileTypeInfo("AUD", LightGreen, IconKind.FileAudio)
+        "tmx" -> FileTypeInfo("TMX", Gold, IconKind.FileConfig)
+        "tsx" -> FileTypeInfo("TSX", Cyan, IconKind.FileConfig)
         "apk", "apks", "xapk", "aab" -> FileTypeInfo("APK", Cyan, IconKind.FileApk)
         "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "jar" -> FileTypeInfo("ZIP", Yellow, IconKind.FileArchive)
         "pdf" -> FileTypeInfo("PDF", SoftRed, IconKind.FileDoc)

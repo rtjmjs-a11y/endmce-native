@@ -162,6 +162,11 @@ fun EditorScreen(state: AppState) {
     }
     val languages = remember { state.languages() }
     val rwFile = isModCodeFile(tab.path.ifEmpty { tab.title })
+    val isTmxFile = tab.path.endsWith(".tmx", ignoreCase = true) ||
+        tab.title.endsWith(".tmx", ignoreCase = true)
+    val endpixInstalled = remember(tab.path, tab.title) {
+        if (isTmxFile) state.isEndpixInstalled() else false
+    }
     val completionOn = state.rwCompletionEnabled && rwFile
     val assistOn = state.rwAssistEnabled
     val diagnosticsOn = state.rwDiagnosticsEnabled
@@ -1044,6 +1049,34 @@ fun EditorScreen(state: AppState) {
                         .padding(top = previewTop, end = 8.dp)
                         .width(150.dp),
                 )
+            }
+            // TMX 地图：装了 endpix 时在右上角显示「endpix 打开地图」入口。
+            if (isTmxFile && endpixInstalled) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 8.dp)
+                        .softBottomShadow(ShapeMedium, elevation = 8.dp, strong = true)
+                        .clip(ShapeMedium)
+                        .background(Palette.PanelHi)
+                        .border(1.dp, Palette.Line, ShapeMedium)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { state.launchEndpixOpenMap(tab.path, tab.title) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FlatIcon(IconKind.Export, Palette.Accent, Modifier.size(12.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "endpix 打开地图",
+                        color = Palette.TextHi,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 

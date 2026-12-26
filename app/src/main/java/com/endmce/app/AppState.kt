@@ -2515,6 +2515,87 @@ class AppState(private val context: Context) {
         }
     }
 
+    /**
+     * Open a TMX map in endpix (map editor). Works for local files, archive-virtual
+     * entries and privileged paths: the bytes are staged in the app cache and shared
+     * through endmce's FileProvider content URI (`loadUri`), with `loadPath` as a
+     * legacy fallback.
+     */
+    fun launchEndpixOpenMap(path: String, displayName: String? = null): Boolean {
+        if (!isEndpixInstalled()) {
+            toast("未安装 endpix")
+            return false
+        }
+        val name = displayName?.takeIf { it.isNotBlank() }
+            ?: File(path).name.ifBlank { "map.tmx" }
+        val safeName = sanitizeBridgeName(name)
+        val bytes: ByteArray? = try {
+            if (!ArchiveFs.isVirtual(path) && !PrivilegedFs.isRestricted(path)) {
+                val f = File(path)
+                if (f.isFile && f.canRead()) f.readBytes() else readPathBytes(path)
+            } else {
+                readPathBytes(path)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            toast("无法读取地图文件")
+            return false
+        }
+        val cacheDir = File(context.cacheDir, "endpix_map_bridge").apply { mkdirs() }
+        // Keep the original file name as the last path segment so endpix shows the
+        // real map name (FileProvider displayName = file name) without a timestamp prefix.
+        val stagingDir = File(cacheDir, System.currentTimeMillis().toString()).apply { mkdirs() }
+        val staging = File(stagingDir, safeName)
+        try {
+            staging.writeBytes(bytes)
+        } catch (e: Exception) {
+            toast("准备地图文件失败：${e.message}")
+            return false
+        }
+        var contentUri: Uri? = null
+        try {
+            contentUri = FileProvider.getUriForFile(
+                context, context.packageName + ".fileprovider", staging
+            )
+        } catch (_: Throwable) {
+        }
+        val endpixPkg = "com.endpix.nativeapp"
+        if (contentUri != null) {
+            try {
+                context.grantUriPermission(endpixPkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            val cutoff = System.currentTimeMillis() - 3L * 24 * 3600 * 1000
+            cacheDir.listFiles()?.forEach {
+                if (it.absolutePath != stagingDir.absolutePath && it.lastModified() < cutoff) {
+                    if (it.isDirectory) it.deleteRecursively() else it.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val intent = Intent().apply {
+            setClassName(endpixPkg, "com.endpix.nativeapp.MainActivity")
+            putExtra("loadPath", staging.absolutePath)
+            contentUri?.let { putExtra("loadUri", it.toString()) }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (contentUri != null) {
+                clipData = ClipData.newUri(context.contentResolver, "endmce_map", contentUri)
+                data = contentUri
+            }
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            toast("未安装 endpix 或无法打开")
+            false
+        }
+    }
+
     /** Open the built-in single-layer lightweight image editor for the current image. */
     fun openLightImageEditor(): Boolean {
         if (mediaReadOnly) {
