@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+        applyHighRefreshRate()
         setContent {
             val state = remember {
                 AppState(applicationContext).also { s ->
@@ -90,8 +91,55 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    /**
+     * Request the highest refresh-rate display mode (same physical resolution) so
+     * scrolling, drawing and animations run at the screen's max Hz instead of the
+     * system's 60 Hz default. On Android 15+ also opt out of the UI power-savings
+     * frame-rate throttling and request the frame rate on the decor view.
+     */
+    private fun applyHighRefreshRate() {
+        try {
+            val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val modes = display?.supportedModes ?: return
+            if (modes.isEmpty()) return
+            val current = display.mode
+            val sameRes = modes.filter {
+                it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
+            }
+            val candidates = if (sameRes.isNotEmpty()) sameRes else modes.toList()
+            val best = candidates.maxByOrNull { it.refreshRate } ?: return
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != best.modeId || lp.preferredRefreshRate != best.refreshRate) {
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                try {
+                    window.setFrameRateBoostOnTouchEnabled(true)
+                } catch (_: Throwable) {
+                }
+                try {
+                    window.setFrameRatePowerSavingsBalanced(false)
+                } catch (_: Throwable) {
+                }
+                try {
+                    window.decorView.setRequestedFrameRate(best.refreshRate)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyHighRefreshRate()
         // Returning from the "all files access" settings page refreshes the tree.
         appState?.onAppResume()
         pendingBgToast?.let { msg ->
