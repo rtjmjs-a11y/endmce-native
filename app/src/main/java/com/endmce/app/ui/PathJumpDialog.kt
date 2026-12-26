@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,9 +46,13 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.endmce.app.AppState
@@ -69,6 +76,11 @@ private data class JumpPreview(
     val audioFile: File? = null,
     val probe: AudioConvert.Probe? = null,
     val textSnippet: String? = null,
+    /** Complete text for the scrollable preview and the 「复制文本」 action. */
+    val fullText: String? = null,
+    val textLines: Int = 0,
+    /** True for .ini/.template/.txt: show inline code annotations (代码注释) in preview. */
+    val textIni: Boolean = false,
     val error: String? = null,
 )
 
@@ -86,6 +98,10 @@ fun PathJumpDialog(
     onJump: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
+    try {
+        RwCompletion.ensureLoaded(ctx)
+    } catch (_: Throwable) {
+    }
     val resolved = info.path
     var preview by remember(rawLink, resolved) { mutableStateOf<JumpPreview?>(null) }
     var loading by remember(rawLink, resolved) { mutableStateOf(resolved != null) }
@@ -154,7 +170,7 @@ fun PathJumpDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(184.dp)
+                .height(if (preview?.kind == "text") 300.dp else 184.dp)
                 .clip(ShapeMedium)
                 .background(Palette.Ink)
                 .border(1.dp, Palette.Line, ShapeMedium),
@@ -177,7 +193,7 @@ fun PathJumpDialog(
                     text = "正在加载预览…",
                     sub = null,
                 )
-                p == null || p.error != null && p.bitmap == null && p.audioFile == null && p.textSnippet == null ->
+                p == null || p.error != null && p.bitmap == null && p.audioFile == null && p.fullText == null && p.textSnippet == null ->
                     PreviewMessage(
                         icon = IconKind.FileUnknown,
                         text = p?.error ?: "无法生成预览",
@@ -186,7 +202,8 @@ fun PathJumpDialog(
                 p.kind == "image" && p.bitmap != null -> ImagePreviewContent(p)
                 p.kind == "audio" -> AudioPreviewContent(p)
                 p.kind == "video" && p.bitmap != null -> VideoPreviewContent(p)
-                p.kind == "text" && p.textSnippet != null -> TextPreviewContent(p.textSnippet)
+                p.kind == "text" && p.fullText != null -> TextPreviewContent(p.fullText, p.textIni)
+                p.kind == "text" && p.textSnippet != null -> TextPreviewContent(p.textSnippet, false)
                 else -> PreviewMessage(
                     icon = previewKindIcon(p.kind),
                     text = p.error ?: "此类型暂无预览",
@@ -229,9 +246,25 @@ fun PathJumpDialog(
         Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            preview?.fullText?.let { text ->
+                FlatTextButton(
+                    text = "复制文本",
+                    onClick = {
+                        try {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("text", text))
+                            state.toast("已复制文件文本")
+                        } catch (_: Throwable) {
+                            state.toast("复制失败")
+                        }
+                    },
+                    color = Palette.Accent,
+                    container = Palette.PanelHi,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             FlatTextButton(
                 text = "复制路径",
                 onClick = {
@@ -243,14 +276,14 @@ fun PathJumpDialog(
                 color = Palette.TextHi,
                 container = Palette.PanelHi,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.weight(1f))
             FlatTextButton(
                 text = "取消",
                 onClick = onDismiss,
                 color = Palette.TextHi,
                 container = Palette.PanelHi,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             FlatTextButton(
                 text = if (resolved != null) "跳转" else "无法跳转",
                 onClick = { resolved?.let { onJump(it) } },
@@ -377,20 +410,80 @@ private fun VideoPreviewContent(p: JumpPreview) {
 }
 
 @Composable
-private fun TextPreviewContent(snippet: String) {
-    Column(
-        Modifier
+private fun TextPreviewContent(text: String, showAnnotations: Boolean) {
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
+    val ctx = remember(text, showAnnotations) {
+        if (showAnnotations) {
+            try {
+                RwAnnotations.scanContext(text)
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+    }
+    val block = remember(text, showAnnotations) {
+        buildAnnotatedString {
+            val lines = text.split('\n')
+            for ((li, rawLine) in lines.withIndex()) {
+                val line = rawLine.removeSuffix("\r")
+                val trimmed = line.trim()
+                val isComment = trimmed.startsWith("#") || trimmed.startsWith(";") || trimmed.startsWith("//")
+                when {
+                    isComment -> withStyle(SpanStyle(color = Palette.TextLow, fontStyle = FontStyle.Italic)) {
+                        append(line)
+                    }
+                    trimmed.startsWith("[") && trimmed.contains(']') ->
+                        withStyle(SpanStyle(color = Palette.TextHi, fontWeight = FontWeight.Bold)) {
+                            append(line)
+                        }
+                    else -> {
+                        val sep = line.indexOfFirst { it == ':' || it == '=' }
+                        if (sep > 0 && line.substring(0, sep).trim().isNotEmpty()) {
+                            withStyle(SpanStyle(color = Palette.Cyan)) { append(line.substring(0, sep + 1)) }
+                            withStyle(SpanStyle(color = Palette.TextHi)) { append(line.substring(sep + 1)) }
+                        } else {
+                            withStyle(SpanStyle(color = Palette.TextMid)) { append(line) }
+                        }
+                    }
+                }
+                if (showAnnotations && trimmed.isNotEmpty() && !isComment) {
+                    val ann = try {
+                        RwAnnotations.describe(line, ctx).substringBefore("·").trim()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (ann.isNotEmpty()) {
+                        append("\n")
+                        withStyle(
+                            SpanStyle(
+                                color = Palette.TextLow,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                fontStyle = FontStyle.Normal,
+                            ),
+                        ) {
+                            append("  $ann")
+                        }
+                    }
+                }
+                if (li != lines.lastIndex) append("\n")
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .verticalScroll(vScroll)
+            .horizontalScroll(hScroll)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(
-            text = snippet,
-            color = Palette.TextMid,
-            fontSize = 9.5.sp,
-            lineHeight = 14.sp,
+            text = block,
+            fontSize = 10.sp,
+            lineHeight = 14.5.sp,
             fontFamily = FontFamily.Monospace,
-            maxLines = 10,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
         )
     }
 }
@@ -570,7 +663,7 @@ private fun previewSummary(p: JumpPreview): String {
             parts.add(size)
             parts.joinToString(" · ")
         }
-        "text" -> "文本 · $size"
+        "text" -> "文本 · ${if (p.textLines > 0) "${p.textLines} 行 · " else ""}$size"
         else -> "文件 · $size"
     }
 }
@@ -683,13 +776,21 @@ private fun loadJumpPreview(ctx: Context, state: AppState, resolved: String, raw
             )
         }
         else -> {
-            val bytes = if (size in 0L..(256L * 1024L)) state.readPathBytes(resolved) else null
+            val maxRead = 2L * 1024L * 1024L
+            val bytes = if (size in 0L..maxRead) state.readPathBytes(resolved) else null
             if (bytes != null) {
                 val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
-                val snippet = text.lineSequence().take(10).joinToString("\n") { line ->
-                    if (line.length > 110) line.take(110) + "…" else line
-                }
-                JumpPreview("text", bytes.size.toLong(), textSnippet = snippet)
+                val lineCount = text.count { it == '\n' } + 1
+                val isIni = ext == "ini" || ext == "template" || ext == "txt"
+                JumpPreview(
+                    kind = "text",
+                    size = bytes.size.toLong(),
+                    fullText = text,
+                    textLines = lineCount,
+                    textIni = isIni,
+                )
+            } else if (size > maxRead) {
+                JumpPreview("other", size, error = "文件较大（> 2 MB），暂不预览全文")
             } else {
                 JumpPreview("other", size)
             }

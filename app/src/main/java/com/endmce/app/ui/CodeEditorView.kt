@@ -255,6 +255,7 @@ class CodeEditorView(context: Context) : View(context) {
     private var macroCtx: RwDocContext? = null
     private var macroCtxRevision = -1L
     private val rootLinkRegex = Regex("(?i)(?<![A-Za-z0-9_])(ROOT|CORE|SHARED):([^\\s,;\"'<>|\\]\\)}]+)")
+    private val copyFromLineRegex = Regex("^\\s*copyFrom\\s*[:=]\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val composingBorderPaint = Paint().apply {
         color = Palette.Accent.toArgb()
         style = Paint.Style.STROKE
@@ -881,6 +882,8 @@ class CodeEditorView(context: Context) : View(context) {
         val rawEnd: Int,
         val rawLink: String,
         val relative: String,
+        /** True for relative path tokens in `[core] copyFrom: base.ini, other.ini`. */
+        val isCopyFrom: Boolean = false,
     )
 
     private class DisplayLine(
@@ -948,15 +951,61 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun parseRootLinks(raw: String): List<RootLink> {
-        if (!raw.contains("ROOT:", ignoreCase = true) &&
-            !raw.contains("CORE:", ignoreCase = true) &&
-            !raw.contains("SHARED:", ignoreCase = true)
-        ) return emptyList()
         val out = ArrayList<RootLink>()
-        for (m in rootLinkRegex.findAll(raw)) {
-            val rel = m.groupValues[2]
-            if (rel.isNotEmpty()) {
-                out.add(RootLink(m.range.first, m.range.last + 1, m.value, rel))
+        if (raw.contains("ROOT:", ignoreCase = true) ||
+            raw.contains("CORE:", ignoreCase = true) ||
+            raw.contains("SHARED:", ignoreCase = true)
+        ) {
+            for (m in rootLinkRegex.findAll(raw)) {
+                val rel = m.groupValues[2]
+                if (rel.isNotEmpty()) {
+                    out.add(RootLink(m.range.first, m.range.last + 1, m.value, rel))
+                }
+            }
+        }
+        // [core] copyFrom: base.ini, extra.ini — relative file tokens are long-pressable too
+        // (ROOT:/CORE:/SHARED: tokens were already picked up above).
+        val cf = copyFromLineRegex.matchEntire(raw)
+        if (cf != null) {
+            val valueStart = cf.groups[1]?.range?.first ?: return out
+            val value = raw.substring(valueStart)
+            var idx = 0
+            val len = value.length
+            while (idx <= len) {
+                var comma = value.indexOf(',', idx)
+                if (comma < 0) comma = len
+                var ts = idx
+                var te = comma
+                while (ts < te && value[ts].isWhitespace()) ts++
+                while (te > ts && value[te - 1].isWhitespace()) te--
+                if (te - ts >= 2 &&
+                    ((value[ts] == '"' && value[te - 1] == '"') || (value[ts] == '\'' && value[te - 1] == '\''))
+                ) {
+                    ts++
+                    te--
+                }
+                var token = value.substring(ts, te)
+                val hash = token.indexOf('#')
+                if (hash >= 0) token = token.substring(0, hash).trim()
+                val t = token.trim()
+                val upper = t.uppercase()
+                if (t.isNotEmpty() &&
+                    upper != "NONE" && upper != "IGNORE" && upper != "NULL" &&
+                    !upper.startsWith("ROOT:") && !upper.startsWith("CORE:") && !upper.startsWith("SHARED:")
+                ) {
+                    // Recompute offset in case token was trimmed after cutting a comment.
+                    val relInChunk = value.substring(ts, te)
+                    val tokenAt = relInChunk.indexOf(t)
+                    if (tokenAt >= 0) {
+                        val absStart = valueStart + ts + tokenAt
+                        val absEnd = absStart + t.length
+                        if (out.none { it.rawStart == absStart && it.rawEnd == absEnd }) {
+                            out.add(RootLink(absStart, absEnd, t, t, isCopyFrom = true))
+                        }
+                    }
+                }
+                if (comma >= len) break
+                idx = comma + 1
             }
         }
         return out
@@ -4073,7 +4122,16 @@ class CodeEditorView(context: Context) : View(context) {
         val targetCell = if (cellF <= 0f) 0 else (cellF + 0.5f).toInt()
         val dispIdx = lowerBoundCells(dl.cellAt, targetCell).coerceIn(0, dl.display.length)
         val rawCol = dl.dispToRaw[dispIdx.coerceIn(0, dl.dispToRaw.size - 1)]
-        return dl.rootLinks.firstOrNull { rawCol in it.rawStart until it.rawEnd }
+        val lk = dl.rootLinks.firstOrNull { rawCol in it.rawStart until it.rawEnd } ?: return null
+        if (lk.isCopyFrom) {
+            // Only [core] copyFrom references files; turret_*/leg_* copyFrom values are numbers/names.
+            val sec = rwDocContext?.sectionAtLine(lineNo)
+            if (sec != null && sec != "core") return null
+            if (sec == null &&
+                !lk.rawLink.contains('.') && !lk.rawLink.contains('/') && !lk.rawLink.contains('\\')
+            ) return null
+        }
+        return lk
     }
 
     /** Animation section name for a long-pressed line in engineering mode, if underlined. */
