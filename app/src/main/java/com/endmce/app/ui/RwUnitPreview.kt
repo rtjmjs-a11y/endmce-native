@@ -133,6 +133,10 @@ data class RwAnimationSpec(
     val hasKeyFrames: Boolean,
     val duration: Float,
     val isBuiltin: Boolean,
+    /** 原游戏 LegModule.onUpdate 程序化腿部步态（移动时驱动腿） */
+    val proceduralLegWalk: Boolean = false,
+    /** 程序化步态时身体/腿部关键帧轨道的循环时长（0=使用 duration） */
+    val loopTracksDuration: Float = 0f,
 )
 
 /** Parsed graphics/core definition of the current RW unit INI. */
@@ -179,6 +183,9 @@ data class RwUnitPreviewSpec(
     val targetHeightDrift: Float,
     val heightChangeRate: Float,
     val moveSpeed: Float,
+    val moveAccelerationSpeed: Float,
+    val moveDecelerationSpeed: Float,
+    val moveSlidingMode: Boolean,
     val turrets: List<RwTurretSpec>,
     val legs: List<RwLegSpec>,
     val animations: List<RwAnimationSpec>,
@@ -414,6 +421,9 @@ object RwUnitPreview {
         val targetHeightDrift = floatVal(value(movement, "targetHeightDrift"), if (isAir) 1.5f else 0f)
         val heightChangeRate = floatVal(value(movement, "heightChangeRate"), -1f)
         val moveSpeed = floatVal(value(movement, "moveSpeed"), 1f) * globalScale
+        val moveAccelerationSpeed = floatVal(value(movement, "moveAccelerationSpeed"), 1f) * globalScale
+        val moveDecelerationSpeed = floatVal(value(movement, "moveDecelerationSpeed"), 1f) * globalScale
+        val moveSlidingMode = boolVal(value(movement, "moveSlidingMode"), false)
         val isFixedFiring = boolVal(value(attackSec, "isFixedFiring"), false)
 
         // ---------------------------------------------------------------- turrets
@@ -674,6 +684,50 @@ object RwUnitPreview {
             if (a != null) animations.add(a)
         }
 
+        // 原游戏 LegModule：腿部单位移动时由程序化步态驱动（而非 INI 关键帧）。
+        // 给 moving 动画打上 proceduralLegWalk；没有 moving 帧的腿单位补一个虚拟 moving 步态动画。
+        if (legSpecs.isNotEmpty()) {
+            var hasMoveWalk = false
+            for (i in animations.indices) {
+                val a = animations[i]
+                val isMove = a.name.equals("moving", true) ||
+                    a.actionTypes.any { it == "move" || it == "moving" }
+                if (isMove) {
+                    hasMoveWalk = true
+                    val loopDur = if (a.hasKeyFrames && a.duration > 0f) a.duration else 0f
+                    animations[i] = a.copy(
+                        proceduralLegWalk = true,
+                        loopTracksDuration = loopDur,
+                        duration = max(240f, a.duration),
+                        hasKeyFrames = true,
+                    )
+                }
+            }
+            if (!hasMoveWalk) {
+                animations.add(
+                    0,
+                    RwAnimationSpec(
+                        name = "moving",
+                        sectionName = "[graphics] · LegModule 步态",
+                        actionTypes = emptyList(),
+                        start = 0,
+                        end = -1,
+                        speed = 40f,
+                        pingPong = false,
+                        scaleStart = 1f,
+                        scaleEnd = 1f,
+                        direction = null,
+                        tracks = emptyList(),
+                        hasKeyFrames = true,
+                        duration = 240f,
+                        isBuiltin = true,
+                        proceduralLegWalk = true,
+                        loopTracksDuration = 0f,
+                    ),
+                )
+            }
+        }
+
         val unitName = c("name")?.trim().orEmpty()
         return RwUnitPreviewSpec(
             fileKey = currentFile,
@@ -717,6 +771,9 @@ object RwUnitPreview {
             targetHeightDrift = targetHeightDrift,
             heightChangeRate = heightChangeRate,
             moveSpeed = moveSpeed,
+            moveAccelerationSpeed = moveAccelerationSpeed,
+            moveDecelerationSpeed = moveDecelerationSpeed,
+            moveSlidingMode = moveSlidingMode,
             turrets = turretSpecs,
             legs = legSpecs,
             animations = animations,

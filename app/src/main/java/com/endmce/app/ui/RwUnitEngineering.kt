@@ -1,5 +1,6 @@
 package com.endmce.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -57,7 +62,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -87,6 +94,7 @@ private fun resolveAnimationName(data: RwUnitPreviewData, raw: String?): String?
 private fun animationLabel(a: RwAnimationSpec): String {
     val tags = ArrayList<String>()
     if (a.isBuiltin) tags.add("内置")
+    if (a.proceduralLegWalk) tags.add("LegModule步态")
     if (a.actionTypes.isNotEmpty()) tags.add(a.actionTypes.joinToString("/"))
     if (a.duration > 0f) tags.add("${a.duration.roundToInt()}t")
     return if (tags.isEmpty()) a.name else "${a.name} · ${tags.joinToString(" ")}"
@@ -146,6 +154,8 @@ fun RwUnitEngineeringDialog(
     val density = LocalDensity.current.density
     var version by remember(data) { mutableIntStateOf(0) }
     var selected by remember(data) { mutableStateOf<String?>(null) }
+    var turretWindow by remember(data) { mutableStateOf(false) }
+    var turretSel by remember(data) { mutableIntStateOf(spec.mainTurretIndex.coerceAtLeast(0)) }
     val initialAnimName = remember(data, initialAnimation) { resolveAnimationName(data, initialAnimation) }
     var tab by remember(data) { mutableStateOf(if (initialAnimName != null) "anim" else "parts") }
 
@@ -231,7 +241,15 @@ fun RwUnitEngineeringDialog(
             } else {
                 time = 0f
             }
-            scene.tick(dtTicks, anim, time, moveActive, hoverActive, turretIdleActive)
+            scene.tick(
+                dtTicks,
+                anim,
+                time,
+                moveActive,
+                hoverActive,
+                turretIdleActive,
+                scrubWalk = explicit != null && explicit.proceduralLegWalk,
+            )
             version++
         }
     }
@@ -252,9 +270,10 @@ fun RwUnitEngineeringDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (turretWindow) turretWindow = false else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        Box(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -288,6 +307,26 @@ fun RwUnitEngineeringDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                FlatChip(
+                    text = "炮塔窗口",
+                    mono = false,
+                    accent = Palette.Warning,
+                    enabled = spec.turrets.isNotEmpty(),
+                ) {
+                    val s = selected
+                    val rawPick = (UnitPreviewKeys.muzzleIndex(s ?: "") ?: UnitPreviewKeys.turretIndex(s ?: ""))
+                        ?: spec.mainTurretIndex
+                    val pick = if (rawPick in spec.turrets.indices && data.turrets[rawPick].bitmap != null) {
+                        rawPick
+                    } else {
+                        spec.turrets.indices.firstOrNull { data.turrets[it].bitmap != null && !spec.turrets[it].invisible }
+                            ?: spec.turrets.indices.firstOrNull { data.turrets[it].bitmap != null }
+                            ?: rawPick
+                    }
+                    turretSel = pick.coerceIn(0, max(0, spec.turrets.size - 1))
+                    turretWindow = true
+                }
+                Spacer(Modifier.width(6.dp))
                 FlatChip("收起", mono = false, onClick = onDismiss)
                 Spacer(Modifier.width(6.dp))
                 FlatChip("退出", mono = false, accent = Palette.Danger, onClick = onExit)
@@ -514,7 +553,8 @@ fun RwUnitEngineeringDialog(
                         val sel = selected
                         if (sel == null) {
                             Text(
-                                "在构成中选中图片，或直接在画布上点选/拖动；可调本体/影子/背图/炮塔/腿，以及开火点 barrelX/Y/Height。",
+                                "在构成中选中图片，或直接在画布上点选/拖动；可调本体/影子/背图/炮塔/腿，以及开火点 barrelX/Y/Height。" +
+                                    "炮塔开火点与炮塔参数建议点顶部「炮塔窗口」在独立窗口调整。",
                                 color = Palette.TextMid,
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp,
@@ -583,7 +623,7 @@ fun RwUnitEngineeringDialog(
                                 showCenter = !showCenter
                             }
                             Spacer(Modifier.width(5.dp))
-                            FlatChip("绑定", selected = showBindings, mono = false) {
+                            FlatChip("节点绑定", selected = showBindings, mono = false) {
                                 showBindings = !showBindings
                             }
                             Spacer(Modifier.width(5.dp))
@@ -631,8 +671,8 @@ fun RwUnitEngineeringDialog(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "移动：播放 move 动画 + 腿部步态模拟（LegModule 逻辑）；炮塔闲置：idleSpin/idleSweep；" +
-                                "悬浮：targetHeight/z（当前单位 targetHeight=${fmt1(spec.targetHeight)}, drift=${fmt1(spec.targetHeightDrift)}, ${spec.movementType.ifBlank { "GROUND" }}）。",
+                            "移动：原游戏 moveAnimation 帧 + LegModule.onUpdate 步态（moveAccelerationSpeed 起步、足目标/抬腿/相邻腿限制）；" +
+                                "炮塔闲置：idleSpin/idleSweep；悬浮：targetHeight/z（当前单位 targetHeight=${fmt1(spec.targetHeight)}, drift=${fmt1(spec.targetHeightDrift)}, ${spec.movementType.ifBlank { "GROUND" }}）。",
                             color = Palette.TextLow,
                             fontSize = 9.sp,
                             lineHeight = 12.sp,
@@ -732,6 +772,14 @@ fun RwUnitEngineeringDialog(
                                 Spacer(Modifier.height(4.dp))
                                 Text("轨道", color = Palette.TextLow, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.height(2.dp))
+                                if (anim.tracks.isEmpty()) {
+                                    Text(
+                                        if (anim.proceduralLegWalk) "无关键帧轨道：腿部步态由原游戏 LegModule 程序化生成" else "无关键帧轨道",
+                                        color = Palette.TextLow,
+                                        fontSize = 9.sp,
+                                        lineHeight = 12.sp,
+                                    )
+                                }
                                 val shown = anim.tracks.take(14)
                                 for (t in shown) {
                                     Text(
@@ -744,6 +792,17 @@ fun RwUnitEngineeringDialog(
                                 }
                                 if (anim.tracks.size > shown.size) {
                                     Text("… 其余 ${anim.tracks.size - shown.size} 条轨道", color = Palette.TextLow, fontSize = 9.sp)
+                                }
+                                if (anim.proceduralLegWalk) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        "移动步态：取自原游戏 LegModule.onUpdate（当前 ${fmt1(animTime)}t = ${fmt1(animTime / 60f)}s；" +
+                                            "起步加速/落脚抬腿/相邻腿限制）；关键帧轨道" +
+                                            (if (anim.loopTracksDuration > 0f) "每 ${fmt1(anim.loopTracksDuration)}t 循环" else "无") + "。",
+                                        color = Palette.Cyan,
+                                        fontSize = 9.sp,
+                                        lineHeight = 12.sp,
+                                    )
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -765,6 +824,17 @@ fun RwUnitEngineeringDialog(
                     }
                 }
             }
+        }
+        if (turretWindow) {
+            TurretAdjustOverlay(
+                data = data,
+                scene = scene,
+                version = version,
+                initialIndex = turretSel,
+                onChanged = { version++ },
+                onClose = { turretWindow = false },
+            )
+        }
         }
     }
 }
@@ -825,10 +895,24 @@ private fun componentDetail(data: RwUnitPreviewData, scene: UnitPreviewScene, ke
             l.drawOverBody -> "drawOverBody"
             else -> "常规(本体下)"
         }
+        val f = if (spec.lockLegRotationWithMainTurret) RwUnitRenderer.mainTurretAngle(scene) else scene.rotation
+        val rad = Math.toRadians(f.toDouble())
+        val cs = cos(rad).toFloat()
+        val sn = sin(rad).toFloat()
+        val attX = l.attachY * cs - l.attachX * sn
+        val attY = cs * l.attachX + sn * l.attachY
+        val restX = cs * l.positionY - sn * l.positionX
+        val restY = cs * l.positionX + sn * l.positionY
+        val f11 = l.targetHeight - (if (!l.targetHeightRelative) scene.z else 0f)
+        val neighbours = if (l.neighbourIndices.isEmpty()) "无" else l.neighbourIndices.joinToString(" ") {
+            "#${it + 1} ${spec.legs.getOrNull(it)?.name ?: ""}"
+        }
         return buildString {
             append("$kind · ${l.name}  x=${fmt2(l.positionX)} y=${fmt2(l.positionY)}  attach=(${fmt2(l.attachX)}, ${fmt2(l.attachY)})\n")
-            append("层级=$layer  足=(${fmt1(st.currentX + adj.x)}, ${fmt1(st.currentY + adj.y - st.height - scene.z)})  ")
-            append("height=${fmt2(st.height)}  legDir=${fmt2(st.legDirection)}  Δ(${fmt1(adj.x)}, ${fmt1(adj.y)})")
+            append("层级=$layer  height=${fmt2(st.height)}  legDir=${fmt2(st.legDirection)}  Δ(${fmt1(adj.x)}, ${fmt1(adj.y)})\n")
+            append("节点: 附着A=(${fmt1(attX)},${fmt1(attY)}) → 足F=(${fmt1(st.currentX + adj.x)}, ${fmt1(st.currentY + adj.y - st.height - scene.z)})\n")
+            append("静息R=(${fmt1(restX + adj.x)},${fmt1(restY + adj.y - scene.z)})  目标T=(${fmt1(st.targetX + adj.x)},${fmt1(st.targetY + adj.y - f11 - scene.z)})\n")
+            append("邻居绑定: $neighbours  stepping=${st.stepping}  速度=${fmt2(scene.currentSpeed)}")
         }
     }
     return when (key) {
@@ -846,5 +930,480 @@ private fun componentDetail(data: RwUnitPreviewData, scene: UnitPreviewScene, ke
             "背图 · ${spec.backRaw.ifBlank { "未设置" }}  alwaysFull=${spec.backAlwaysFull}  中心=(${fmt1(adj.x)}, ${fmt1(-scene.z + adj.y)})  Δ(${fmt1(adj.x)}, ${fmt1(adj.y)})"
         }
         else -> key
+    }
+}
+
+
+@Composable
+private fun TurretParamRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    accent: Color,
+    onValue: (Float) -> Unit,
+    onStep: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "$label ${fmt2(value)}",
+            color = Palette.TextHi,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            modifier = Modifier.width(112.dp),
+        )
+        FlatChip("-", mono = true) { onStep(-step) }
+        Spacer(Modifier.width(3.dp))
+        FlatChip("+", mono = true) { onStep(step) }
+        Spacer(Modifier.width(4.dp))
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValue,
+            valueRange = range,
+            modifier = Modifier.weight(1f).height(28.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = Palette.TextHi,
+                activeTrackColor = accent.copy(alpha = 0.78f),
+                inactiveTrackColor = Palette.PanelActive,
+            ),
+        )
+    }
+}
+
+/**
+ * 炮塔独立调整窗口（工程模式内覆盖层）：
+ *  - 单独显示当前炮塔图像（炮塔基点居中）+ 炮塔朝向/炮口线/可拖动开火点；
+ *  - 调整 barrelX / barrelY / barrelHeight、炮塔朝向与炮塔 ΔX/ΔY；
+ *  - 支持炮塔切换、双指缩放/平移/双击复位、重置开火点/炮塔。
+ */
+@Composable
+private fun TurretAdjustOverlay(
+    data: RwUnitPreviewData,
+    scene: UnitPreviewScene,
+    version: Int,
+    initialIndex: Int,
+    onChanged: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val spec = data.spec
+    val density = LocalDensity.current.density
+    if (spec.turrets.isEmpty()) return
+    var idx by remember(data) { mutableIntStateOf(initialIndex.coerceIn(0, spec.turrets.size - 1)) }
+    val view = remember(data) { PreviewViewState() }
+    val t = spec.turrets.getOrElse(idx) { spec.turrets[0] }
+    BackHandler { onClose() }
+
+    fun fitView() {
+        val bmp = data.turrets.getOrNull(idx)?.bitmap
+        val ts = data.turretImageScale
+        val half = max(
+            max(
+                if (bmp != null) max(bmp.width, bmp.height).toFloat() * ts * 0.55f else 18f,
+                max(abs(t.barrelX), abs(t.barrelY)) + 12f,
+            ),
+            30f,
+        )
+        val w = view.viewW
+        val h = view.viewH
+        if (w > 1f && h > 1f) {
+            view.zoom = (minOf(w, h) * 0.42f / half).coerceIn(0.2f, 40f)
+            view.panX = 0f
+            view.panY = 0f
+            view.fitted = true
+        }
+    }
+
+    LaunchedEffect(idx, view.viewW, view.viewH) {
+        if (view.viewW > 1f && view.viewH > 1f) fitView()
+    }
+
+    fun screenToWorld(pos: Offset): Offset {
+        val z = view.zoom.coerceAtLeast(0.0001f)
+        return Offset(
+            (pos.x - view.viewW * 0.5f - view.panX) / z,
+            (pos.y - view.viewH * 0.5f - view.panY) / z,
+        )
+    }
+
+    val adj = scene.muzzleOffset(idx)
+    val bx = t.barrelX + adj.x
+    val by = t.barrelY + adj.y
+    val bh = t.barrelHeight + scene.muzzleHeightOffset(idx)
+    val tAdj = scene.offset(UnitPreviewKeys.turret(idx))
+    val angleNow = RwUnitRenderer.isolatedTurretAngle(scene, idx)
+    val angleNorm = ((angleNow % 360f) + 360f) % 360f
+    val angleLocked = spec.isFixedFiring
+    val parentName = spec.turrets.getOrNull(t.attachedToIndex)?.name ?: "本体"
+    val muzzleWorld = RwUnitRenderer.computeMuzzle(scene, idx)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Palette.Ink)
+            .padding(bottom = 88.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(Palette.Panel)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconBadge(IconKind.Desktop, Palette.Warning, size = 24.dp, iconSize = 14.dp)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "炮塔调整窗口",
+                    color = Palette.TextHi,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                Text(
+                    "${spec.unitName.ifBlank { "未命名单位" }} · 独立窗口 · 炮塔 ${idx + 1}/${spec.turrets.size} · 开火点 barrelX/Y/Height",
+                    color = Palette.TextLow,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FlatChip("关闭", mono = false, accent = Palette.Warning, onClick = onClose)
+        }
+
+        val selectorState = rememberLazyListState()
+        LaunchedEffect(idx) {
+            selectorState.animateScrollToItem(idx.coerceIn(0, max(0, spec.turrets.size - 1)))
+        }
+        LazyRow(
+            state = selectorState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            itemsIndexed(spec.turrets) { i, tt ->
+                val tags = buildString {
+                    if (i == spec.mainTurretIndex) append(" · 主")
+                    if (tt.invisible) append(" · 隐")
+                    if (tt.attachedToIndex in spec.turrets.indices) append(" · 子")
+                }
+                FlatChip(
+                    text = "炮塔 ${tt.name}$tags",
+                    selected = idx == i,
+                    mono = false,
+                    accent = Palette.Warning,
+                ) {
+                    idx = i
+                    view.fitted = false
+                    onChanged()
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color(0xFF1E2228))
+                .onSizeChanged { sz ->
+                    view.viewW = sz.width.toFloat()
+                    view.viewH = sz.height.toFloat()
+                    if (!view.fitted && view.viewW > 1f) fitView()
+                }
+                .pointerInput(data, idx) {
+                    var lastTapTime = 0L
+                    var lastTapPos = Offset.Zero
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var mode = 0
+                        var dragMuzzle = false
+                        var lastPos = down.position
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                mode = 2
+                                val zoomChange = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                view.transform(centroid, pan, zoomChange, 0.2f, 40f)
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                val ch = pressed[0]
+                                val pos = ch.position
+                                if (mode == 0) {
+                                    if ((pos - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                        mode = 1
+                                        val w = screenToWorld(down.position)
+                                        val m = RwUnitRenderer.isolatedTurretMuzzle(scene, idx)
+                                        val threshold = max(12f, 28f / view.zoom.coerceAtLeast(0.01f))
+                                        dragMuzzle = hypot(w.x - m[0], w.y - m[1]) <= threshold
+                                        lastPos = down.position
+                                    }
+                                } else if (mode == 1) {
+                                    val delta = pos - lastPos
+                                    if (delta != Offset.Zero) {
+                                        if (dragMuzzle) {
+                                            val z = view.zoom.coerceAtLeast(0.0001f)
+                                            val wdx = delta.x / z
+                                            val wdy = delta.y / z
+                                            val ang = RwUnitRenderer.isolatedTurretAngle(scene, idx)
+                                            val rr = Math.toRadians(ang.toDouble())
+                                            val cc = cos(rr).toFloat()
+                                            val ss = sin(rr).toFloat()
+                                            scene.addMuzzleLocal(idx, -ss * wdx + cc * wdy, cc * wdx + ss * wdy)
+                                            onChanged()
+                                        } else {
+                                            view.panBy(delta.x, delta.y)
+                                        }
+                                        ch.consume()
+                                    }
+                                    lastPos = pos
+                                }
+                            }
+                        }
+                        if (mode == 0) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapTime in 1..340 &&
+                                (down.position - lastTapPos).getDistance() < 48f * density
+                            ) {
+                                fitView()
+                                lastTapTime = 0L
+                                onChanged()
+                            } else {
+                                lastTapTime = now
+                                lastTapPos = down.position
+                            }
+                        }
+                    }
+                },
+        ) {
+            ComposeCanvas(Modifier.fillMaxSize()) {
+                val v = version
+                drawPreviewCheckerboard()
+                if (view.viewW > 1f && view.zoom > 0f) {
+                    RwUnitRenderer.drawIsolatedTurret(
+                        drawContext.canvas.nativeCanvas,
+                        data,
+                        scene,
+                        idx,
+                        size.width,
+                        size.height,
+                        view.zoom,
+                        view.panX,
+                        view.panY,
+                        density,
+                    )
+                }
+            }
+            val bmp = data.turrets.getOrNull(idx)?.bitmap
+            if (bmp == null) {
+                Text(
+                    "此炮塔没有独立图像" + if (t.invisible) "（invisible）" else "",
+                    color = Palette.TextLow,
+                    fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 24.dp),
+                )
+            }
+            Text(
+                text = "炮塔 ${t.name} · 角度 ${angleNow.roundToInt()}° · 挂载 $parentName" +
+                    (if (t.invisible) " · 隐藏" else "") + " · Δ仅预览",
+                color = Palette.TextMid,
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 8.dp, top = 6.dp)
+                    .clip(ShapeSmall)
+                    .background(Palette.Panel.copy(alpha = 0.8f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 8.dp)
+                    .clip(ShapeSmall)
+                    .background(Palette.PanelHi.copy(alpha = 0.9f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        fitView()
+                        onChanged()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("复位视图", color = Palette.TextHi, fontSize = 10.sp)
+            }
+            Text(
+                text = "双指缩放/平移 · 拖动黄色开火点调整 · 双击复位",
+                color = Palette.TextLow,
+                fontSize = 8.5.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 8.dp, bottom = 5.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Palette.Panel)
+                .heightIn(max = 300.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = buildString {
+                    append("开火点  barrelX=${fmt2(bx)} (Δ${fmt2(adj.x)})  barrelY=${fmt2(by)} (Δ${fmt2(adj.y)})  barrelHeight=${fmt2(bh)} (Δ${fmt2(scene.muzzleHeightOffset(idx))})\n")
+                    append("原点 barrelX=${fmt2(t.barrelX)} barrelY=${fmt2(t.barrelY)} barrelHeight=${fmt2(t.barrelHeight)}  枪口世界=(${fmt1(muzzleWorld[0])}, ${fmt1(muzzleWorld[1])})")
+                },
+                color = Palette.TextHi,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "炮塔朝向 ${angleNow.roundToInt()}°",
+                    color = Palette.TextMid,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.width(8.dp))
+                Slider(
+                    value = angleNorm,
+                    enabled = !angleLocked,
+                    onValueChange = {
+                        scene.turretAngles[idx] = it
+                        onChanged()
+                    },
+                    valueRange = 0f..360f,
+                    modifier = Modifier.weight(1f).height(28.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Palette.Warning,
+                        activeTrackColor = Palette.Warning,
+                        inactiveTrackColor = Palette.LineStrong,
+                    ),
+                )
+                Spacer(Modifier.width(5.dp))
+                FlatChip("0°", mono = true) {
+                    scene.turretAngles[idx] = 0f
+                    onChanged()
+                }
+                Spacer(Modifier.width(4.dp))
+                FlatChip("90°", mono = true) {
+                    scene.turretAngles[idx] = 90f
+                    onChanged()
+                }
+            }
+            if (angleLocked) {
+                Text("isFixedFiring：炮塔朝向跟随单位朝向", color = Palette.TextLow, fontSize = 9.sp)
+            }
+            val bXRange = (t.barrelX - 80f).coerceAtMost(-80f)..(t.barrelX + 80f).coerceAtLeast(80f)
+            val bYRange = (t.barrelY - 80f).coerceAtMost(-80f)..(t.barrelY + 80f).coerceAtLeast(80f)
+            val bHRange = (t.barrelHeight - 60f).coerceAtMost(-60f)..(t.barrelHeight + 80f).coerceAtLeast(80f)
+            TurretParamRow(
+                label = "开火点 bX",
+                value = bx,
+                range = bXRange,
+                step = 1f,
+                accent = Palette.Danger,
+                onValue = { v ->
+                    scene.setMuzzleLocal(idx, v - t.barrelX, scene.muzzleOffset(idx).y)
+                    onChanged()
+                },
+                onStep = { d ->
+                    scene.addMuzzleLocal(idx, d, 0f)
+                    onChanged()
+                },
+            )
+            TurretParamRow(
+                label = "开火点 bY",
+                value = by,
+                range = bYRange,
+                step = 1f,
+                accent = Palette.Danger,
+                onValue = { v ->
+                    scene.setMuzzleLocal(idx, scene.muzzleOffset(idx).x, v - t.barrelY)
+                    onChanged()
+                },
+                onStep = { d ->
+                    scene.addMuzzleLocal(idx, 0f, d)
+                    onChanged()
+                },
+            )
+            TurretParamRow(
+                label = "开火点 bH",
+                value = bh,
+                range = bHRange,
+                step = 1f,
+                accent = Palette.Danger,
+                onValue = { v ->
+                    scene.setMuzzleHeight(idx, v - t.barrelHeight)
+                    onChanged()
+                },
+                onStep = { d ->
+                    scene.addMuzzleHeight(idx, d)
+                    onChanged()
+                },
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "炮塔 ΔX=${fmt2(tAdj.x)} ΔY=${fmt2(tAdj.y)}",
+                    color = Palette.TextMid,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.width(6.dp))
+                FlatChip("-X", mono = true) {
+                    scene.addOffset(UnitPreviewKeys.turret(idx), -1f, 0f)
+                    onChanged()
+                }
+                Spacer(Modifier.width(4.dp))
+                FlatChip("+X", mono = true) {
+                    scene.addOffset(UnitPreviewKeys.turret(idx), 1f, 0f)
+                    onChanged()
+                }
+                Spacer(Modifier.width(4.dp))
+                FlatChip("-Y", mono = true) {
+                    scene.addOffset(UnitPreviewKeys.turret(idx), 0f, -1f)
+                    onChanged()
+                }
+                Spacer(Modifier.width(4.dp))
+                FlatChip("+Y", mono = true) {
+                    scene.addOffset(UnitPreviewKeys.turret(idx), 0f, 1f)
+                    onChanged()
+                }
+                Spacer(Modifier.width(6.dp))
+                FlatChip("重置开火点", mono = false, accent = Palette.Danger) {
+                    scene.resetComponent(UnitPreviewKeys.muzzle(idx))
+                    onChanged()
+                }
+                Spacer(Modifier.width(4.dp))
+                FlatChip("重置炮塔", mono = false, accent = Palette.Warning) {
+                    scene.resetComponent(UnitPreviewKeys.turret(idx))
+                    onChanged()
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "说明：开火点在炮塔局部坐标（barrelX/barrelY/barrelHeight）按炮塔朝向旋转；拖动黄色准星或滑条/± 调整（Δ 仅预览，不改 INI）。",
+                color = Palette.TextLow,
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+            )
+        }
     }
 }

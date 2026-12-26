@@ -128,10 +128,12 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
     val adjustments = LinkedHashMap<String, RwOffset>()
     /** Preview-only local barrelX/barrelY offsets for firing positions (`muzzle:i`). */
     val muzzleAdjust = HashMap<Int, RwOffset>()
+    private val muzzleHeightAdjust = HashMap<Int, Float>()
 
     // Movement/leg simulation state.
     var unitX = 0f
     var unitY = 0f
+    var currentSpeed = 0f
     private var prevLegX = 0f
     private var prevLegY = 0f
     private var prevLegZ = 0f
@@ -170,14 +172,34 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         o.y += dBarrelY
     }
 
+    fun setMuzzleLocal(i: Int, dBarrelX: Float, dBarrelY: Float) {
+        val o = muzzleAdjust.getOrPut(i) { RwOffset() }
+        o.x = dBarrelX
+        o.y = dBarrelY
+    }
+
+    fun muzzleHeightOffset(i: Int): Float = muzzleHeightAdjust[i] ?: 0f
+
+    fun addMuzzleHeight(i: Int, dHeight: Float) {
+        muzzleHeightAdjust[i] = muzzleHeightOffset(i) + dHeight
+    }
+
+    fun setMuzzleHeight(i: Int, dHeight: Float) {
+        muzzleHeightAdjust[i] = dHeight
+    }
+
     fun resetAdjustments() {
         adjustments.clear()
         muzzleAdjust.clear()
+        muzzleHeightAdjust.clear()
     }
 
     fun resetComponent(key: String) {
         adjustments.remove(key)
-        UnitPreviewKeys.muzzleIndex(key)?.let { muzzleAdjust.remove(it) }
+        UnitPreviewKeys.muzzleIndex(key)?.let {
+            muzzleAdjust.remove(it)
+            muzzleHeightAdjust.remove(it)
+        }
     }
 
     fun resetTurrets() {
@@ -190,6 +212,7 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
 
     /** Source `rebuildLegStates` → `resetLegs()` (LegModule.onUpdate with f = 0). */
     fun resetLegs() {
+        currentSpeed = 0f
         val f = if (spec.lockLegRotationWithMainTurret) {
             turretAngles.getOrElse(spec.mainTurretIndex) { rotation }
         } else rotation
@@ -233,9 +256,10 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         animationScale = 1f
         activeDirection = anim?.direction ?: spec.directionSettings
         if (anim == null) return
+        val trackTime = trackSampleTime(anim, time)
         for (track in anim.tracks) {
             if (track.keys.isEmpty()) continue
-            val v = track.sample(time)
+            val v = track.sample(trackTime)
             when (track.type) {
                 RwAnimTrackType.FRAME -> animationFrame = v.toInt().coerceIn(0, spec.frameCount - 1)
                 RwAnimTrackType.SCALE -> animationScale = if (v > 0f) v else 1f
@@ -259,9 +283,10 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         var frame = spec.defaultFrame
         var scale = 1f
         if (anim != null) {
+            val trackTime = trackSampleTime(anim, time)
             for (track in anim.tracks) {
                 if (track.keys.isEmpty()) continue
-                val v = track.sample(time)
+                val v = track.sample(trackTime)
                 when (track.type) {
                     RwAnimTrackType.FRAME ->
                         frame = v.toInt().coerceIn(0, spec.frameCount - 1)
@@ -297,6 +322,14 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         }
     }
 
+    private fun trackSampleTime(anim: RwAnimationSpec, time: Float): Float {
+        if (anim.proceduralLegWalk && anim.loopTracksDuration > 0f) {
+            val d = anim.loopTracksDuration
+            return ((time % d) + d) % d
+        }
+        return time
+    }
+
     /**
      * One 60 Hz game tick: hover height, turret idle, leg simulation (LegModule.onUpdate)
      * and then animation application (CustomUnit.update calls animationState.update last).
@@ -308,6 +341,7 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
         moveActive: Boolean,
         hoverActive: Boolean,
         turretIdleActive: Boolean,
+        scrubWalk: Boolean = false,
     ) {
         val f = dtTicks.coerceIn(0f, 4f)
         if (f <= 0f) return
@@ -353,19 +387,54 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
             }
         }
 
-        // ---- legs
-        var dx = 0f
-        var dy = 0f
-        if (moveActive && spec.moveSpeed != 0f) {
-            val ang = Math.toRadians(rotation.toDouble())
-            dx = (cos(ang) * spec.moveSpeed * f).toFloat()
-            dy = (sin(ang) * spec.moveSpeed * f).toFloat()
-            unitX += dx
-            unitY += dy
+        // ---- legs (source: CombatUnit movement accel/decel → LegModule.onUpdate)
+        if (scrubWalk && anim != null && anim.proceduralLegWalk) {
+            simulateLegWalk(animTime)
+        } else {
+            val step = stepMove(f, moveActive)
+            updateLegs(f, step[0], step[1], moveActive)
         }
-        updateLegs(f, dx, dy, moveActive)
 
         applyAnimationFull(anim, animTime)
+    }
+
+    /** Source CombatUnit.update movement: currentSpeed approaches 1/0 with moveAcceleration/DecelerationSpeed. */
+    private fun stepMove(f: Float, wantMove: Boolean): FloatArray {
+        val target = if (wantMove) 1f else 0f
+        if (spec.moveSlidingMode) {
+            currentSpeed = target
+        } else if (currentSpeed < target) {
+            currentSpeed = approach(currentSpeed, target, spec.moveAccelerationSpeed * f)
+        } else if (currentSpeed > target) {
+            currentSpeed = approach(currentSpeed, target, spec.moveDecelerationSpeed * f)
+        }
+        if (currentSpeed == 0f || spec.moveSpeed == 0f) return floatArrayOf(0f, 0f)
+        val ang = Math.toRadians(rotation.toDouble())
+        val dist = spec.moveSpeed * currentSpeed * f
+        val dx = (cos(ang) * dist).toFloat()
+        val dy = (sin(ang) * dist).toFloat()
+        unitX += dx
+        unitY += dy
+        return floatArrayOf(dx, dy)
+    }
+
+    /**
+     * Deterministic replay of original game LegModule walking from rest over [tTicks] ticks
+     * (for animation-editor timeline scrubbing / procedural moving animation).
+     */
+    fun simulateLegWalk(tTicks: Float) {
+        if (legs.isEmpty()) return
+        unitX = 0f
+        unitY = 0f
+        resetLegs()
+        currentSpeed = 0f
+        var rem = tTicks.coerceIn(0f, 1200f)
+        while (rem > 0.0001f) {
+            val f = if (rem > 1f) 1f else rem
+            val step = stepMove(f, true)
+            updateLegs(f, step[0], step[1], true)
+            rem -= f
+        }
     }
 
     private fun updateLegs(f: Float, stepDx: Float, stepDy: Float, moveActive: Boolean) {
@@ -385,10 +454,10 @@ class UnitPreviewScene(val data: RwUnitPreviewData) {
 
         var vx = 0f
         var vy = 0f
-        if (moveActive && spec.moveSpeed != 0f) {
+        if (spec.moveSpeed != 0f && currentSpeed != 0f) {
             val ang = Math.toRadians(rotation.toDouble())
-            vx = (cos(ang) * spec.moveSpeed * 15f).toFloat()
-            vy = (sin(ang) * spec.moveSpeed * 15f).toFloat()
+            vx = (cos(ang) * spec.moveSpeed * currentSpeed * 15f).toFloat()
+            vy = (sin(ang) * spec.moveSpeed * currentSpeed * 15f).toFloat()
             val d2 = vx * vx + vy * vy
             if (d2 > 0f) {
                 val mag = min(240f * d2, 15f)
@@ -595,6 +664,22 @@ object RwUnitRenderer {
         pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
     }
     private val fillPaint2 = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
+    private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+    }
+    private val tagBgPaint = Paint().apply { style = Paint.Style.FILL }
+
+    private fun drawTag(c: Canvas, text: String, left: Float, top: Float, color: Int, opts: RenderOpts, emphasis: Boolean) {
+        val ts = (if (emphasis) 10f else 8.5f) * opts.density
+        tagTextPaint.textSize = ts
+        tagTextPaint.color = color
+        val w = tagTextPaint.measureText(text)
+        val padX = 2.4f * opts.density
+        val padY = 1.1f * opts.density
+        tagBgPaint.color = 0xD9161616.toInt()
+        c.drawRect(left, top, left + w + padX * 2f, top + ts + padY * 2f, tagBgPaint)
+        c.drawText(text, left + padX, top + padY + ts * 0.86f, tagTextPaint)
+    }
 
     private fun rad(deg: Float): Double = Math.toRadians(deg.toDouble())
     private fun deg(rad: Double): Float = Math.toDegrees(rad).toFloat()
@@ -653,7 +738,7 @@ object RwUnitRenderer {
         val s = sin(r).toFloat()
         val mx = base[0] + c * by - s * bx
         val my = base[1] + s * by + c * bx
-        val mz = base[2] + t.barrelHeight
+        val mz = base[2] + t.barrelHeight + scene.muzzleHeightOffset(index)
         return floatArrayOf(mx, my - mz - scene.z)
     }
 
@@ -1088,24 +1173,230 @@ object RwUnitRenderer {
             c.drawLine(bx, by, mx, my, dashedPaint)
             dashedPaint.pathEffect = null
         }
-        // leg attach → foot links
-        for (i in data.legs.indices) {
-            val ls = data.legs[i].spec
-            if (ls.hidden) continue
-            val st = scene.legs[i]
-            val adj = scene.offset(UnitPreviewKeys.leg(i))
-            val fx = sx(opts, st.currentX + adj.x)
-            val fy = sy(opts, st.currentY + adj.y - st.height - scene.z)
-            val att = legAttachWorld(scene, ls)
-            val ax = sx(opts, att[0])
-            val ay = sy(opts, att[1])
-            strokePaint.color = 0xAA8EE5E5.toInt()
-            strokePaint.strokeWidth = lw
-            strokePaint.pathEffect = null
-            c.drawLine(ax, ay, fx, fy, strokePaint)
-            fillPaint2.color = 0xFF8EE5E5.toInt()
-            c.drawCircle(ax, ay, px(opts, 2.5f), fillPaint2)
+        // leg node bindings (attach / rest / target / foot / neighbour links; LegModule semantics)
+        if (data.legs.isNotEmpty()) {
+            val unitAngle = if (spec.lockLegRotationWithMainTurret) mainTurretAngle(scene) else scene.rotation
+            val ur = rad(unitAngle)
+            val ucos = cos(ur).toFloat()
+            val usin = sin(ur).toFloat()
+            fun bodyPoint(lx: Float, ly: Float): FloatArray =
+                floatArrayOf(ucos * ly - usin * lx, ucos * lx + usin * ly)
+            // neighbour bindings between rest nodes (LegArmConfig.neighbourIndices)
+            for (i in data.legs.indices) {
+                val ls = data.legs[i].spec
+                if (ls.hidden) continue
+                val adjI = scene.offset(UnitPreviewKeys.leg(i))
+                val restI = bodyPoint(ls.positionX, ls.positionY)
+                for (j in ls.neighbourIndices) {
+                    if (j <= i || j !in data.legs.indices) continue
+                    val other = data.legs[j].spec
+                    if (other.hidden) continue
+                    val adjJ = scene.offset(UnitPreviewKeys.leg(j))
+                    val restJ = bodyPoint(other.positionX, other.positionY)
+                    val hi = opts.selectedKey == UnitPreviewKeys.leg(i) || opts.selectedKey == UnitPreviewKeys.leg(j)
+                    val nx1 = sx(opts, restI[0] + adjI.x)
+                    val ny1 = sy(opts, restI[1] + adjI.y - scene.z)
+                    val nx2 = sx(opts, restJ[0] + adjJ.x)
+                    val ny2 = sy(opts, restJ[1] + adjJ.y - scene.z)
+                    dashedPaint.color = if (hi) 0xFFD0A8F2.toInt() else 0x99A888F2.toInt()
+                    dashedPaint.strokeWidth = (if (hi) 1.8f else 1.05f) * opts.density
+                    dashedPaint.pathEffect = DashPathEffect(floatArrayOf(px(opts, 4f), px(opts, 3f)), 0f)
+                    c.drawLine(nx1, ny1, nx2, ny2, dashedPaint)
+                    if (hi) {
+                        drawTag(c, "邻 L${j + 1}", (nx1 + nx2) * 0.5f + px(opts, 3f), (ny1 + ny2) * 0.5f - px(opts, 12f), 0xFFD0A8F2.toInt(), opts, false)
+                    }
+                }
+            }
+            dashedPaint.pathEffect = null
+            val ox0 = sx(opts, 0f)
+            val oy0 = sy(opts, 0f)
+            for (i in data.legs.indices) {
+                val ls = data.legs[i].spec
+                if (ls.hidden) continue
+                val st = scene.legs[i]
+                val key = UnitPreviewKeys.leg(i)
+                val sel = opts.selectedKey == key
+                val adj = scene.offset(key)
+                val rest = bodyPoint(ls.positionX, ls.positionY)
+                val attach = bodyPoint(ls.attachX, ls.attachY)
+                val restX = sx(opts, rest[0] + adj.x)
+                val restY = sy(opts, rest[1] + adj.y - scene.z)
+                val ax = sx(opts, attach[0])
+                val ay = sy(opts, attach[1])
+                val fx = sx(opts, st.currentX + adj.x)
+                val fy = sy(opts, st.currentY + adj.y - st.height - scene.z)
+                val f11 = ls.targetHeight - (if (!ls.targetHeightRelative) scene.z else 0f)
+                val tx = sx(opts, st.targetX + adj.x)
+                val ty = sy(opts, st.targetY + adj.y - f11 - scene.z)
+                val elw = (if (sel) 2.1f else 1.15f) * opts.density
+                val mainCol = if (sel) 0xFFFFE066.toInt() else 0xCC8EE5E5.toInt()
+                // origin → attach node (dotted, low alpha)
+                dashedPaint.color = if (sel) 0xCC8EE5E5.toInt() else 0x558EE5E5.toInt()
+                dashedPaint.strokeWidth = max(1f, 1.0f * opts.density)
+                dashedPaint.pathEffect = DashPathEffect(floatArrayOf(px(opts, 3f), px(opts, 3f)), 0f)
+                c.drawLine(ox0, oy0, ax, ay, dashedPaint)
+                dashedPaint.pathEffect = null
+                // attach → foot binding (leg image stretch endpoints in LegModule.drawLegs)
+                strokePaint.color = mainCol
+                strokePaint.strokeWidth = elw
+                strokePaint.pathEffect = null
+                c.drawLine(ax, ay, fx, fy, strokePaint)
+                // foot → target step vector
+                if (hypot(tx - fx, ty - fy) > px(opts, 2.5f)) {
+                    dashedPaint.color = if (st.stepping) 0xCCFF8A30.toInt() else 0x778EE5E5.toInt()
+                    dashedPaint.strokeWidth = max(1f, 1.05f * opts.density)
+                    dashedPaint.pathEffect = DashPathEffect(floatArrayOf(px(opts, 4f), px(opts, 3f)), 0f)
+                    c.drawLine(fx, fy, tx, ty, dashedPaint)
+                    dashedPaint.pathEffect = null
+                }
+                // rest position node (rotated diamond)
+                fillPaint2.color = if (sel) 0xFFFFE066.toInt() else 0xCC42C8C8.toInt()
+                val rr = px(opts, if (sel) 3.4f else 2.5f)
+                c.save()
+                c.translate(restX, restY)
+                c.rotate(45f)
+                c.drawRect(-rr, -rr, rr, rr, fillPaint2)
+                c.restore()
+                // attach node
+                fillPaint2.color = mainCol
+                c.drawCircle(ax, ay, px(opts, if (sel) 4.0f else 2.8f), fillPaint2)
+                strokePaint.color = 0xFF101214.toInt()
+                strokePaint.strokeWidth = max(1f, 1.1f * opts.density)
+                c.drawCircle(ax, ay, px(opts, if (sel) 5.7f else 4.1f), strokePaint)
+                // foot node (ring + cross)
+                strokePaint.color = mainCol
+                strokePaint.strokeWidth = elw
+                c.drawCircle(fx, fy, px(opts, if (sel) 4.6f else 3.1f), strokePaint)
+                c.drawLine(fx - px(opts, 6f), fy, fx + px(opts, 6f), fy, strokePaint)
+                c.drawLine(fx, fy - px(opts, 6f), fx, fy + px(opts, 6f), strokePaint)
+                // target node
+                strokePaint.color = if (st.stepping) 0xFFFF8A30.toInt() else 0xAA8EE5E5.toInt()
+                strokePaint.strokeWidth = max(1f, 1.2f * opts.density)
+                c.drawCircle(tx, ty, px(opts, if (sel) 3.3f else 2.2f), strokePaint)
+                // node labels
+                if (sel) {
+                    val tagA = if (ls.isLeg) "附着 A${i + 1}" else "附着 B${i + 1}"
+                    drawTag(c, tagA, ax + px(opts, 6f), ay - px(opts, 16f), 0xFFFFE066.toInt(), opts, true)
+                    val restTag = "静息 R${i + 1}"
+                    tagTextPaint.textSize = 8.5f * opts.density
+                    val restTw = tagTextPaint.measureText(restTag) + 4.8f * opts.density
+                    drawTag(c, restTag, restX - restTw - px(opts, 4f), restY - px(opts, 5f), 0xFF8EE5E5.toInt(), opts, false)
+                    drawTag(c, "目标 T${i + 1}", tx + px(opts, 5f), ty - px(opts, 15f), if (st.stepping) 0xFFFF8A30.toInt() else 0xFF8EE5E5.toInt(), opts, false)
+                    drawTag(c, "足 F${i + 1}", fx + px(opts, 6f), fy + px(opts, 3f), 0xFFFFE066.toInt(), opts, false)
+                    if (ls.neighbourIndices.isNotEmpty()) {
+                        val names = ls.neighbourIndices.joinToString(",") { "L${it + 1}" }
+                        drawTag(c, "邻居 $names", ax + px(opts, 6f), ay + px(opts, 6f), 0xFFD0A8F2.toInt(), opts, false)
+                    }
+                } else {
+                    // 多个腿附着点重合时错开标签，避免只看到最后一个
+                    val lx = if (i % 2 == 0) ax + px(opts, 5f) else ax - px(opts, 27f)
+                    val ly = ay + px(opts, -14f + (i / 2) * 12f)
+                    drawTag(c, if (ls.isLeg) "L${i + 1}" else "B${i + 1}", lx, ly, 0xFF8EE5E5.toInt(), opts, false)
+                }
+            }
         }
+    }
+
+    // ------------------------------------------------------ isolated turret window
+
+    /** Turret muzzle position relative to the turret mount (world orientation, height excluded). */
+    fun isolatedTurretMuzzle(scene: UnitPreviewScene, index: Int): FloatArray {
+        val spec = scene.spec
+        val t = spec.turrets.getOrNull(index) ?: return floatArrayOf(0f, 0f)
+        val adj = scene.muzzleOffset(index)
+        val bx = t.barrelX + adj.x
+        val by = t.barrelY + adj.y
+        val ang = isolatedTurretAngle(scene, index)
+        val r = rad(ang)
+        val cs = cos(r).toFloat()
+        val sn = sin(r).toFloat()
+        return floatArrayOf(cs * by - sn * bx, sn * by + cs * bx)
+    }
+
+    fun isolatedTurretAngle(scene: UnitPreviewScene, index: Int): Float {
+        val spec = scene.spec
+        return if (spec.isFixedFiring) scene.rotation else scene.turretAngles.getOrElse(index) { 0f }
+    }
+
+    /** Draw one turret isolated in its own window (mount at origin) with barrel / fire point overlays. */
+    fun drawIsolatedTurret(
+        c: Canvas,
+        data: RwUnitPreviewData,
+        scene: UnitPreviewScene,
+        index: Int,
+        viewW: Float,
+        viewH: Float,
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        density: Float,
+    ) {
+        val spec = data.spec
+        val t = spec.turrets.getOrNull(index) ?: return
+        val bmp = data.turrets.getOrNull(index)?.bitmap
+        val originX = viewW * 0.5f + panX
+        val originY = viewH * 0.5f + panY
+        val z = zoom.coerceAtLeast(0.0001f)
+        val ang = isolatedTurretAngle(scene, index)
+        if (bmp != null) {
+            val ts = data.turretImageScale
+            c.save()
+            c.translate(originX, originY)
+            c.scale(z, z)
+            c.rotate(ang + 90f)
+            if (ts != 1f) c.scale(ts, ts)
+            bmpPaint.alpha = if (t.invisible) 110 else 255
+            val hw = bmp.width * 0.5f
+            val hh = bmp.height * 0.5f
+            val offX = t.imageDrawOffsetX
+            val offY = t.imageDrawOffsetY
+            c.drawBitmap(
+                bmp,
+                Rect(0, 0, bmp.width, bmp.height),
+                RectF(-hw - offX, -hh - offY, hw - offX, hh - offY),
+                bmpPaint,
+            )
+            bmpPaint.alpha = 255
+            c.restore()
+        }
+        val m = isolatedTurretMuzzle(scene, index)
+        val ox = originX
+        val oy = originY
+        val mx = ox + m[0] * z
+        val my = oy + m[1] * z
+        val dist = hypot(m[0], m[1]) * z
+        if (dist > 4f) {
+            dashedPaint.color = 0x66FF7B7B.toInt()
+            dashedPaint.strokeWidth = max(1f, 1.2f * density)
+            dashedPaint.pathEffect = DashPathEffect(floatArrayOf(6f * density, 5f * density), 0f)
+            c.drawCircle(ox, oy, dist, dashedPaint)
+            dashedPaint.pathEffect = null
+        }
+        strokePaint.color = 0xCCFF7B7B.toInt()
+        strokePaint.strokeWidth = 2.2f * density
+        strokePaint.pathEffect = null
+        c.drawLine(ox, oy, mx, my, strokePaint)
+        strokePaint.color = 0xFF42C8C8.toInt()
+        strokePaint.strokeWidth = 1.6f * density
+        c.drawCircle(ox, oy, 5.5f * density, strokePaint)
+        c.drawLine(ox - 9f * density, oy, ox + 9f * density, oy, strokePaint)
+        c.drawLine(ox, oy - 9f * density, ox, oy + 9f * density, strokePaint)
+        val mr = 9f * density
+        strokePaint.color = 0xFFFFE066.toInt()
+        strokePaint.strokeWidth = 2.2f * density
+        c.drawCircle(mx, my, mr, strokePaint)
+        c.drawLine(mx - mr * 1.5f, my, mx + mr * 1.5f, my, strokePaint)
+        c.drawLine(mx, my - mr * 1.5f, mx, my + mr * 1.5f, strokePaint)
+        val tagOpts = RenderOpts(
+            viewW = viewW,
+            viewH = viewH,
+            zoom = z,
+            panX = panX,
+            panY = panY,
+            density = density,
+        )
+        drawTag(c, "开火点", mx + 12f * density, my - 22f * density, 0xFFFFE066.toInt(), tagOpts, false)
+        drawTag(c, "炮塔基点", ox + 10f * density, oy + 4f * density, 0xFF42C8C8.toInt(), tagOpts, false)
     }
 
     private fun drawMuzzles(c: Canvas, scene: UnitPreviewScene, opts: RenderOpts) {
@@ -1433,7 +1724,20 @@ fun RwUnitPreviewPanel(
                 val p = ticks % (dur * 2f)
                 if (p > dur) dur * 2f - p else p
             } else ticks % dur
-            scene.applyAnimationLight(panelAnim, tt)
+            if (panelAnim.proceduralLegWalk) {
+                // 腿部单位预演：原游戏 LegModule 步态 + moving 帧（腿部单位需要移动动画）
+                scene.tick(
+                    0.96f,
+                    panelAnim,
+                    tt,
+                    moveActive = true,
+                    hoverActive = false,
+                    turretIdleActive = false,
+                    scrubWalk = false,
+                )
+            } else {
+                scene.applyAnimationLight(panelAnim, tt)
+            }
             panelFrame = scene.animationFrame
             sceneVersion++
         }
