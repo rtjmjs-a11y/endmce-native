@@ -35,6 +35,7 @@ import com.endmce.app.core.GameApkSample
 import com.endmce.app.core.NativeBridge
 import com.endmce.app.core.PrivilegedFs
 import com.endmce.app.core.RemoteEntry
+import com.endmce.app.ui.BackgroundStore
 import com.endmce.app.ui.BrowserHub
 import com.endmce.app.ui.MediaThumbnails
 import com.endmce.app.ui.RwCompletion
@@ -502,6 +503,10 @@ class AppState(private val context: Context) {
             BrowserHub.onAppBackground()
         } catch (_: Throwable) {
         }
+        try {
+            BackgroundStore.setForeground(false)
+        } catch (_: Throwable) {
+        }
         draftDebounceJob?.cancel()
         scheduleRecoveryNow(waitMs = 650)
     }
@@ -774,6 +779,10 @@ class AppState(private val context: Context) {
     fun onAppResume() {
         try {
             BrowserHub.onAppResume()
+        } catch (_: Throwable) {
+        }
+        try {
+            BackgroundStore.setForeground(true)
         } catch (_: Throwable) {
         }
         PrivilegedFs.invalidateModeCache()

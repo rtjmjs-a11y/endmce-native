@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
 import com.endmce.app.core.PrivilegedFs
+import com.endmce.app.ui.BackgroundStore
 import com.endmce.app.ui.BrowserHub
 import com.endmce.app.ui.EndmceRoot
 
@@ -17,10 +18,12 @@ class MainActivity : ComponentActivity() {
     private var appState: AppState? = null
     private var pendingBridgeFile: String? = null
     private var pendingBridgeOriginal: String? = null
+    private var pendingBgToast: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.endmce.app.ui.AppIconManager.ensureApplied(applicationContext)
+        BackgroundStore.init(applicationContext)
         PrivilegedFs.hostActivity = this
         pendingBridgeFile = intent?.getStringExtra("endmceBridgeFile")
         pendingBridgeOriginal = intent?.getStringExtra("endmceBridgeOriginal")
@@ -69,6 +72,21 @@ class MainActivity : ComponentActivity() {
             BrowserHub.onFileChooserResult(uris)
             return
         }
+        if (requestCode == BackgroundStore.REQ_IMAGE || requestCode == BackgroundStore.REQ_HTML) {
+            val kind = if (requestCode == BackgroundStore.REQ_HTML) BackgroundStore.MODE_HTML else BackgroundStore.MODE_IMAGE
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri != null) {
+                BackgroundStore.importAsync(applicationContext, kind, uri) { msg ->
+                    val s = appState
+                    if (s != null) {
+                        s.toast(msg)
+                    } else {
+                        pendingBgToast = msg
+                    }
+                }
+            }
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -76,6 +94,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Returning from the "all files access" settings page refreshes the tree.
         appState?.onAppResume()
+        pendingBgToast?.let { msg ->
+            pendingBgToast = null
+            appState?.toast(msg)
+        }
     }
 
     override fun onPause() {

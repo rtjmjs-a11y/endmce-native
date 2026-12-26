@@ -159,8 +159,8 @@ fun FileBrowserScreen(state: AppState) {
     }
 
     Box(Modifier.fillMaxSize()) {
-    // 文件管理器专属星盘背景：圆心靠屏幕左缘，外圈刻度环一直扫到屏幕右边。
-    FileManagerAstrolabeBackground(Modifier.fillMaxSize())
+    // 文件管理器专用星盘背景（未设置自定义背景时）；自定义背景在设置中可选图片或动态 HTML。
+    AppBackgroundLayer(Modifier.fillMaxSize()) { m -> FileManagerAstrolabeBackground(m) }
     // 只留一层很轻的暗化遮罩（20%），让背景看得见又不压过文件名与 meta。
     Column(Modifier.fillMaxSize().background(Color(0x33070605))) {
         PathHeader(

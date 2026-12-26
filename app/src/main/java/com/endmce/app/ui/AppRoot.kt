@@ -62,7 +62,7 @@ fun EndmceRoot(state: AppState) {
         // The file manager draws its own centred plate (FileManagerBackground.kt),
         // so the shared one is skipped there to avoid two backgrounds at once.
         if (state.screen != "browser" && state.screen != "imageEdit" && state.screen != "web") {
-            AstrolabeBackground(Modifier.fillMaxSize())
+            AppBackgroundLayer(Modifier.fillMaxSize()) { m -> AstrolabeBackground(m) }
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             AnimatedContent(

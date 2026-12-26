@@ -148,6 +148,9 @@ fun EditorScreen(state: AppState) {
     var translateSource by remember { mutableStateOf<String?>(null) }
     /** 「快捷功能栏」设置（右上角菜单入口，不再放在文件管理器的设置里）。 */
     var showShortcuts by remember { mutableStateOf(false) }
+    var showBgSettings by remember { mutableStateOf(false) }
+    val bgCustom = BackgroundStore.isCustomActive()
+    val bgDim = BackgroundStore.dimPercent / 100f
 
     fun openSelectedTranslation() {
         val text = editorRef.value?.selectedText().orEmpty()
@@ -889,6 +892,7 @@ fun EditorScreen(state: AppState) {
                         v.setRwShellStyle(languageId == "rw_shell")
                         v.setDiagnostics(if (diagnosticsOn) diagnostics else emptyList())
                         v.setAnimationSectionLines(if (engineeringMode) animationLines else emptyMap())
+                        v.setEditorBackground(bgCustom, bgDim)
                         editorRef.value = v
                     }
                 },
@@ -906,6 +910,7 @@ fun EditorScreen(state: AppState) {
                     if (v.boundDocId != tab.docId) v.bind(tab.docId)
                     v.setDiagnostics(if (diagnosticsOn) diagnostics else emptyList())
                     v.setAnimationSectionLines(if (engineeringMode) animationLines else emptyMap())
+                    v.setEditorBackground(bgCustom, bgDim)
                 },
             )
             // 代码检查说明条：点击右下角报错条目后在标签栏下显示最多 3 行「这类报错是什么」。
@@ -1194,6 +1199,7 @@ fun EditorScreen(state: AppState) {
                         MenuEntry("代码表", IconKind.FileSheet) { codeTableOpen = true },
                         // 快捷功能栏设置放在 ini 编辑界面右上角菜单里（不再放在文件管理器的设置中）。
                         MenuEntry("快捷功能栏…", IconKind.Settings) { showShortcuts = true },
+                        MenuEntry("背景设置…", IconKind.FileImage) { showBgSettings = true },
                     ),
                 ),
                 MenuGroup(
@@ -1373,6 +1379,10 @@ fun EditorScreen(state: AppState) {
 
     if (showShortcuts) {
         ShortcutSettingsDialog(state = state, onDismiss = { showShortcuts = false })
+    }
+
+    if (showBgSettings) {
+        BackgroundSettingsDialog(state = state, onDismiss = { showBgSettings = false })
     }
 
     val translation = translateSource

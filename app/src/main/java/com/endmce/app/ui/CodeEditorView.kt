@@ -209,6 +209,8 @@ class CodeEditorView(context: Context) : View(context) {
         textSize = textSizePx * 0.9f
     }
     private val gutterBgPaint = Paint().apply { color = Palette.Panel.toArgb() }
+    private var customBackdrop = false
+    private var customBackdropDim = 0.45f
     private val dividerPaint = Paint().apply { color = Palette.Line.toArgb() }
     private val currentLinePaint = Paint().apply { color = Palette.Hover.toArgb() }
     private val cursorPaint = Paint().apply { color = Palette.Accent.toArgb() }
@@ -1119,8 +1121,22 @@ class CodeEditorView(context: Context) : View(context) {
         canvas.restoreToCount(saved)
     }
 
+    /** 自定义图片 / 动态 HTML 背景时，编辑器画布改为半透明遮罩而不是不透明底色。 */
+    fun setEditorBackground(custom: Boolean, dim: Float) {
+        val d = dim.coerceIn(0f, 0.92f)
+        if (customBackdrop == custom && abs(customBackdropDim - d) < 0.004f) return
+        customBackdrop = custom
+        customBackdropDim = d
+        invalidate()
+    }
+
     private fun drawEditor(canvas: Canvas) {
-        canvas.drawColor(Palette.BackdropSoft.toArgb())
+        if (customBackdrop) {
+            val a = (customBackdropDim * 255f).roundToInt().coerceIn(0, 255)
+            canvas.drawColor(android.graphics.Color.argb(a, 10, 13, 18))
+        } else {
+            canvas.drawColor(Palette.BackdropSoft.toArgb())
+        }
         if (docId < 0) return
         updateGutter()
         val w = width.toFloat()

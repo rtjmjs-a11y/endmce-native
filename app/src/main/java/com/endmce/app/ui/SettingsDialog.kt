@@ -62,7 +62,7 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .heightIn(max = 480.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
@@ -84,6 +84,10 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+            Spacer(Modifier.height(10.dp))
+            BackgroundSettingsSection(state)
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
             Spacer(Modifier.height(10.dp))
