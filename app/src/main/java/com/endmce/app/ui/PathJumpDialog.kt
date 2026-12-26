@@ -349,6 +349,7 @@ private fun VideoPreviewContent(p: JumpPreview) {
             Modifier
                 .align(Alignment.Center)
                 .size(46.dp)
+                .softBottomShadow(CircleShape, elevation = 5.dp)
                 .clip(CircleShape)
                 .background(Color(0xB3000000)),
             contentAlignment = Alignment.Center,
@@ -454,6 +455,7 @@ private fun AudioPreviewContent(p: JumpPreview) {
         Box(
             modifier = Modifier
                 .size(58.dp)
+                .softBottomShadow(CircleShape, elevation = 6.dp)
                 .clip(CircleShape)
                 .background(if (player != null) Palette.Accent else Palette.PanelActive)
                 .pressable(enabled = player != null) {

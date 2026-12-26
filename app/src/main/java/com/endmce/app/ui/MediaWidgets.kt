@@ -406,7 +406,7 @@ fun VinylDisc(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier.size(diameter)) {
+    Canvas(modifier.size(diameter).softBottomShadow(CircleShape, elevation = 10.dp, strong = true)) {
         val r = size.minDimension / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
         val hair = 1.dp.toPx()

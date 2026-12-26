@@ -216,6 +216,8 @@ class CodeEditorView(context: Context) : View(context) {
     private val matchPaint = Paint().apply { color = 0xB3542500.toInt() }
     private val currentMatchPaint = Paint().apply { color = 0x99FF8A30.toInt() }
     private val composingBgPaint = Paint().apply { color = Palette.PanelActive.toArgb() }
+    private val composingShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
+    private val composingShadowRect = RectF()
     // Inline annotation under each code line (code-table translation / logic gloss).
     private var annotationsEnabled = false
     private val annotationPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -258,8 +260,7 @@ class CodeEditorView(context: Context) : View(context) {
     }
     private val selectionPaint = Paint().apply { color = Palette.Accent.copy(alpha = 0.36f).toArgb() }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.Accent.toArgb() }
-    private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 }
-    private val handleShadowSoftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33000000 }
+    private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
     private val handleDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TextHi.toArgb() }
     private val handleSlitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Palette.Ink.toArgb()
@@ -1603,13 +1604,9 @@ class CodeEditorView(context: Context) : View(context) {
             val g = handleGeomAt(line, col, textLeft) ?: continue
             val active = (idx == 0 && handleDrag == 1) || (idx == 1 && handleDrag == 2)
             val path = handlePath(g.tipX, g.tipY, r, len)
-            // Layered flat drop shadow (two offsets, no blur filter → cheap and consistent).
-            canvas.save()
-            canvas.translate(0f, 3.5f * density)
-            canvas.drawPath(path, handleShadowSoftPaint)
-            canvas.translate(0f, -1.5f * density)
-            canvas.drawPath(path, handleShadowPaint)
-            canvas.restore()
+            // 与全局 UI 同款的外部柔和阴影：沿真实曲线笔尖轮廓逐层外扩（fill + round stroke），
+            // 不再用两层平移硬拷贝近似（曲边会出现重影/硬边）。
+            canvas.drawSoftBottomShadowPath(path, density, handleShadowPaint, strong = false)
             // Solid ZCode accent fill; active handle gets a subtle brighter rim.
             canvas.drawPath(path, handlePaint)
             if (active) {
@@ -1638,6 +1635,8 @@ class CodeEditorView(context: Context) : View(context) {
         var y = top - chipH - 2f * density
         if (y < 2f * density) y = top + lh - 2f * density
         val r = 6f * density
+        composingShadowRect.set(x, y, x + chipW, y + chipH)
+        canvas.drawSoftBottomShadow(composingShadowRect, r, density, composingShadowPaint, strong = true)
         canvas.drawRoundRect(x, y, x + chipW, y + chipH, r, r, composingBgPaint)
         canvas.drawRoundRect(x, y, x + chipW, y + chipH, r, r, composingBorderPaint)
         chipPaint.color = Palette.Accent.toArgb()
