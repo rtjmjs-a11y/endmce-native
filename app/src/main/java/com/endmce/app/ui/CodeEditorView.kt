@@ -79,6 +79,8 @@ class CodeEditorView(context: Context) : View(context) {
         fun onEdgeSwipeLeft() {}
         /** Long press on a `ROOT:…` file reference: raw link text + relative path. */
         fun onRootLinkLongPress(rawLink: String, relative: String) {}
+        /** Long press on an underlined animation line in engineering mode. */
+        fun onAnimationSectionLongPress(sectionName: String) {}
         /** Tap on the 「跳转」 chip of the 「待填入」 panel: resolved, reachable target path. */
         fun onPathJump(target: String) {}
         /** True while the 「待填入」 panel is on screen (collapsed or expanded) — the UI hides
@@ -227,6 +229,12 @@ class CodeEditorView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val rwAnimationUnderlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.Cyan.toArgb()
+        strokeWidth = max(1.4f, 1.25f * density)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val rootLinkBounds = Rect()
     /** Semantic error text (RW unit-code validation) — red overrides token colour. */
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -238,6 +246,8 @@ class CodeEditorView(context: Context) : View(context) {
     private var rwIssuesByLine: Map<Int, List<RwIssue>> = emptyMap()
     /** Index of the current RW document (sections / memory variables / unit name) for 待填入. */
     private var rwDocContext: RwDocIndex? = null
+    /** Engineering mode: line number → animation name for underlined animation lines. */
+    private var rwAnimationLines: Map<Int, String> = emptyMap()
     private var macroCtx: RwDocContext? = null
     private var macroCtxRevision = -1L
     private val rootLinkRegex = Regex("(?i)(?<![A-Za-z0-9_])(ROOT|CORE|SHARED):([^\\s,;\"'<>|\\]\\)}]+)")
@@ -269,6 +279,8 @@ class CodeEditorView(context: Context) : View(context) {
 
     // ---- Rusted Warfare mod-code completion popup ----
     private var completionEnabled = false
+    /** 待输入 (待填入) hover panel toggle; independent from completion / annotations. */
+    private var assistEnabled = true
     private val completionItems = ArrayList<RwItem>()
     private var completionStart = -1
     private var completionEnd = -1
@@ -780,6 +792,14 @@ class CodeEditorView(context: Context) : View(context) {
         if (enabled) RwCompletion.ensureLoaded(context) else hideCompletion()
     }
 
+    /** Show/hide the 待输入 (待填入) hover panel. */
+    fun setAssistEnabled(enabled: Boolean) {
+        if (assistEnabled == enabled) return
+        assistEnabled = enabled
+        if (!enabled) assistExpanded = false
+        invalidate()
+    }
+
     /** Show/hide small code-table + boolean-logic annotations under each line. */
     fun setAnnotationsEnabled(enabled: Boolean) {
         if (annotationsEnabled == enabled) return
@@ -793,6 +813,13 @@ class CodeEditorView(context: Context) : View(context) {
     /** Update the current INI index used by section-aware 待填入 suggestions. */
     fun setRwDocIndex(ctx: RwDocIndex?) {
         rwDocContext = ctx
+    }
+
+    /** Engineering mode: underline animation-section lines (line → animation name). */
+    fun setAnimationSectionLines(lines: Map<Int, String>) {
+        if (lines == rwAnimationLines) return
+        rwAnimationLines = lines
+        invalidate()
     }
 
     /** Update red validation ranges for the current document (called after every edit). */
@@ -1253,6 +1280,10 @@ class CodeEditorView(context: Context) : View(context) {
                         }
                     }
                 }
+            }
+            if (rwAnimationLines.containsKey(lineNo) && dl.cells > 0) {
+                val uy = baseline + max(2f, textSizePx * 0.11f)
+                canvas.drawLine(0f, uy, dl.cells * charWidth, uy, rwAnimationUnderlinePaint)
             }
         }
 
@@ -2142,6 +2173,7 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun assistVisible(data: AssistData?): Boolean {
+        if (!assistEnabled) return false
         if (docId < 0 || width <= 0 || height <= 0) return false
         if (completionStart >= 0 && completionItems.isNotEmpty()) return false
         if (pinching) return false
@@ -3567,11 +3599,16 @@ class CodeEditorView(context: Context) : View(context) {
                             edgeSwipeCandidate = false
                             edgeSwipeLeftCandidate = false
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            val link = rootLinkAt(downX, downY)
-                            if (link != null) {
-                                listener?.onRootLinkLongPress(link.rawLink, link.relative)
+                            val animSection = animationSectionAtLine(downY)
+                            if (animSection != null) {
+                                listener?.onAnimationSectionLongPress(animSection)
                             } else {
-                                selectWordAt(downX, downY)
+                                val link = rootLinkAt(downX, downY)
+                                if (link != null) {
+                                    listener?.onRootLinkLongPress(link.rawLink, link.relative)
+                                } else {
+                                    selectWordAt(downX, downY)
+                                }
                             }
                         }
                     }
@@ -4022,6 +4059,14 @@ class CodeEditorView(context: Context) : View(context) {
         val dispIdx = lowerBoundCells(dl.cellAt, targetCell).coerceIn(0, dl.display.length)
         val rawCol = dl.dispToRaw[dispIdx.coerceIn(0, dl.dispToRaw.size - 1)]
         return dl.rootLinks.firstOrNull { rawCol in it.rawStart until it.rawEnd }
+    }
+
+    /** Animation section name for a long-pressed line in engineering mode, if underlined. */
+    private fun animationSectionAtLine(y: Float): String? {
+        if (rwAnimationLines.isEmpty() || docId < 0) return null
+        val lh = lineHeight
+        val lineNo = ((scrollPxY + y) / lh).toInt().coerceIn(0, max(0, lineCount - 1))
+        return rwAnimationLines[lineNo]
     }
 
     /** Long-press / double-tap: select the word under (x, y). */

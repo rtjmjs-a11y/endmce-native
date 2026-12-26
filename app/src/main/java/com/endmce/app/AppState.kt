@@ -40,6 +40,7 @@ import com.endmce.app.ui.RwCompletion
 import com.endmce.app.ui.RwPathResolver
 import com.endmce.app.ui.RwUnitCatalog
 import com.endmce.app.ui.ShortcutBarDefaults
+import com.endmce.app.ui.ShortcutBinding
 import com.endmce.app.ui.ShortcutButton
 import com.endmce.app.ui.ShortcutCodec
 import com.endmce.app.ui.mediaKindOf
@@ -255,6 +256,26 @@ class AppState(private val context: Context) {
         toast(if (rwCompletionEnabled) "模组代码补全已开启" else "模组代码补全已关闭")
     }
 
+    // ---- 待输入面板 (待填入 hover panel) toggle (persisted, default on) ----
+    var rwAssistEnabled by mutableStateOf(prefs.getBoolean("rwAssist", true))
+        private set
+
+    fun toggleRwAssist() {
+        rwAssistEnabled = !rwAssistEnabled
+        prefs.edit().putBoolean("rwAssist", rwAssistEnabled).apply()
+        toast(if (rwAssistEnabled) "待输入面板已开启" else "待输入面板已关闭")
+    }
+
+    // ---- 报错提示 (diagnostics red marks + floating panel) toggle (persisted, default on) ----
+    var rwDiagnosticsEnabled by mutableStateOf(prefs.getBoolean("rwDiagnostics", true))
+        private set
+
+    fun toggleRwDiagnostics() {
+        rwDiagnosticsEnabled = !rwDiagnosticsEnabled
+        prefs.edit().putBoolean("rwDiagnostics", rwDiagnosticsEnabled).apply()
+        toast(if (rwDiagnosticsEnabled) "报错提示已开启" else "报错提示已关闭")
+    }
+
     // ---- configurable bottom shortcut bar (persisted) ----
     /** Buttons of the editor's bottom shortcut bar; edited in 设置 → 快捷功能栏. */
     val shortcuts = mutableStateListOf<ShortcutButton>()
@@ -279,7 +300,26 @@ class AppState(private val context: Context) {
     /** No stored data or damaged JSON → default bar; an empty array stays empty. */
     private fun loadShortcuts() {
         val stored = ShortcutCodec.decode(prefs.getString(ShortcutCodec.PREF_KEY, null))
-        shortcuts.addAll(stored ?: ShortcutBarDefaults.defaults())
+        if (stored == null) {
+            shortcuts.addAll(ShortcutBarDefaults.defaults())
+            prefs.edit().putBoolean("shortcutTogglesV1", true).apply()
+            return
+        }
+        val list = stored.toMutableList()
+        // One-time migration: make sure the three text-mode toggles are reachable from
+        // the shortcut bar (still fully editable / removable afterwards).
+        if (!prefs.getBoolean("shortcutTogglesV1", false)) {
+            val existingActions = HashSet<String>()
+            for (b in list) {
+                if (b.short.kind == ShortcutBinding.KIND_ACTION) existingActions.add(b.short.value)
+                if (b.long.kind == ShortcutBinding.KIND_ACTION) existingActions.add(b.long.value)
+            }
+            val helpers = ShortcutBarDefaults.toggles().filter { b -> b.short.value !in existingActions }
+            if (helpers.isNotEmpty()) list.addAll(0, helpers)
+            prefs.edit().putString(ShortcutCodec.PREF_KEY, ShortcutCodec.encode(list))
+                .putBoolean("shortcutTogglesV1", true).apply()
+        }
+        shortcuts.addAll(list)
     }
 
     // ---- all-files access ----

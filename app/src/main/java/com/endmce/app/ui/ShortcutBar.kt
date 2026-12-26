@@ -114,6 +114,8 @@ object ShortcutActions {
         ShortcutAction("code_table", "代码表", "代码表"),
         ShortcutAction("font_size", "字体大小", "字号"),
         ShortcutAction("rw_completion", "模组代码补全开关", "补全"),
+        ShortcutAction("rw_assist", "待输入面板开关", "待输入"),
+        ShortcutAction("rw_diagnostics", "报错提示开关", "报错"),
     )
 
     private val index: Map<String, ShortcutAction> = all.associateBy { it.id }
@@ -132,8 +134,16 @@ object ShortcutBarDefaults {
         ";", ":", "=", "+", "-", "/", "*", "#", "_", ".", ",", "!", "?", "@", "$", "&", "|", "%", "~",
     )
 
+    /** The three text-mode on/off toggles (补全 / 待输入 / 报错提示). */
+    fun toggles(): List<ShortcutButton> = listOf(
+        ShortcutButton("d_rw_completion", short = ShortcutBinding.action("rw_completion")),
+        ShortcutButton("d_rw_assist", short = ShortcutBinding.action("rw_assist")),
+        ShortcutButton("d_rw_diagnostics", short = ShortcutBinding.action("rw_diagnostics")),
+    )
+
     fun defaults(): List<ShortcutButton> {
-        val out = ArrayList<ShortcutButton>(8 + pairs.size + symbols.size)
+        val out = ArrayList<ShortcutButton>(11 + pairs.size + symbols.size)
+        out.addAll(toggles())
         out.add(ShortcutButton("d_tab", short = ShortcutBinding.action("tab")))
         out.add(ShortcutButton("d_paste", short = ShortcutBinding.action("paste")))
         out.add(ShortcutButton("d_left", short = ShortcutBinding.action("left")))
@@ -263,6 +273,7 @@ object ShortcutCodec {
 fun ShortcutKey(
     label: String,
     modifier: Modifier = Modifier,
+    active: Boolean? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -294,7 +305,13 @@ fun ShortcutKey(
             .widthIn(max = 132.dp)
             .softBottomShadow(ShapeSmall, elevation = 5.dp)
             .clip(ShapeSmall)
-            .background(Palette.PanelHi)
+            .background(
+                when (active) {
+                    true -> Palette.Accent.copy(alpha = 0.18f)
+                    false -> Palette.Ink
+                    else -> Palette.PanelHi
+                },
+            )
             .combinedClickable(
                 interactionSource = interaction,
                 indication = ripple(color = Palette.TextHi.copy(alpha = 0.24f)),
@@ -306,7 +323,7 @@ fun ShortcutKey(
     ) {
         Text(
             text = label,
-            color = Palette.TextHi,
+            color = if (active == false) Palette.TextLow else Palette.TextHi,
             fontSize = 13.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,

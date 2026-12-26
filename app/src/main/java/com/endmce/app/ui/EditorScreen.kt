@@ -160,15 +160,34 @@ fun EditorScreen(state: AppState) {
     val languages = remember { state.languages() }
     val rwFile = isModCodeFile(tab.path.ifEmpty { tab.title })
     val completionOn = state.rwCompletionEnabled && rwFile
+    val assistOn = state.rwAssistEnabled
+    val diagnosticsOn = state.rwDiagnosticsEnabled
     var diagnostics by remember { mutableStateOf<List<RwIssue>>(emptyList()) }
     /** Unit image preview data for the floating top-right panel in INI text mode. */
     var unitPreview by remember { mutableStateOf<RwUnitPreviewData?>(null) }
+    /** Engineering mode (component positions / bindings / playback / animation editor). */
+    var engineeringMode by remember { mutableStateOf(false) }
+    var engineeringDialog by remember { mutableStateOf(false) }
+    var engineeringAnimation by remember { mutableStateOf<String?>(null) }
+    /** Underlined animation lines (0-based line -> animation name) shown in engineering mode. */
+    var animationLines by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     /** 点击代码检查条目后在标签栏下方显示的 3 行错误类型说明（非模态、自动消失、不拦截触摸）。 */
     var issueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
     var issueExplainKey by remember { mutableStateOf(0) }
     var lastIssueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
-    LaunchedEffect(tab.docId) { issueExplain = null }
-    LaunchedEffect(diagnostics) { if (diagnostics.isEmpty()) issueExplain = null }
+    LaunchedEffect(tab.docId) {
+        issueExplain = null
+        engineeringMode = false
+        engineeringDialog = false
+        engineeringAnimation = null
+        animationLines = emptyMap()
+    }
+    LaunchedEffect(engineeringMode, animationLines) {
+        editorRef.value?.setAnimationSectionLines(if (engineeringMode) animationLines else emptyMap())
+    }
+    LaunchedEffect(diagnostics, diagnosticsOn) {
+        if (!diagnosticsOn || diagnostics.isEmpty()) issueExplain = null
+    }
     LaunchedEffect(issueExplain, issueExplainKey) {
         if (issueExplain == null) return@LaunchedEffect
         delay(7000)
@@ -182,6 +201,7 @@ fun EditorScreen(state: AppState) {
         if (!rwFile || rev == null) {
             diagnostics = emptyList()
             unitPreview = null
+            animationLines = emptyMap()
             editorRef.value?.setRwDocIndex(null)
             editorRef.value?.setDiagnostics(emptyList())
             return@LaunchedEffect
@@ -192,7 +212,7 @@ fun EditorScreen(state: AppState) {
             try {
                 val count = NativeBridge.nativeDocCharCount(docId)
                 if (count <= 0 || count > 600_000) {
-                    RwEditorValidation(emptyList(), null, null)
+                    RwEditorValidation(emptyList(), null, null, emptyMap())
                 } else {
                     val text = NativeBridge.nativeGetText(docId, 0, count)
                     val ctx = RwDocIndex.parse(text)
@@ -210,14 +230,18 @@ fun EditorScreen(state: AppState) {
                     } else {
                         null
                     }
-                    RwEditorValidation(issues, ctx, preview)
+                    val animLines = if (preview != null && (preview.animations.isNotEmpty() || text.contains("animation_"))) {
+                        buildAnimationSectionLines(text)
+                    } else emptyMap()
+                    RwEditorValidation(issues, ctx, preview, animLines)
                 }
             } catch (e: Exception) {
-                RwEditorValidation(emptyList(), null, null)
+                RwEditorValidation(emptyList(), null, null, emptyMap())
             }
         }
         diagnostics = result.issues
         unitPreview = result.preview
+        animationLines = result.animationLines
         editorRef.value?.setRwDocIndex(result.doc)
         editorRef.value?.setDiagnostics(result.issues)
     }
@@ -294,6 +318,12 @@ fun EditorScreen(state: AppState) {
 
             override fun onRootLinkLongPress(rawLink: String, relative: String) {
                 rootLinkMenu = Pair(rawLink, relative)
+            }
+
+            override fun onAnimationSectionLongPress(sectionName: String) {
+                engineeringMode = true
+                engineeringAnimation = sectionName
+                engineeringDialog = true
             }
 
             override fun onPathJump(target: String) {
@@ -412,6 +442,8 @@ fun EditorScreen(state: AppState) {
             "code_table" -> codeTableOpen = true
             "font_size" -> showFont = true
             "rw_completion" -> state.toggleRwCompletion()
+            "rw_assist" -> state.toggleRwAssist()
+            "rw_diagnostics" -> state.toggleRwDiagnostics()
             else -> state.toast("未知的快捷行为")
         }
     }
@@ -852,9 +884,11 @@ fun EditorScreen(state: AppState) {
                         v.setPathJumpResolver { raw -> state.resolveCodePath(tab.path.ifEmpty { tab.title }, raw) }
                         v.setFontSize(state.editorFontSize)
                         v.setCompletionEnabled(completionOn)
+                        v.setAssistEnabled(assistOn)
                         v.setAnnotationsEnabled(rwFile)
                         v.setRwShellStyle(languageId == "rw_shell")
-                        v.setDiagnostics(diagnostics)
+                        v.setDiagnostics(if (diagnosticsOn) diagnostics else emptyList())
+                        v.setAnimationSectionLines(if (engineeringMode) animationLines else emptyMap())
                         editorRef.value = v
                     }
                 },
@@ -866,10 +900,12 @@ fun EditorScreen(state: AppState) {
                         v.setFontSize(state.editorFontSize)
                     }
                     v.setCompletionEnabled(completionOn)
+                    v.setAssistEnabled(assistOn)
                     v.setAnnotationsEnabled(rwFile)
                     v.setRwShellStyle(languageId == "rw_shell")
                     if (v.boundDocId != tab.docId) v.bind(tab.docId)
-                    v.setDiagnostics(diagnostics)
+                    v.setDiagnostics(if (diagnosticsOn) diagnostics else emptyList())
+                    v.setAnimationSectionLines(if (engineeringMode) animationLines else emptyMap())
                 },
             )
             // 代码检查说明条：点击右下角报错条目后在标签栏下显示最多 3 行「这类报错是什么」。
@@ -877,7 +913,7 @@ fun EditorScreen(state: AppState) {
             val explainNow = issueExplain
             SideEffect { if (explainNow != null) lastIssueExplain = explainNow }
             androidx.compose.animation.AnimatedVisibility(
-                visible = explainNow != null,
+                visible = explainNow != null && diagnosticsOn,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 4 },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 5 },
                 modifier = Modifier
@@ -924,8 +960,8 @@ fun EditorScreen(state: AppState) {
             // 代码检查悬浮面板与「待填入」面板二选一：待填入在屏时本面板淡出（140ms），
             // 不再和它挤在右下角；组件保持挂载，切换不会闪一下。
             RwDiagnosticsPanel(
-                issues = diagnostics,
-                visible = !assistOverlay,
+                issues = if (diagnosticsOn) diagnostics else emptyList(),
+                visible = diagnosticsOn && !assistOverlay,
                 onIssueClick = { issue ->
                     try {
                         val pos = NativeBridge.nativeLineColToPos(tab.docId, issue.line, issue.startCol)
@@ -949,12 +985,37 @@ fun EditorScreen(state: AppState) {
                 )
                 RwUnitPreviewPanel(
                     data = preview,
+                    engineeringActive = engineeringMode,
+                    onOpenEngineering = {
+                        engineeringMode = true
+                        engineeringAnimation = null
+                        engineeringDialog = true
+                    },
+                    onExitEngineering = {
+                        engineeringMode = false
+                        engineeringDialog = false
+                        engineeringAnimation = null
+                    },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = previewTop, end = 8.dp)
                         .width(136.dp),
                 )
             }
+        }
+
+        val engPreview = unitPreview
+        if (engineeringDialog && engineeringMode && engPreview != null) {
+            RwUnitEngineeringDialog(
+                data = engPreview,
+                initialAnimation = engineeringAnimation,
+                onDismiss = { engineeringDialog = false },
+                onExit = {
+                    engineeringDialog = false
+                    engineeringMode = false
+                    engineeringAnimation = null
+                },
+            )
         }
 
         // ------------------------------------------------------ status bar
@@ -1025,8 +1086,17 @@ fun EditorScreen(state: AppState) {
                             val handler: () -> Unit = { runShortcutBinding(longBinding) }
                             handler
                         }
+                        val toggleActive: Boolean? = if (button.short.kind == ShortcutBinding.KIND_ACTION) {
+                            when (button.short.value) {
+                                "rw_completion" -> state.rwCompletionEnabled
+                                "rw_assist" -> state.rwAssistEnabled
+                                "rw_diagnostics" -> state.rwDiagnosticsEnabled
+                                else -> null
+                            }
+                        } else null
                         ShortcutKey(
                             label = displayLabel(button),
+                            active = toggleActive,
                             onClick = { runShortcutBinding(button.short) },
                             onLongClick = onLong,
                         )
@@ -1129,6 +1199,28 @@ fun EditorScreen(state: AppState) {
                 MenuGroup(
                     listOf(
                         MenuEntry(
+                            label = "补全",
+                            icon = IconKind.FileCode,
+                            trailing = if (state.rwCompletionEnabled) "开" else "关",
+                            trailingAccent = state.rwCompletionEnabled,
+                        ) { state.toggleRwCompletion() },
+                        MenuEntry(
+                            label = "待输入",
+                            icon = IconKind.Edit,
+                            trailing = if (state.rwAssistEnabled) "开" else "关",
+                            trailingAccent = state.rwAssistEnabled,
+                        ) { state.toggleRwAssist() },
+                        MenuEntry(
+                            label = "报错提示",
+                            icon = IconKind.Info,
+                            trailing = if (state.rwDiagnosticsEnabled) "开" else "关",
+                            trailingAccent = state.rwDiagnosticsEnabled,
+                        ) { state.toggleRwDiagnostics() },
+                    ),
+                ),
+                MenuGroup(
+                    listOf(
+                        MenuEntry(
                             label = "更多…",
                             icon = IconKind.More,
                             submenu = listOf(
@@ -1136,12 +1228,6 @@ fun EditorScreen(state: AppState) {
                                     listOf(
                                         MenuEntry("全选", IconKind.Check) { editorRef.value?.selectAll() },
                                         MenuEntry("切换语言", IconKind.Language, trailing = languageName) { showLang = true },
-                                        MenuEntry(
-                                            label = "模组代码补全",
-                                            icon = IconKind.FileCode,
-                                            trailing = if (state.rwCompletionEnabled) "开" else "关",
-                                            trailingAccent = state.rwCompletionEnabled,
-                                        ) { state.toggleRwCompletion() },
                                     ),
                                 ),
                                 MenuGroup(
@@ -1346,7 +1432,44 @@ private data class RwEditorValidation(
     val issues: List<RwIssue>,
     val doc: RwDocIndex?,
     val preview: RwUnitPreviewData?,
+    val animationLines: Map<Int, String> = emptyMap(),
 )
+
+/** 0-based line -> animation name for [animation_*] sections and [graphics] animation_* keys. */
+private fun buildAnimationSectionLines(text: String): Map<Int, String> {
+    val out = LinkedHashMap<Int, String>()
+    var curSection = ""
+    var curAnim: String? = null
+    var lineNo = 0
+    for (raw in text.split('\n')) {
+        val trimmed = raw.removeSuffix("\r").trim()
+        if (trimmed.startsWith("[") && trimmed.contains("]")) {
+            val inner = trimmed.substringAfter("[").substringBefore("]").trim()
+            curSection = inner.lowercase(Locale.ROOT)
+            curAnim = if (curSection.startsWith("animation_") && curSection.length > 10) inner.substring(10) else null
+            if (curAnim != null) out[lineNo] = curAnim
+        } else if (curAnim != null) {
+            out[lineNo] = curAnim
+        } else if (curSection == "graphics") {
+            val sep = trimmed.indexOfFirst { it == ':' || it == '=' }
+            if (sep > 0) {
+                val k = trimmed.substring(0, sep).trim().lowercase(Locale.ROOT)
+                if (k.startsWith("animation_")) {
+                    val rest = k.removePrefix("animation_")
+                    val name = when {
+                        rest.startsWith("moving") -> "moving"
+                        rest.startsWith("idle") -> "idle"
+                        rest.startsWith("attack") -> "attack"
+                        else -> rest.substringBefore("_")
+                    }
+                    if (name.isNotEmpty()) out[lineNo] = name
+                }
+            }
+        }
+        lineNo++
+    }
+    return out
+}
 
 private data class RwColorEditTarget(
     val docId: Long,
