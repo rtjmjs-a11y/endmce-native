@@ -1358,9 +1358,173 @@ object RwUnitPreview {
         return bmp
     }
 
+    // ------------------------------------------------------------ copyFrom / @copyFromSection
+
+    private fun cloneSection(info: RwSectionInfo): RwSectionInfo {
+        val copy = RwSectionInfo(info.name, info.line)
+        copy.keys.putAll(info.keys)
+        return copy
+    }
+
+    /**
+     * CustomUnitLoader + IniReader.copyFrom: target sections/keys fill only the
+     * gaps of the current document (current file wins), except when the current
+     * section sets `@copyFrom_skipThisSection: true`.
+     */
+    private fun mergeMissingSections(dst: LinkedHashMap<String, RwSectionInfo>, src: RwDocIndex) {
+        for ((secLower, srcSec) in src.sections) {
+            val cur = dst[secLower]
+            if (cur == null) {
+                dst[secLower] = cloneSection(srcSec)
+                continue
+            }
+            val skip = cur.keys["@copyfrom_skipthissection"]?.value?.trim()?.lowercase(Locale.ROOT)
+            if (skip == "true" || skip == "1") continue
+            for ((k, v) in srcSec.keys) {
+                if (!cur.keys.containsKey(k)) cur.keys[k] = v
+            }
+        }
+    }
+
+    private fun resolveCopyTarget(state: AppState, fromPath: String, token: String): String? {
+        val t = token.trim().trim('"', '\'')
+        if (t.isEmpty() || t.contains("..")) return null
+        return try {
+            state.resolveCodePath(fromPath, t)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Source applyCopyFrom: splits [core] copyFrom by comma, reverses the list, fills missing keys recursively (depth 10). */
+    private fun applyCopyFromChain(
+        state: AppState,
+        dst: LinkedHashMap<String, RwSectionInfo>,
+        sourceDoc: RwDocIndex,
+        sourcePath: String,
+        depth: Int,
+        visited: MutableSet<String>,
+    ) {
+        if (depth > 10) return
+        val raw = sourceDoc.section("core")?.keys?.get("copyfrom")?.value?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        val tokens = raw.split(',')
+            .map { it.trim().trim('"', '\'') }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.equals("null", true) &&
+                    !it.equals("NONE", true) &&
+                    !it.equals("IGNORE", true)
+            }
+        for (token in tokens.reversed()) {
+            if (token.contains("..")) continue
+            val resolved = resolveCopyTarget(state, sourcePath, token) ?: continue
+            val visitKey = resolved.lowercase(Locale.ROOT)
+            if (!visited.add(visitKey)) continue
+            val text = try {
+                state.readPathBytes(resolved)?.toString(Charsets.UTF_8)
+            } catch (_: Throwable) {
+                null
+            }
+            if (text != null) {
+                val targetDoc = RwDocIndex.parse(text)
+                mergeMissingSections(dst, targetDoc)
+                applyCopyFromChain(state, dst, targetDoc, resolved, depth + 1, visited)
+            }
+            visited.remove(visitKey)
+        }
+    }
+
+    /**
+     * Source applyCopyFromSection: after file copyFrom, every section carrying
+     * `@copyFromSection: A, B` copies missing keys from the listed sections
+     * (nested references also land in the original destination section).
+     */
+    private fun applyCopyFromSections(dst: LinkedHashMap<String, RwSectionInfo>) {
+        for (secLower in dst.keys.toList()) {
+            val sec = dst[secLower] ?: continue
+            if (!sec.keys.containsKey("@copyfromsection")) continue
+            applySectionCopy(dst, secLower, secLower, 0, HashSet())
+        }
+    }
+
+    private fun applySectionCopy(
+        dst: LinkedHashMap<String, RwSectionInfo>,
+        destLower: String,
+        srcLower: String,
+        depth: Int,
+        visited: MutableSet<String>,
+    ) {
+        if (depth > 10) return
+        val src = dst[srcLower] ?: return
+        val raw = src.keys["@copyfromsection"]?.value?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        val tokens = raw.trim('"', '\'').split(',')
+            .map { it.trim().trim('"', '\'') }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.equals("null", true) &&
+                    !it.equals("NONE", true) &&
+                    !it.equals("IGNORE", true)
+            }
+        for (token in tokens.reversed()) {
+            val tLower = token.lowercase(Locale.ROOT)
+            val target = dst[tLower] ?: continue
+            val dest = dst[destLower] ?: continue
+            for ((k, v) in target.keys) {
+                if (v.value.trim().equals("IGNORE", true)) continue
+                if (!dest.keys.containsKey(k)) dest.keys[k] = v
+            }
+            val visitKey = "$destLower|$tLower"
+            if (visited.add(visitKey)) {
+                applySectionCopy(dst, destLower, tLower, depth + 1, visited)
+                visited.remove(visitKey)
+            }
+        }
+    }
+
+    /** Build the game-effective INI index: [core] copyFrom chain + all-units.template + @copyFromSection. */
+    private fun resolveEffectiveDoc(state: AppState, currentFile: String, doc: RwDocIndex): RwDocIndex {
+        val secs = LinkedHashMap<String, RwSectionInfo>()
+        for ((k, info) in doc.sections) secs[k] = cloneSection(info)
+        val visited = HashSet<String>()
+        visited.add(currentFile.lowercase(Locale.ROOT))
+        // 1) current file's [core] copyFrom chain (current keys win; targets fill gaps)
+        applyCopyFromChain(state, secs, doc, currentFile, 0, visited)
+        // 2) mod-root all-units.template is copied afterwards by CustomUnitLoader
+        val baseName = currentFile.substringAfterLast('/').substringAfterLast('\\')
+        if (!baseName.equals("all-units.template", true)) {
+            val tpl = try {
+                state.resolveCodePath(currentFile, "ROOT:all-units.template")
+            } catch (_: Throwable) {
+                null
+            }
+            if (!tpl.isNullOrBlank()) {
+                val visitKey = tpl.lowercase(Locale.ROOT)
+                if (visited.add(visitKey)) {
+                    val text = try {
+                        state.readPathBytes(tpl)?.toString(Charsets.UTF_8)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (text != null) {
+                        val tplDoc = RwDocIndex.parse(text)
+                        mergeMissingSections(secs, tplDoc)
+                        applyCopyFromChain(state, secs, tplDoc, tpl, 1, visited)
+                    }
+                    visited.remove(visitKey)
+                }
+            }
+        }
+        // 3) @copyFromSection inside the merged document
+        applyCopyFromSections(secs)
+        return RwDocIndex(secs, doc.memories, doc.unitName, emptyList())
+    }
+
     /** Decode all referenced images and compute derived sheet metrics. */
     fun load(state: AppState, currentFile: String, doc: RwDocIndex): RwUnitPreviewData? {
-        val spec = parse(currentFile, doc) ?: return null
+        val effectiveDoc = resolveEffectiveDoc(state, currentFile, doc)
+        val spec = parse(currentFile, effectiveDoc) ?: return null
         val main = loadRefBitmap(state, currentFile, parseRawRef(spec.imageRaw))
         val globalTurret = loadRefBitmap(state, currentFile, parseRawRef(spec.turretImageRaw))
         val back = loadRefBitmap(state, currentFile, parseRawRef(spec.backRaw))
