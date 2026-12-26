@@ -59,8 +59,8 @@ android {
         applicationId 'com.endmce.app'
         minSdk 26
         targetSdk 36
-        versionCode 60
-        versionName 'pn60'
+        versionCode 61
+        versionName 'pn61'
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'
         }

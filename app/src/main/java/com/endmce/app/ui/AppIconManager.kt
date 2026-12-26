@@ -18,9 +18,8 @@ import kotlin.math.min
  * Android does not allow an arbitrary runtime image to replace an application's
  * manifest launcher icon, so a custom image is saved locally and pinned/updated
  * as a home-screen shortcut with that image as its icon. The app's own launcher
- * icon is the fixed default bitmap (LauncherDefault alias); ensureApplied()
- * repairs the alias state after upgrades, including devices that previously
- * switched to the removed Century Craftsmanship alias.
+ * icon is the fixed manifest icon on MainActivity directly (no activity-alias),
+ * so a stale disabled alias from old versions can never hide the app entry.
  */
 object AppIconManager {
     private const val CUSTOM_SHORTCUT_ID = "endmce_custom_icon"
@@ -28,24 +27,18 @@ object AppIconManager {
     private fun alias(ctx: Context, simple: String) =
         ComponentName(ctx.packageName, "${ctx.packageName}.$simple")
 
-    /** Keep the fixed default launcher alias enabled; disable the removed Century alias if still present. */
+    /** Clear legacy launcher-alias state if the package manager still knows it. */
     fun ensureApplied(ctx: Context) {
         val pm = ctx.packageManager
-        try {
-            pm.setComponentEnabledSetting(
-                alias(ctx, "LauncherDefault"),
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                android.content.pm.PackageManager.DONT_KILL_APP,
-            )
-        } catch (_: Throwable) {
-        }
-        try {
-            pm.setComponentEnabledSetting(
-                alias(ctx, "LauncherCentury"),
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                android.content.pm.PackageManager.DONT_KILL_APP,
-            )
-        } catch (_: Throwable) {
+        for (name in listOf("LauncherDefault", "LauncherCentury")) {
+            try {
+                pm.setComponentEnabledSetting(
+                    alias(ctx, name),
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            } catch (_: Throwable) {
+            }
         }
     }
 
