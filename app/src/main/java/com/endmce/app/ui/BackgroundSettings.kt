@@ -5,19 +5,23 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
@@ -27,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,9 +41,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -91,6 +100,7 @@ fun BackgroundSettingsSection(state: AppState) {
 
     var previewScreen by remember { mutableIntStateOf(0) }
     var fullscreen by remember { mutableStateOf(false) }
+    var cropDialog by remember { mutableStateOf(false) }
 
     val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -182,14 +192,6 @@ fun BackgroundSettingsSection(state: AppState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FlatTextButton(
-            text = "选择图片",
-            onClick = { pick(BackgroundStore.MODE_IMAGE) },
-            color = Palette.Accent,
-            enabled = !importing,
-            filled = false,
-            container = Palette.PanelHi,
-        )
-        FlatTextButton(
             text = "选择 HTML",
             onClick = { pick(BackgroundStore.MODE_HTML) },
             color = Palette.Accent,
@@ -207,17 +209,23 @@ fun BackgroundSettingsSection(state: AppState) {
             fontSize = 10.sp,
             modifier = Modifier.width(46.dp),
         )
-        FlatChip("填充裁剪", selected = scale == BackgroundStore.SCALE_CROP, mono = false) {
-            BackgroundStore.updateScaleMode(BackgroundStore.SCALE_CROP)
-        }
-        Spacer(Modifier.width(5.dp))
-        FlatChip("完整适应", selected = scale == BackgroundStore.SCALE_FIT, mono = false) {
-            BackgroundStore.updateScaleMode(BackgroundStore.SCALE_FIT)
-        }
-        Spacer(Modifier.width(5.dp))
-        FlatChip("拉伸铺满", selected = scale == BackgroundStore.SCALE_STRETCH, mono = false) {
-            BackgroundStore.updateScaleMode(BackgroundStore.SCALE_STRETCH)
-        }
+        FlatTextButton(
+            text = "进入选择裁剪区域",
+            onClick = { cropDialog = true },
+            color = Palette.Accent,
+            enabled = !importing,
+            filled = false,
+            container = Palette.PanelHi,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = scaleModeSummary(scale, BackgroundStore.cropScale),
+            color = Palette.TextMid,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -272,24 +280,10 @@ fun BackgroundSettingsSection(state: AppState) {
         }
     }
     Spacer(Modifier.height(8.dp))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(156.dp)
-            .clip(ShapeMedium)
-            .border(1.dp, Palette.Line, ShapeMedium),
-    ) {
-        PreviewBackground(Modifier.fillMaxSize())
-        PreviewScreenMock(
-            screen = previewScreen,
-            dimPercent = dim,
-            compact = true,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    PhoneMockPreview(screen = previewScreen, dimPercent = dim)
     Spacer(Modifier.height(6.dp))
     Text(
-        text = "提示：HTML 建议单文件内联 CSS / JS / 媒体（或使用网络地址），支持动态动画；图片选「完整适应」可显示整张不裁剪。",
+        text = "提示：HTML 建议单文件内联 CSS / JS / 媒体（或使用网络地址），支持动态动画；图片可在「进入选择裁剪区域」里选择图片、显示方式并调整裁剪区域。",
         color = Palette.TextLow,
         fontSize = 9.5.sp,
         lineHeight = 13.sp,
@@ -301,6 +295,319 @@ fun BackgroundSettingsSection(state: AppState) {
             onScreenChange = { previewScreen = it },
             onDismiss = { fullscreen = false },
         )
+    }
+    if (cropDialog) {
+        BackgroundCropDialog(
+            onDismiss = { cropDialog = false },
+            onPickImage = { pick(BackgroundStore.MODE_IMAGE) },
+        )
+    }
+}
+
+private fun scaleModeLabel(mode: Int): String = when (mode) {
+    BackgroundStore.SCALE_CROP -> "填充裁剪"
+    BackgroundStore.SCALE_FIT -> "完整适应"
+    else -> "拉伸铺满"
+}
+
+private fun scaleModeSummary(mode: Int, cropScale: Float): String = when (mode) {
+    BackgroundStore.SCALE_CROP -> "填充裁剪 · ${String.format(java.util.Locale.ROOT, "%.2f", cropScale)}×"
+    BackgroundStore.SCALE_FIT -> "完整适应"
+    else -> "拉伸铺满"
+}
+
+/**
+ * 小窗预览：按真实手机竖屏比例（360×804 参考尺寸）缩放显示完整界面 Mock，
+ * 含状态栏与底部手势条，不再是横屏示意条。
+ */
+@Composable
+private fun PhoneMockPreview(screen: Int, dimPercent: Int) {
+    val phoneW = 142.dp
+    val phoneH = (142f * 804f / 360f).dp
+    val factor = 142f / 360f
+    val baseDensity = LocalDensity.current
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(phoneW, phoneH)
+                .softBottomShadow(RoundedCornerShape(20.dp), elevation = 10.dp, strong = true)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Palette.Ink)
+                .border(1.dp, Palette.LineStrong, RoundedCornerShape(20.dp)),
+        ) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density * factor,
+                    fontScale = baseDensity.fontScale * factor,
+                )
+            ) {
+                Column(Modifier.size(360.dp, 804.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(Palette.Panel)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "9:41",
+                            color = Palette.TextHi,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        repeat(4) { i ->
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height((5 + i * 2).dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Palette.TextMid),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier
+                                .width(18.dp)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .border(1.dp, Palette.TextMid, RoundedCornerShape(2.dp))
+                                .padding(1.5.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Palette.TextHi),
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        PreviewBackground(Modifier.fillMaxSize())
+                        PreviewScreenMock(
+                            screen = screen,
+                            dimPercent = dimPercent,
+                            compact = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(22.dp).background(Palette.Panel),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .width(100.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Palette.TextLow.copy(alpha = 0.55f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 选择裁剪区域对话框：手机竖屏裁剪预览 + 显示方式选择 + 缩放/平移调整 + 选择图片。 */
+@Composable
+private fun BackgroundCropDialog(onDismiss: () -> Unit, onPickImage: () -> Unit) {
+    val mode = BackgroundStore.mode
+    val bmp = BackgroundStore.imageBitmap
+    val scaleMode = BackgroundStore.scaleMode
+    val cropScale = BackgroundStore.cropScale
+    val panX = BackgroundStore.cropPanX
+    val panY = BackgroundStore.cropPanY
+    FlatDialog(onDismiss) {
+        DialogTitle("选择裁剪区域")
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = when {
+                mode == BackgroundStore.MODE_IMAGE -> "静态图片 · ${BackgroundStore.displayName}"
+                mode == BackgroundStore.MODE_HTML -> "当前为动态 HTML 背景；裁剪仅对静态图片生效"
+                else -> "尚未设置背景图片"
+            },
+            color = Palette.TextLow,
+            fontSize = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .height(296.dp)
+                    .aspectRatio(9f / 19.5f)
+                    .softBottomShadow(RoundedCornerShape(20.dp), elevation = 10.dp, strong = true)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Palette.Ink)
+                    .border(1.dp, Palette.LineStrong, RoundedCornerShape(20.dp))
+                    .pointerInput(bmp, scaleMode) {
+                        if (bmp == null || scaleMode != BackgroundStore.SCALE_CROP) return@pointerInput
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (BackgroundStore.cropScale * zoom)
+                                .coerceIn(BackgroundStore.CROP_MIN_SCALE, BackgroundStore.CROP_MAX_SCALE)
+                            val bw = bmp.width.toFloat()
+                            val bh = bmp.height.toFloat()
+                            val base = maxOf(size.width / bw, size.height / bh)
+                            val dw = bw * base * newScale
+                            val dh = bh * base * newScale
+                            val maxPanX = ((dw - size.width) / 2f).coerceAtLeast(1f)
+                            val maxPanY = ((dh - size.height) / 2f).coerceAtLeast(1f)
+                            val nx = (BackgroundStore.cropPanX + pan.x / maxPanX).coerceIn(-1f, 1f)
+                            val ny = (BackgroundStore.cropPanY + pan.y / maxPanY).coerceIn(-1f, 1f)
+                            BackgroundStore.updateCrop(newScale, nx, ny)
+                        }
+                    },
+            ) {
+                if (bmp != null) {
+                    BackgroundImageLayer(
+                        bitmap = bmp,
+                        scaleMode = scaleMode,
+                        cropScale = cropScale,
+                        panX = panX,
+                        panY = panY,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("点击下方「选择图片」", color = Palette.TextMid, fontSize = 11.sp)
+                    }
+                }
+                if (bmp != null && scaleMode == BackgroundStore.SCALE_CROP) {
+                    CropGuideOverlay(Modifier.fillMaxSize())
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = when {
+                bmp == null -> "点击下方「选择图片」后，可在手机框内拖动 / 双指缩放选择裁剪区域"
+                scaleMode == BackgroundStore.SCALE_CROP ->
+                    "在手机框内拖动 / 双指缩放选择裁剪区域（与实际手机屏幕比例一致）"
+                else -> "当前为「${scaleModeLabel(scaleMode)}」；切换到「填充裁剪」后可拖动 / 双指缩放选择裁剪区域"
+            },
+            color = Palette.TextLow,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("选择", color = Palette.TextLow, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatChip("填充裁剪", selected = scaleMode == BackgroundStore.SCALE_CROP, mono = false) {
+                BackgroundStore.updateScaleMode(BackgroundStore.SCALE_CROP)
+            }
+            FlatChip("完整适应", selected = scaleMode == BackgroundStore.SCALE_FIT, mono = false) {
+                BackgroundStore.updateScaleMode(BackgroundStore.SCALE_FIT)
+            }
+            FlatChip("拉伸铺满", selected = scaleMode == BackgroundStore.SCALE_STRETCH, mono = false) {
+                BackgroundStore.updateScaleMode(BackgroundStore.SCALE_STRETCH)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("调整", color = Palette.TextLow, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        val cropActive = bmp != null && scaleMode == BackgroundStore.SCALE_CROP
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "缩放 ${String.format(java.util.Locale.ROOT, "%.2f", cropScale)}×",
+                color = if (cropActive) Palette.TextHi else Palette.TextLow,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.width(80.dp),
+            )
+            FlatSlider(
+                value = cropScale,
+                onValueChange = { BackgroundStore.updateCrop(it, BackgroundStore.cropPanX, BackgroundStore.cropPanY) },
+                valueRange = BackgroundStore.CROP_MIN_SCALE..BackgroundStore.CROP_MAX_SCALE,
+                enabled = cropActive,
+                accent = Palette.Accent,
+                tickCount = 4,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(4.dp))
+            FlatChip(
+                "-",
+                mono = true,
+                enabled = cropActive && cropScale > BackgroundStore.CROP_MIN_SCALE,
+            ) {
+                BackgroundStore.updateCrop(
+                    (BackgroundStore.cropScale - 0.1f).coerceAtLeast(BackgroundStore.CROP_MIN_SCALE),
+                    BackgroundStore.cropPanX,
+                    BackgroundStore.cropPanY,
+                )
+            }
+            Spacer(Modifier.width(3.dp))
+            FlatChip(
+                "+",
+                mono = true,
+                enabled = cropActive && cropScale < BackgroundStore.CROP_MAX_SCALE,
+            ) {
+                BackgroundStore.updateCrop(
+                    (BackgroundStore.cropScale + 0.1f).coerceAtMost(BackgroundStore.CROP_MAX_SCALE),
+                    BackgroundStore.cropPanX,
+                    BackgroundStore.cropPanY,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FlatTextButton(
+                text = "选择图片",
+                onClick = onPickImage,
+                color = Palette.Accent,
+                enabled = !BackgroundStore.importing,
+                container = Palette.PanelHi,
+            )
+            Spacer(Modifier.width(6.dp))
+            FlatTextButton(
+                text = "重置",
+                onClick = { BackgroundStore.updateCrop(1f, 0f, 0f) },
+                color = Palette.TextHi,
+                enabled = cropActive && (cropScale > 1.001f || panX != 0f || panY != 0f),
+                container = Palette.PanelHi,
+            )
+            Spacer(Modifier.weight(1f))
+            FlatTextButton("完成", onDismiss, color = Palette.Accent, filled = true)
+        }
+    }
+}
+
+@Composable
+private fun CropGuideOverlay(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val line = Palette.TextHi.copy(alpha = 0.22f)
+        val sw = 1.dp.toPx()
+        for (i in 1..2) {
+            val x = w * i / 3f
+            val y = h * i / 3f
+            drawLine(line, Offset(x, 0f), Offset(x, h), sw)
+            drawLine(line, Offset(0f, y), Offset(w, y), sw)
+        }
+        val c = 14.dp.toPx()
+        val cw = 2.dp.toPx()
+        val col = Palette.Accent
+        drawLine(col, Offset(0f, c), Offset(0f, 0f), cw)
+        drawLine(col, Offset(0f, 0f), Offset(c, 0f), cw)
+        drawLine(col, Offset(w - c, 0f), Offset(w, 0f), cw)
+        drawLine(col, Offset(w, 0f), Offset(w, c), cw)
+        drawLine(col, Offset(w, h - c), Offset(w, h), cw)
+        drawLine(col, Offset(w, h), Offset(w - c, h), cw)
+        drawLine(col, Offset(c, h), Offset(0f, h), cw)
+        drawLine(col, Offset(0f, h), Offset(0f, h - c), cw)
     }
 }
 

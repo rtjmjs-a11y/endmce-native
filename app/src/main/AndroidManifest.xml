@@ -49,19 +49,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
-        <activity-alias
-            android:name=".LauncherCentury"
-            android:targetActivity=".MainActivity"
-            android:exported="true"
-            android:enabled="false"
-            android:label="@string/app_name"
-            android:icon="@mipmap/ic_launcher_century"
-            android:roundIcon="@mipmap/ic_launcher_century">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <!-- Shizuku: lets endmce run privileged shell commands (read/write Android/data) after the user activates Shizuku. -->
         <provider

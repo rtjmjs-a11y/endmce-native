@@ -24,6 +24,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -32,19 +33,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * 自定义编辑器 / 界面背景：
@@ -70,6 +76,11 @@ object BackgroundStore {
     private const val KEY_NAME = "name"
     private const val KEY_SCALE = "scale"
     private const val KEY_DIM = "dim"
+    private const val KEY_CROP_SCALE = "crop_scale"
+    private const val KEY_CROP_X = "crop_x"
+    private const val KEY_CROP_Y = "crop_y"
+    const val CROP_MIN_SCALE = 1f
+    const val CROP_MAX_SCALE = 3f
     private const val MAX_HTML_BYTES = 16L * 1024 * 1024
     private const val MAX_IMAGE_BYTES = 48L * 1024 * 1024
     private const val MAX_BITMAP_DIM = 2048
@@ -83,6 +94,13 @@ object BackgroundStore {
     var scaleMode by mutableIntStateOf(SCALE_CROP)
         private set
     var dimPercent by mutableIntStateOf(45)
+        private set
+    /** 填充裁剪的裁剪区域：缩放倍数（1..3）与 -1..1 归一化平移（相对可移动余量）。 */
+    var cropScale by mutableFloatStateOf(1f)
+        private set
+    var cropPanX by mutableFloatStateOf(0f)
+        private set
+    var cropPanY by mutableFloatStateOf(0f)
         private set
     var revision by mutableIntStateOf(0)
         private set
@@ -129,6 +147,9 @@ object BackgroundStore {
             displayName = if (m == MODE_DEFAULT) "" else (p.getString(KEY_NAME, "") ?: f.name)
             scaleMode = p.getInt(KEY_SCALE, SCALE_CROP).coerceIn(0, 2)
             dimPercent = p.getInt(KEY_DIM, 45).coerceIn(0, 90)
+            cropScale = p.getFloat(KEY_CROP_SCALE, 1f).coerceIn(CROP_MIN_SCALE, CROP_MAX_SCALE)
+            cropPanX = p.getFloat(KEY_CROP_X, 0f).coerceIn(-1f, 1f)
+            cropPanY = p.getFloat(KEY_CROP_Y, 0f).coerceIn(-1f, 1f)
             if (m == MODE_IMAGE && fp.isNotBlank()) {
                 val targetPath = fp
                 // 冷启动异步解码，避免拖慢首帧。
@@ -168,6 +189,24 @@ object BackgroundStore {
         appCtx?.let { prefs(it).edit().putInt(KEY_DIM, v).apply() }
     }
 
+    /** 更新填充裁剪的裁剪区域（缩放 1..3、平移 -1..1 归一化）并持久化。 */
+    fun updateCrop(scale: Float, panX: Float, panY: Float) {
+        val s = scale.coerceIn(CROP_MIN_SCALE, CROP_MAX_SCALE)
+        val x = panX.coerceIn(-1f, 1f)
+        val y = panY.coerceIn(-1f, 1f)
+        if (s == cropScale && x == cropPanX && y == cropPanY) return
+        cropScale = s
+        cropPanX = x
+        cropPanY = y
+        appCtx?.let {
+            prefs(it).edit()
+                .putFloat(KEY_CROP_SCALE, s)
+                .putFloat(KEY_CROP_X, x)
+                .putFloat(KEY_CROP_Y, y)
+                .apply()
+        }
+    }
+
     fun restoreDefault(ctx: Context) {
         val app = ctx.applicationContext ?: ctx
         try {
@@ -190,6 +229,9 @@ object BackgroundStore {
         displayName = ""
         scaleMode = SCALE_CROP
         dimPercent = 45
+        cropScale = 1f
+        cropPanX = 0f
+        cropPanY = 0f
         imageBitmap = null
         revision += 1
     }
@@ -321,6 +363,11 @@ object BackgroundStore {
         filePath = imp.file.absolutePath
         displayName = imp.name
         imageBitmap = if (imp.mode == MODE_IMAGE) imp.bmp?.asImageBitmap() else null
+        if (imp.mode == MODE_IMAGE) {
+            cropScale = 1f
+            cropPanX = 0f
+            cropPanY = 0f
+        }
         revision += 1
         try {
             prefs(ctx).edit()
@@ -329,6 +376,9 @@ object BackgroundStore {
                 .putString(KEY_NAME, imp.name)
                 .putInt(KEY_SCALE, scaleMode)
                 .putInt(KEY_DIM, dimPercent)
+                .putFloat(KEY_CROP_SCALE, cropScale)
+                .putFloat(KEY_CROP_X, cropPanX)
+                .putFloat(KEY_CROP_Y, cropPanY)
                 .apply()
         } catch (_: Throwable) {
         }
@@ -428,6 +478,56 @@ object BackgroundStore {
 }
 
 /**
+ * 渲染背景图片：填充裁剪使用可调裁剪区域（缩放 cropScale 1..3 + 归一化平移 panX/panY），
+ * 完整适应 / 拉伸铺满沿用 ContentScale。背景设置的小窗与裁剪预览均复用此实现。
+ */
+@Composable
+fun BackgroundImageLayer(
+    bitmap: ImageBitmap,
+    scaleMode: Int,
+    cropScale: Float,
+    panX: Float,
+    panY: Float,
+    modifier: Modifier = Modifier,
+) {
+    if (scaleMode == BackgroundStore.SCALE_CROP) {
+        Canvas(modifier) {
+            val bw = bitmap.width.toFloat()
+            val bh = bitmap.height.toFloat()
+            if (bw <= 0f || bh <= 0f || size.width <= 0f || size.height <= 0f) return@Canvas
+            val base = maxOf(size.width / bw, size.height / bh)
+            val s = base * cropScale.coerceIn(BackgroundStore.CROP_MIN_SCALE, BackgroundStore.CROP_MAX_SCALE)
+            val dw = bw * s
+            val dh = bh * s
+            val maxPanX = ((dw - size.width) / 2f).coerceAtLeast(0f)
+            val maxPanY = ((dh - size.height) / 2f).coerceAtLeast(0f)
+            val cx = size.width / 2f + panX.coerceIn(-1f, 1f) * maxPanX
+            val cy = size.height / 2f + panY.coerceIn(-1f, 1f) * maxPanY
+            val dstW = dw.roundToInt().coerceAtLeast(1)
+            val dstH = dh.roundToInt().coerceAtLeast(1)
+            drawImage(
+                image = bitmap,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(bitmap.width, bitmap.height),
+                dstOffset = IntOffset(
+                    (cx - dw / 2f).roundToInt(),
+                    (cy - dh / 2f).roundToInt(),
+                ),
+                dstSize = IntSize(dstW, dstH),
+                filterQuality = FilterQuality.Medium,
+            )
+        }
+    } else {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = if (scaleMode == BackgroundStore.SCALE_FIT) ContentScale.Fit else ContentScale.FillBounds,
+        )
+    }
+}
+
+/**
  * 自定义背景层：有自定义设置时渲染图片或动态 HTML，否则回退到传入的默认背景。
  */
 @Composable
@@ -443,18 +543,19 @@ fun AppBackgroundLayer(modifier: Modifier = Modifier, default: @Composable (Modi
     }
     if (mode == BackgroundStore.MODE_IMAGE) {
         val bmp = BackgroundStore.imageBitmap
+        val scaleMode = BackgroundStore.scaleMode
+        val cropScale = BackgroundStore.cropScale
+        val panX = BackgroundStore.cropPanX
+        val panY = BackgroundStore.cropPanY
         Box(modifier.background(Palette.Ink), contentAlignment = Alignment.Center) {
             if (bmp != null) {
-                val scale = when (BackgroundStore.scaleMode) {
-                    BackgroundStore.SCALE_FIT -> ContentScale.Fit
-                    BackgroundStore.SCALE_STRETCH -> ContentScale.FillBounds
-                    else -> ContentScale.Crop
-                }
-                Image(
+                BackgroundImageLayer(
                     bitmap = bmp,
-                    contentDescription = null,
+                    scaleMode = scaleMode,
+                    cropScale = cropScale,
+                    panX = panX,
+                    panY = panY,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = scale,
                 )
             }
         }

@@ -52,8 +52,6 @@ fun SoftwareDeclarationDialog(onDismiss: () -> Unit) {
 
     FlatDialog(onDismiss) {
         if (showCredits) {
-            CenturyBrandLockup(modifier = Modifier.fillMaxWidth(), iconSize = 42.dp)
-            Spacer(Modifier.height(12.dp))
             DialogTitle("致谢名单")
             Spacer(Modifier.height(12.dp))
             Text(
@@ -69,8 +67,6 @@ fun SoftwareDeclarationDialog(onDismiss: () -> Unit) {
             return@FlatDialog
         }
 
-        CenturyBrandLockup(modifier = Modifier.fillMaxWidth(), iconSize = 42.dp)
-        Spacer(Modifier.height(8.dp))
         DialogTitle("软件声明")
         Spacer(Modifier.height(8.dp))
 
