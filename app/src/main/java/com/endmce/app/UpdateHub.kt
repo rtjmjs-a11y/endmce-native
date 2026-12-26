@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ object UpdateHub {
     private const val REPO = "rtjmjs-a11y/endmce-native"
     private const val ASSET = "endmce_native_latest.apk"
     private const val PREFS = "endmce_update"
+    private const val KEY_WAIT_INSTALL_PERM = "waitInstallPerm"
     private val main = Handler(Looper.getMainLooper())
 
     var checking by mutableStateOf(false)
@@ -262,6 +264,7 @@ object UpdateHub {
                 } catch (t: Throwable) {
                 }
             }
+            prefsOf(app).edit().putBoolean(KEY_WAIT_INSTALL_PERM, false).apply()
             persist(app, "idle")
             return
         }
@@ -697,17 +700,84 @@ object UpdateHub {
     }
 
     private fun install(ctx: Context, f: File) {
+        val app = ctx.applicationContext
+        // Without the 「安装未知应用」 app-op, launching the package installer makes
+        // Android redirect to Settings → app info / 安装未知应用. Handle it explicitly
+        // so the reason is clear and installation resumes automatically after granting.
+        val canInstall = try {
+            app.packageManager.canRequestPackageInstalls()
+        } catch (_: Throwable) {
+            true
+        }
+        if (!canInstall) {
+            try {
+                prefsOf(app).edit().putBoolean(KEY_WAIT_INSTALL_PERM, true).apply()
+            } catch (_: Throwable) {
+            }
+            ui { status = "请开启 endmce 的「安装未知应用」权限，返回后自动继续安装" }
+            val pkgUri = Uri.parse("package:${app.packageName}")
+            val opened = try {
+                app.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!opened) {
+                try {
+                    app.startActivity(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (_: Throwable) {
+                    ui { status = "请在系统设置中允许 endmce「安装未知应用」后重试" }
+                }
+            }
+            return
+        }
         try {
-            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+            val uri: Uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", f)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            ctx.startActivity(intent)
+            app.startActivity(intent)
             ui { status = "已打开系统安装器，请确认安装" }
         } catch (t: Throwable) {
             ui { status = "无法打开安装器：${t.message ?: "请允许安装未知应用"}" }
         }
+    }
+
+    /**
+     * Called from AppState.onAppResume after returning from the 「安装未知应用」
+     * permission page: if permission is now granted and the verified APK is still
+     * present, reopen the system installer immediately.
+     */
+    fun onAppResume(ctx: Context) {
+        val app = ctx.applicationContext
+        val p = prefsOf(app)
+        if (!p.getBoolean(KEY_WAIT_INSTALL_PERM, false)) return
+        p.edit().putBoolean(KEY_WAIT_INSTALL_PERM, false).apply()
+        val allowed = try {
+            app.packageManager.canRequestPackageInstalls()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!allowed) {
+            status = "未开启「安装未知应用」权限，无法安装更新"
+            return
+        }
+        val f = apkFile(app)
+        if (!packageOk(app, f)) {
+            readyToInstall = false
+            pausedPartial = f.exists() && f.length() > 0
+            status = if (pausedPartial) "更新下载未完成，点「继续下载」" else "安装包不存在或校验失败，请重新下载"
+            return
+        }
+        status = "已获得安装权限，正在打开安装器…"
+        install(app, f)
     }
 
     fun versionName(ctx: Context): String = currentVersion(ctx)

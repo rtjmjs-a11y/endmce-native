@@ -818,6 +818,8 @@ class AppState(private val context: Context) {
         }
         // Restore persisted update download state (partial resume / ready install).
         UpdateHub.restore(context)
+        // Returned from the 「安装未知应用」 permission page: continue a pending install.
+        UpdateHub.onAppResume(context)
     }
 
     fun refreshPermission() {
