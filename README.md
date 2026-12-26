@@ -1,6 +1,6 @@
 # endmce — end Modular code editor
 
-安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（版本 **pn70**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
+安卓平台 · Rust 内核 · 彩色单色扁平化 UI 的模块化代码编辑器（版本 **pn71**，包名 `com.endmce.app`，minSdk 26 / targetSdk 36，arm64-v8a + x86_64）。
 
 面向 Rusted Warfare 模组制作与日常文件管理：代码编辑、文件管理、模组工具、媒体/图片处理与浏览器一体化，核心文本引擎用 Rust 实现。
 

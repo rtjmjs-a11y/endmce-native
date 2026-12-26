@@ -32,10 +32,17 @@ object RwColorCode {
         return if (h.length == 6) (0xFF000000L or v).toInt() else v.toInt()
     }
 
-    /** Format an ARGB colour as `#RRGGBB` or `#AARRGGBB` (preserving an 8-digit literal's shape). */
-    fun formatLiteral(argb: Int, keepAlpha: Boolean): String =
-        if (keepAlpha) String.format(Locale.ROOT, "#%08X", argb)
+    /**
+     * Format an ARGB colour as `#RRGGBB` or `#AARRGGBB`.
+     * Any non-opaque colour always gets the 8-digit form (otherwise transparency
+     * adjusted in the HSV palette would be silently dropped); 8-digit literals keep
+     * their shape even at full alpha.
+     */
+    fun formatLiteral(argb: Int, keepAlpha: Boolean): String {
+        val alpha = (argb ushr 24) and 0xFF
+        return if (keepAlpha || alpha != 0xFF) String.format(Locale.ROOT, "#%08X", argb)
         else String.format(Locale.ROOT, "#%06X", argb and 0xFFFFFF)
+    }
 
     private fun linearChannel(c: Int): Double {
         val s = c / 255.0
