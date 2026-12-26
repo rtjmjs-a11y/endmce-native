@@ -3,8 +3,10 @@ package com.endmce.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -535,13 +538,13 @@ internal fun LightSquareBtn(
     }
 }
 
-/** Two-column square grid (endpix "更多工具" layout). */
+/** Two-column square grid (endpix "更多工具" layout); 8dp 行距避免上一行底部阴影被下一行裁掉。 */
 @Composable
 internal fun LightSquareGrid(
     items: List<LightMenuBtn>,
     onClick: (Int) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { LightSquareBtn(it, onClick = onClick) }
@@ -684,7 +687,7 @@ internal fun LightShapeSubmenu(
             LightSquareBtn(LightMenuBtn(LS_RECT, LG_RECT, "矩形", selected = type == LS_RECT)) { onType(LS_RECT) }
             LightSquareBtn(LightMenuBtn(LS_OVAL, LG_OVAL, "椭圆", selected = type == LS_OVAL)) { onType(LS_OVAL) }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             LightSquareBtn(LightMenuBtn(0, LG_FILL, "填充", selected = filled)) { onFilled(!filled) }
         }
@@ -756,22 +759,23 @@ internal fun LightSelectSubmenu(
     }
 }
 
-/** Small tappable colour swatch used by the backdrop / grid style rows. */
+/**
+ * Small tappable colour swatch used by the backdrop / grid style rows.
+ * 点击层必须在阴影之后（内部），否则 pressable 的 graphicsLayer 会把阴影裁成按钮边界。
+ */
 @Composable
 private fun LightStyleSwatch(
     color: Int,
     description: String,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(22.dp)
-            .pressable(onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        LightCheckerSwatch(color = color, selected = false, size = 22.dp)
-    }
+    LightCheckerSwatch(
+        color = color,
+        selected = false,
+        size = 22.dp,
+        description = description,
+        onClick = onClick,
+    )
 }
 
 /** More-tools submenu: 2-column grid (endpix layout) + backdrop/grid style controls. */
@@ -921,9 +925,12 @@ internal fun LightCheckerSwatch(
     height: Dp = size,
     round: Boolean = false,
     modifier: Modifier = Modifier,
+    description: String? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val shape = if (round) androidx.compose.foundation.shape.CircleShape else ShapeSmall
     val translucent = ((color ushr 24) and 0xFF) < 255
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .width(width)
@@ -960,6 +967,25 @@ internal fun LightCheckerSwatch(
                 width = if (selected) 2.dp else 1.dp,
                 color = if (selected) Color.White else Palette.Line,
                 shape = shape,
+            )
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = ripple(color = Palette.TextHi.copy(alpha = 0.24f)),
+                            onClick = onClick,
+                        )
+                        .then(
+                            if (description != null) {
+                                Modifier.semantics { contentDescription = description }
+                            } else {
+                                Modifier
+                            },
+                        )
+                } else {
+                    Modifier
+                },
             ),
     )
 }

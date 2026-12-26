@@ -373,9 +373,10 @@ fun LightImageEditorScreen(state: AppState) {
 
             if (!loading && err == null) {
                 // 左侧工具列：画笔 / 橡皮 / 油漆桶 / 图形 / 框选 / 更多工具
+                // 8dp 间距 + 300dp 列高给底部柔和阴影留足空间（阴影约 6.7dp + 顶部余量）。
                 Column(
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp).height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     LightToolButton(LG_BRUSH, "画笔", tool == LT_BRUSH, penPx) { onToolClick(LT_BRUSH) }
                     LightToolButton(LG_ERASER, "橡皮", tool == LT_ERASER, eraserPx) { onToolClick(LT_ERASER) }
@@ -388,14 +389,15 @@ fun LightImageEditorScreen(state: AppState) {
                 }
 
                 // 右侧调色板列：与左侧 6 个 42dp 工具按钮对称（可见 6 格 42×42，可滚动余下颜色/更多颜色）
+                // 6 × 42dp + 5 × 8dp = 292dp，列高 300dp：顶部对齐工具列并给最下方色块阴影留余量。
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 6.dp)
                         .width(42.dp)
-                        .height(272.dp) // 6 × 42dp + 5 × 4dp，与工具列等高对称
+                        .height(300.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     EP_SIDE_EXT32.forEachIndexed { i, c ->
                         val selected = i == paletteIdx
@@ -602,10 +604,11 @@ fun LightImageEditorScreen(state: AppState) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
 
         // ---- 底栏：移动 / 放大 / 缩小 / 缩放徽标 / 适应窗口 / 撤销 / 重做 ----
+        // 54dp 高：38/40dp 圆角方形按钮上下各留 ≥7dp，底部柔和阴影不被底栏裁掉。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .height(54.dp)
                 .background(Palette.Panel)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
