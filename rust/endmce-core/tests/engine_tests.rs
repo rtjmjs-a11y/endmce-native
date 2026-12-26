@@ -1130,6 +1130,60 @@ fn rw_shell_matches_default_mtsx_rules() {
 }
 
 #[test]
+fn rw_shell_multiline_select_inside_triple_string_is_not_error() {
+    // Real mod code (`.生存竞技5_G1_标准版.rwmod`): `select(...)` arguments split
+    // across lines inside a `"""..."""` value must not produce red Tag tokens.
+    let (t0, mut st) = lex_line(rw_lang(), "showMessageToPlayer:\"\"\"", LexState::Normal);
+    assert_eq!(st, LexState::TripleString(b'"'));
+    assert!(t0.iter().any(|t| t.kind == TokenKind::String.code()));
+    for line in [
+        "正在(%{select(activeWaypointTarget.tags(includes='玩家单位')",
+        ",select(activeWaypointTarget.tags(includes='物品单位') and ",
+        "distanceBetween(activeWaypointTarget,self)<self.resource.拾取距离",
+        ",'获取/拾取'+activeWaypointTarget",
+        ",'拾取范围不够'))})\"\"\"",
+    ] {
+        let (toks, next) = lex_line(rw_lang(), line, st);
+        assert!(
+            !toks.iter().any(|t| t.kind == TokenKind::Tag.code() || t.kind == TokenKind::Constant.code()),
+            "unexpected red error token on triple-string line: {line:?} -> {toks:?}"
+        );
+        st = next;
+    }
+    assert_eq!(st, LexState::Normal);
+
+    // Triple-string opening line with an unmatched `name(` continues as string.
+    let (t1, st) = lex_line(
+        rw_lang(),
+        "teleportTo:\"\"\"createMarker(",
+        LexState::Normal,
+    );
+    assert_eq!(st, LexState::TripleString(b'"'));
+    assert!(!t1.iter().any(|t| t.kind == TokenKind::Tag.code()));
+    let (t2, st) = lex_line(
+        rw_lang(),
+        "(memory.count%(${w}))*1000+select(game.mapWidth%1000>0,(game.mapWidth%1000)/2,500)",
+        st,
+    );
+    assert!(!t2.iter().any(|t| t.kind == TokenKind::Tag.code()));
+    let (t3, st) = lex_line(
+        rw_lang(),
+        ",int(memory.count/(${w}))*1000+select((game.mapHeight%1000)>0,(game.mapHeight%1000)/2,500))\"\"\"",
+        st,
+    );
+    assert_eq!(st, LexState::Normal);
+    assert!(!t3.iter().any(|t| t.kind == TokenKind::Tag.code()));
+
+    // Opening-paren grouping across lines inside triple strings also stays plain.
+    let (_, st) = lex_line(rw_lang(), "basePosition:\"\"\"getOffsetRelative", LexState::Normal);
+    let (t4, _) = lex_line(rw_lang(), "(height=22+select(self.isInWater,-13,0)", st);
+    assert!(!t4.iter().any(|t| t.kind == TokenKind::Tag.code()));
+
+    // `#!` marker lines keep the syntax-definition error/diagnostic style.
+    assert!(has_token(&lex_rw("#!获取守护使用条件"), 0, 10, TokenKind::Constant));
+}
+
+#[test]
 fn rw_shell_incremental_matches_full_after_edits() {
     use endmce_core::document::Document;
     let mut doc = Document::new_document(

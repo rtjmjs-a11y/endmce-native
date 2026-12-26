@@ -958,6 +958,13 @@ fn lex_markdown(line: &str, start: LexState) -> (Vec<Token>, LexState) {
 //   keywords → `function name(` / `name(` at line start → funName at line
 //   start or after ; { | → shell/paren region (mustMatchEnd) → error fallback
 //
+// RW logic note: inside `"""…"""` multiline strings, real-world logic calls
+// such as `select(cond,\n a,\n b)` routinely span lines. The line-based lexer
+// cannot see the closing `)` from earlier lines, so unmatched `name(` inside a
+// triple string must stay plain string content instead of being painted red as
+// a syntax error (single-line unmatched `name(` outside triple strings keeps
+// the red error fallback).
+//
 // Multi-line state: `"""` triple strings carry across lines; an unclosed `'`
 // carries to EOF (like MT's `end: /'|$/`); a trailing `\` suppresses funName at
 // the start of the next line (MT `(?<!\\\n)^`).
@@ -1207,9 +1214,10 @@ fn lex_rw_double(cx: &mut Ctx, i: usize) -> usize {
 
 /// Triple-quoted string content (`"""` ... `"""` or EOL). `i` is the first
 /// content char (after the opening `"""`, or 0 when continuing a line).
-/// Contains `\\.`, exp, and the shell paren rule + error fallback; matching
-/// paren regions inherit the string colour (MT shell rule has no colour), while
-/// an unmatched `name(` falls through to the red `error` rule.
+/// Contains `\\.`, exp, and shell paren regions; both matching and multi-line
+/// paren regions inherit the string colour (MT shell rule has no colour). An
+/// unmatched `name(` inside a triple string is NOT an error: valid RW logic
+/// calls like `select(...)` regularly split arguments across lines.
 fn lex_rw_triple_content(cx: &mut Ctx, mut i: usize) -> (usize, bool) {
     let n = cx.len();
     let mut seg = i;
@@ -1244,12 +1252,9 @@ fn lex_rw_triple_content(cx: &mut Ctx, mut i: usize) -> (usize, bool) {
                     i = close_idx + 1;
                     continue;
                 }
-                if i > seg {
-                    cx.push(TokenKind::String, seg, i);
-                }
-                cx.push(TokenKind::Tag, i, open_end);
+                // Multi-line call / grouping inside `"""`: keep the whole span
+                // as string content, never fall back to the red error token.
                 i = open_end;
-                seg = i;
                 continue;
             }
         }
