@@ -603,6 +603,8 @@ class CodeEditorView(context: Context) : View(context) {
     private var pinchMinFont = 10f
     private var pinchDocLineF = 0f
     private var pinchDocCellF = 0f
+    private var pinchLastFx = 0f
+    private var pinchLastFy = 0f
     private var suppressDragUntilUp = false
     /** Current document path/title used to index the current mod folder for unit-type fills. */
     private var documentPath: String = ""
@@ -701,10 +703,28 @@ class CodeEditorView(context: Context) : View(context) {
     fun setFontSize(sp: Float) {
         val target = sp.coerceIn(MIN_EDITOR_FONT_SP, MAX_EDITOR_FONT_SP)
         if (abs(target - fontSp) < 0.01f) return
+        // Keep the content point at the viewport centre stable. Never reveal the
+        // cursor here: a stale cursor far away (e.g. last line) used to yank the view
+        // after pinch zoom / font updates triggered by Compose state echoes.
+        val viewH = height
+        val viewW = width
+        val docLineF = if (viewH > 0 && lineHeight > 0f) (scrollPxY + viewH * 0.5f) / lineHeight else -1f
+        val docCellF = if (viewW > 0 && charWidth > 0f) {
+            (scrollPxX + (viewW * 0.5f - (gutterWidth + padH))) / charWidth
+        } else -1f
         applyFontMetrics(target)
+        updateGutter()
         invalidateCache()
+        if (docLineF >= 0f) {
+            val maxY = max(0f, lineCount * lineHeight - viewH)
+            scrollPxY = (docLineF * lineHeight - viewH * 0.5f).coerceIn(0f, maxY)
+        }
+        if (docCellF >= 0f && viewW > 0) {
+            scrollPxX = (docCellF * charWidth - (viewW * 0.5f - (gutterWidth + padH)))
+                .coerceIn(0f, maxScrollX())
+        }
         invalidate()
-        if (docId >= 0) refreshFromNative(keepCursorVisible = true)
+        if (docId >= 0) refreshFromNative(keepCursorVisible = false)
     }
 
     fun currentFontSize(): Float = fontSp
@@ -3692,6 +3712,20 @@ class CodeEditorView(context: Context) : View(context) {
                     scroller.forceFinished(true)
                     flinging = false
                     dragging = false
+                    // Drop any single-finger tap/scroll state from the first finger so a
+                    // pinch release can never fire assist/completion/selection actions.
+                    assistTouchMode = 0
+                    assistHitChip = null
+                    assistHitGroup = null
+                    assistHitJump = null
+                    assistJumpPressed = false
+                    assistScrollDragging = false
+                    assistScroller.forceFinished(true)
+                    completionTouchActive = false
+                    completionDragging = false
+                    completionTapRow = -1
+                    popupScroller.forceFinished(true)
+                    velocityTracker.clear()
                     pinching = true
                     val x0 = event.getX(0)
                     val y0 = event.getY(0)
@@ -3702,6 +3736,8 @@ class CodeEditorView(context: Context) : View(context) {
                     pinchMinFont = fitLongestLineFont()
                     val fx = (x0 + x1) / 2f
                     val fy = (y0 + y1) / 2f
+                    pinchLastFx = fx
+                    pinchLastFy = fy
                     pinchDocLineF = (scrollPxY + fy) / lineHeight
                     pinchDocCellF = (scrollPxX + (fx - (gutterWidth + padH))) / charWidth
                 }
@@ -3711,6 +3747,23 @@ class CodeEditorView(context: Context) : View(context) {
                 if (pinching) {
                     pinching = false
                     suppressDragUntilUp = true
+                    // Snap to the persisted 0.1sp grid while keeping the pinch centroid
+                    // anchored; then notify with the exact same value so the Compose
+                    // state echo cannot trigger a second font change / cursor jump.
+                    val snapped = (fontSp.coerceIn(MIN_EDITOR_FONT_SP, MAX_EDITOR_FONT_SP) * 10f).roundToInt() / 10f
+                    if (abs(snapped - fontSp) > 0.0005f) {
+                        applyFontMetrics(snapped)
+                        updateGutter()
+                        invalidateCache()
+                        if (height > 0) {
+                            val maxY = max(0f, lineCount * lineHeight - height)
+                            scrollPxY = (pinchDocLineF * lineHeight - pinchLastFy).coerceIn(0f, maxY)
+                            scrollPxX = (pinchDocCellF * charWidth - (pinchLastFx - (gutterWidth + padH)))
+                                .coerceIn(0f, maxScrollX())
+                        }
+                        invalidate()
+                    }
+                    velocityTracker.clear()
                     listener?.onFontSizeChanged(fontSp)
                     refreshFromNative(keepCursorVisible = false)
                 }
@@ -3724,10 +3777,12 @@ class CodeEditorView(context: Context) : View(context) {
                         val x1 = event.getX(1)
                         val y1 = event.getY(1)
                         val span = hypot(x1 - x0, y1 - y0).coerceAtLeast(1f)
+                        val fx = (x0 + x1) / 2f
+                        val fy = (y0 + y1) / 2f
+                        pinchLastFx = fx
+                        pinchLastFy = fy
                         val newSp = (pinchStartFont * span / pinchStartSpan).coerceIn(pinchMinFont, MAX_EDITOR_FONT_SP)
                         if (abs(newSp - fontSp) >= 0.08f) {
-                            val fx = (x0 + x1) / 2f
-                            val fy = (y0 + y1) / 2f
                             applyFontMetrics(newSp)
                             updateGutter()
                             invalidateCache()
