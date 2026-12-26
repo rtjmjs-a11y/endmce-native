@@ -865,6 +865,35 @@ class AppState(private val context: Context) {
         }
     }
 
+    /** Android 17 「受限设置」引导弹窗（侧载应用需先在应用信息菜单允许受限设置）。 */
+    var allFilesGuideDialog by mutableStateOf(false)
+
+    fun openAppInfoSettings() {
+        try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Throwable) {
+            toast("无法打开应用信息")
+        }
+    }
+
+    /**
+     * Request 「所有文件访问」. On Android 17+ a sideloaded app must first allow
+     * restricted settings from App info (⋮ → 允许受限设置); open a guide dialog
+     * instead of bouncing the user straight into a blocked settings page.
+     */
+    fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 37) {
+            allFilesGuideDialog = true
+        } else {
+            openAllFilesSettings()
+        }
+    }
+
     // ------------------------------------------------------------- file tree
 
     private class RootNode(val name: String, val dir: File, val storage: Boolean)
@@ -1804,7 +1833,7 @@ class AppState(private val context: Context) {
     fun openBrowserPlace(place: BrowserPlace) {
         if (place.storage && !allFilesGranted) {
             toast("请先开启「所有文件访问」权限")
-            openAllFilesSettings()
+            requestAllFilesAccess()
             return
         }
         selectDir(File(place.path))
@@ -2817,7 +2846,7 @@ class AppState(private val context: Context) {
                 (q.path == primary || q.path.startsWith("$primary/"))
             ) {
                 toast("请先开启「所有文件访问」权限，再点击快捷目录")
-                openAllFilesSettings()
+                requestAllFilesAccess()
                 return@launch
             }
             quickFolderBusy = true
@@ -2856,7 +2885,7 @@ class AppState(private val context: Context) {
                     toast("目录不存在或无法访问：${q.path}")
                 } else if (!allFilesGranted) {
                     toast("请先开启「所有文件访问」权限")
-                    openAllFilesSettings()
+                    requestAllFilesAccess()
                 } else {
                     toast("目录不存在或无法访问：${q.path}")
                 }

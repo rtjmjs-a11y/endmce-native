@@ -137,4 +137,10 @@ fun EndmceRoot(state: AppState) {
             }
         }
     }
+    LaunchedEffect(state.allFilesGranted) {
+        if (state.allFilesGranted && state.allFilesGuideDialog) state.allFilesGuideDialog = false
+    }
+    if (state.allFilesGuideDialog && !state.allFilesGranted) {
+        Android17PermissionGuideDialog(state, onDismiss = { state.allFilesGuideDialog = false })
+    }
 }

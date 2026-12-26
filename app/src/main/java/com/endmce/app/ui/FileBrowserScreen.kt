@@ -150,7 +150,7 @@ fun FileBrowserScreen(state: AppState) {
     }
     fun requestAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
-            state.openAllFilesSettings()
+            state.requestAllFilesAccess()
         } else {
             legacyPermLauncher.launch(
                 arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -858,7 +858,11 @@ private fun PermissionBanner(onGrant: () -> Unit) {
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "授权后可浏览并管理设备上的全部文件夹与文件",
+                text = if (Build.VERSION.SDK_INT >= 37) {
+                    "Android 17 需先在应用信息右上角 ⋮ 允许受限设置，再开启所有文件访问"
+                } else {
+                    "授权后可浏览并管理设备上的全部文件夹与文件"
+                },
                 color = Palette.TextMid,
                 fontSize = 11.sp,
                 maxLines = 2,

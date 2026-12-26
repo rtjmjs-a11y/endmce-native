@@ -36,6 +36,7 @@ object UpdateHub {
     private const val ASSET = "endmce_native_latest.apk"
     private const val PREFS = "endmce_update"
     private const val KEY_WAIT_INSTALL_PERM = "waitInstallPerm"
+    private const val KEY_A17_APPINFO_DONE = "a17AppInfoGuided"
     private val main = Handler(Looper.getMainLooper())
 
     var checking by mutableStateOf(false)
@@ -264,7 +265,10 @@ object UpdateHub {
                 } catch (t: Throwable) {
                 }
             }
-            prefsOf(app).edit().putBoolean(KEY_WAIT_INSTALL_PERM, false).apply()
+            prefsOf(app).edit()
+                .putBoolean(KEY_WAIT_INSTALL_PERM, false)
+                .putBoolean(KEY_A17_APPINFO_DONE, false)
+                .apply()
             persist(app, "idle")
             return
         }
@@ -465,7 +469,7 @@ object UpdateHub {
                 downloading = false
                 status = "下载完成，正在打开安装器…"
             }
-            install(ctx, f)
+            ui { install(ctx.applicationContext, f) }
         } else {
             persist(ctx, "paused")
             ui {
@@ -710,12 +714,37 @@ object UpdateHub {
             true
         }
         if (!canInstall) {
+            val pkgUri = Uri.parse("package:${app.packageName}")
+            val a17RestrictedStep = try {
+                android.os.Build.VERSION.SDK_INT >= 37 &&
+                    !prefsOf(app).getBoolean(KEY_A17_APPINFO_DONE, false)
+            } catch (_: Throwable) {
+                false
+            }
             try {
                 prefsOf(app).edit().putBoolean(KEY_WAIT_INSTALL_PERM, true).apply()
             } catch (_: Throwable) {
             }
+            if (a17RestrictedStep) {
+                // Android 17 restricted settings: sideloaded apps must first allow
+                // restricted settings from App info (⋮ menu) before the system lets
+                // them enable 「安装未知应用」.
+                try {
+                    prefsOf(app).edit().putBoolean(KEY_A17_APPINFO_DONE, true).apply()
+                } catch (_: Throwable) {
+                }
+                ui { status = "Android 17 受限设置：请在应用信息右上角 ⋮ 点「允许受限设置」，返回后按提示开启「安装未知应用」" }
+                try {
+                    app.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } catch (_: Throwable) {
+                    ui { status = "请在系统设置的应用信息中允许受限设置后重试" }
+                }
+                return
+            }
             ui { status = "请开启 endmce 的「安装未知应用」权限，返回后自动继续安装" }
-            val pkgUri = Uri.parse("package:${app.packageName}")
             val opened = try {
                 app.startActivity(
                     Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
@@ -766,7 +795,13 @@ object UpdateHub {
             false
         }
         if (!allowed) {
-            status = "未开启「安装未知应用」权限，无法安装更新"
+            status = if (android.os.Build.VERSION.SDK_INT >= 37 &&
+                p.getBoolean(KEY_A17_APPINFO_DONE, false)
+            ) {
+                "已返回应用信息：如已允许受限设置，请再点「立即安装」开启「安装未知应用」，授权后自动继续"
+            } else {
+                "未开启「安装未知应用」权限，无法安装更新"
+            }
             return
         }
         val f = apkFile(app)
