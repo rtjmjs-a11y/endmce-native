@@ -822,14 +822,7 @@ private fun MediaMock(compact: Boolean, modifier: Modifier = Modifier) {
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Box(
-                        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.PanelActive),
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth(0.36f).height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)).background(Palette.Accent),
-                        )
-                    }
+                    FlatProgressBar(progress = 0.36f, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth()) {
                         Text("01:09", color = Palette.TextLow, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)

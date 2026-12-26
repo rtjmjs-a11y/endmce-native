@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -212,11 +211,7 @@ fun TranslateDialog(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    CircularProgressIndicator(
-                        color = Palette.Accent,
-                        strokeWidth = 2.2.dp,
-                        modifier = Modifier.size(26.dp),
-                    )
+                    FlatSpinner(diameter = 26.dp, color = Palette.Accent)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "正在请求免费翻译接口…",

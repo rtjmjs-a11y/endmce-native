@@ -1,6 +1,7 @@
 package com.endmce.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -47,11 +48,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -107,7 +111,68 @@ internal fun channelLabel(channels: Int): String = when (channels) {
 // ===========================================================================
 
 /**
- * Flat playback seek bar: rounded 4dp track + accent fill + a thumb that swells
+ * Shared flat track for sliders/seek bars: recessed 6dp capsule, accent fill,
+ * optional tick notches and a crisp round thumb with a dark separation ring.
+ * The thumb + halo swell slightly while pressed; the ring colour matches the
+ * dark panels so the knob stays readable on every surface.
+ */
+private fun DrawScope.drawFlatSliderTrack(
+    frac: Float,
+    activeColor: Color,
+    trackColor: Color,
+    press: Float,
+    tickCount: Int,
+) {
+    val pad = 12.dp.toPx()
+    val trackH = 6.dp.toPx()
+    val cy = size.height / 2f
+    val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+    val x = pad + usable * frac.coerceIn(0f, 1f)
+    val cr = CornerRadius(trackH / 2f, trackH / 2f)
+    drawRoundRect(
+        color = trackColor,
+        topLeft = Offset(pad, cy - trackH / 2f),
+        size = Size(usable, trackH),
+        cornerRadius = cr,
+    )
+    val fillW = x - pad
+    if (fillW > 0.5f) {
+        drawRoundRect(
+            color = activeColor,
+            topLeft = Offset(pad, cy - trackH / 2f),
+            size = Size(fillW.coerceAtLeast(1f), trackH),
+            cornerRadius = cr,
+        )
+    }
+    if (tickCount > 0) {
+        val tickW = 1.5.dp.toPx()
+        val tickH = 3.2.dp.toPx()
+        for (i in 0..tickCount) {
+            val tx = pad + usable * i / tickCount
+            val inside = tx <= x + 0.5f
+            drawRoundRect(
+                color = if (inside) Palette.Ink.copy(alpha = 0.34f) else Palette.TextHi.copy(alpha = 0.20f),
+                topLeft = Offset(tx - tickW / 2f, cy - tickH / 2f),
+                size = Size(tickW, tickH),
+                cornerRadius = CornerRadius(tickW / 2f, tickW / 2f),
+            )
+        }
+    }
+    val r = 7.dp.toPx() + 1.4.dp.toPx() * press
+    if (press > 0.01f) {
+        drawCircle(
+            color = activeColor.copy(alpha = 0.15f * press),
+            radius = r + 5.dp.toPx() + 3.dp.toPx() * press,
+            center = Offset(x, cy),
+        )
+    }
+    drawCircle(Palette.Ink, r + 2.2.dp.toPx(), Offset(x, cy))
+    drawCircle(activeColor, r, Offset(x, cy))
+    drawCircle(Palette.Ink.copy(alpha = 0.38f), r * 0.30f, Offset(x, cy))
+}
+
+/**
+ * Flat playback seek bar: rounded track + accent fill + a thumb that swells
  * while dragging. Tap anywhere on the track to jump, drag to scrub.
  * Replaces the Material slider so the media screens stay inside the ZCode look.
  */
@@ -122,13 +187,13 @@ fun FlatSeekBar(
     onSeekFinished: (Float) -> Unit,
 ) {
     var dragging by remember { mutableStateOf(false) }
-    val thumbScale by animateFloatAsState(
-        targetValue = if (dragging) 1.4f else 1f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
-        label = "thumbScale",
+    val press by animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        label = "seekPress",
     )
     val frac = if (durationMs > 0f) (positionMs / durationMs).coerceIn(0f, 1f) else 0f
-    val trackColor = if (enabled) Palette.PanelActive else Palette.PanelHi
+    val trackColor = if (enabled) Palette.PanelActive else Palette.PanelHi.copy(alpha = 0.55f)
     val fillColor = if (enabled) accent else Palette.TextLow
     // Always call the latest callbacks (the gesture block itself is not restarted
     // when only the caller's state changes).
@@ -137,10 +202,10 @@ fun FlatSeekBar(
 
     Box(
         modifier = modifier
-            .height(30.dp)
+            .height(32.dp)
             .pointerInput(enabled, durationMs) {
                 if (!enabled || durationMs <= 0f) return@pointerInput
-                val pad = 8.dp.toPx()
+                val pad = 12.dp.toPx()
                 val usable = (size.width - pad * 2f).coerceAtLeast(1f)
                 fun valueAt(x: Float): Float =
                     (((x - pad) / usable).coerceIn(0f, 1f)) * durationMs
@@ -161,58 +226,116 @@ fun FlatSeekBar(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxWidth().height(30.dp)) {
-            val pad = 8.dp.toPx()
-            val trackH = 4.dp.toPx()
-            val cy = size.height / 2f
-            val usable = (size.width - pad * 2f).coerceAtLeast(1f)
-            val x = pad + usable * frac
-            val r = CornerRadius(trackH / 2f, trackH / 2f)
-            drawRoundRect(
-                color = trackColor,
-                topLeft = Offset(pad, cy - trackH / 2f),
-                size = Size(usable, trackH),
-                cornerRadius = r,
-            )
-            drawRoundRect(
-                color = fillColor,
-                topLeft = Offset(pad, cy - trackH / 2f),
-                size = Size((x - pad).coerceAtLeast(trackH), trackH),
-                cornerRadius = r,
-            )
-            val thumbR = 6.dp.toPx() * thumbScale
-            drawCircle(fillColor, thumbR, Offset(x, cy))
-            drawCircle(Palette.Ink.copy(alpha = 0.55f), thumbR * 0.36f, Offset(x, cy))
+        Canvas(Modifier.fillMaxWidth().height(32.dp)) {
+            drawFlatSliderTrack(frac, fillColor, trackColor, press, 0)
         }
     }
 }
 
-/** Flat determinate progress bar (audio conversion). */
+/**
+ * Flat slider used by engineering controls (replaces the Material slider):
+ * same flat capsule track + tick notches + crisp ringed thumb, with tap-to-jump
+ * and drag support. Set [tickCount] for a visible scale (e.g. 12 → 30° marks).
+ */
+@Composable
+fun FlatSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+    accent: Color = Palette.Accent,
+    height: Dp = 34.dp,
+    tickCount: Int = 0,
+) {
+    val latest = rememberUpdatedState(onValueChange)
+    var dragging by remember { mutableStateOf(false) }
+    val press by animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        label = "sliderPress",
+    )
+    val span = (valueRange.endInclusive - valueRange.start).let { if (it == 0f) 1f else it }
+    val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val clampValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val activeColor = if (enabled) accent else Palette.TextLow
+    val trackColor = if (enabled) Palette.PanelActive else Palette.PanelHi.copy(alpha = 0.55f)
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(clampValue, valueRange)
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                val pad = 12.dp.toPx()
+                val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+                fun valueAt(x: Float): Float =
+                    valueRange.start + ((x - pad) / usable).coerceIn(0f, 1f) * span
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    dragging = true
+                    var v = valueAt(down.position.x)
+                    latest.value(v)
+                    down.consume()
+                    drag(down.id) { change ->
+                        v = valueAt(change.position.x)
+                        latest.value(v)
+                        change.consume()
+                    }
+                    dragging = false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(height)) {
+            drawFlatSliderTrack(frac, activeColor, trackColor, press, tickCount)
+        }
+    }
+}
+
+/** Flat determinate progress bar: recessed capsule track + inset accent fill. */
 @Composable
 fun FlatProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
     accent: Color = Palette.Accent,
+    height: Dp = 10.dp,
 ) {
     val anim by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(180),
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label = "progress",
     )
-    Box(
-        modifier = modifier
+    Canvas(
+        modifier
             .fillMaxWidth()
-            .height(6.dp)
-            .clip(CircleShape)
-            .background(Palette.PanelActive),
+            .height(height)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(anim, 0f..1f) },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(anim.coerceAtLeast(0.02f))
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(accent),
+        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(Palette.PanelActive, Offset.Zero, size, radius)
+        val border = 1.dp.toPx()
+        drawRoundRect(
+            color = Palette.Line,
+            topLeft = Offset(border / 2f, border / 2f),
+            size = Size(size.width - border, size.height - border),
+            cornerRadius = CornerRadius((size.height - border) / 2f, (size.height - border) / 2f),
+            style = Stroke(border),
         )
+        val inset = 2.dp.toPx()
+        val innerH = (size.height - inset * 2f).coerceAtLeast(1f)
+        val innerW = (size.width - inset * 2f).coerceAtLeast(1f)
+        if (anim > 0.001f) {
+            val w = (innerW * anim).coerceAtLeast(innerH).coerceAtMost(innerW)
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(inset, inset),
+                size = Size(w, innerH),
+                cornerRadius = CornerRadius(innerH / 2f, innerH / 2f),
+            )
+        }
     }
 }
 

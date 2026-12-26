@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -459,11 +460,20 @@ internal fun LightSubSlider(
                 Canvas(Modifier.fillMaxSize()) {
                     track()
                     val px = value.coerceIn(0f, 1f) * size.width
-                    drawRect(
+                    val hw = 3.5.dp.toPx()
+                    val bx = (px - hw / 2f).coerceIn(0f, (size.width - hw).coerceAtLeast(0f))
+                    val out = 1.2.dp.toPx()
+                    drawRoundRect(
+                        color = Palette.Ink.copy(alpha = 0.88f),
+                        topLeft = Offset(bx - out, 0f),
+                        size = Size(hw + out * 2f, size.height),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                    )
+                    drawRoundRect(
                         color = Color.White,
-                        topLeft = Offset(px - 1.5f, 0f),
-                        size = Size(3f, size.height),
-                        style = Stroke(1.2.dp.toPx()),
+                        topLeft = Offset(bx, out),
+                        size = Size(hw, (size.height - out * 2f).coerceAtLeast(1f)),
+                        cornerRadius = CornerRadius(1.8.dp.toPx(), 1.8.dp.toPx()),
                     )
                 }
             }

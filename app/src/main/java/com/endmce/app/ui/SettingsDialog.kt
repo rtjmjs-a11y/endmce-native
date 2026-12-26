@@ -126,21 +126,11 @@ fun SettingsDialog(state: AppState, onDismiss: () -> Unit) {
                     if ((UpdateHub.downloading || (UpdateHub.pausedPartial && UpdateHub.progress >= 0)) &&
                         UpdateHub.progress >= 0
                     ) {
-                        Spacer(Modifier.height(5.dp))
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(ShapeSmall)
-                                .background(Palette.PanelActive),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth((UpdateHub.progress.coerceIn(0, 100)) / 100f)
-                                    .height(3.dp)
-                                    .background(Palette.Accent),
-                            )
-                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlatProgressBar(
+                            progress = UpdateHub.progress.coerceIn(0, 100) / 100f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
                 Spacer(Modifier.width(10.dp))

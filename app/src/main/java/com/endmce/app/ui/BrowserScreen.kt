@@ -392,12 +392,19 @@ private fun BrowserTopBar(
             animationSpec = tween(180),
             label = "browserProgress",
         )
-        Box(Modifier.fillMaxWidth().height(2.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(ShapeSmall)
+                .background(if (progress > 0.001f) Palette.PanelActive else Palette.Panel),
+        ) {
             if (progress > 0.001f) {
                 Box(
                     Modifier
                         .fillMaxWidth(progress)
                         .fillMaxHeight()
+                        .clip(ShapeSmall)
                         .background(Palette.Accent),
                 )
             }

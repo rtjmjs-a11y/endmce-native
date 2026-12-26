@@ -32,8 +32,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -652,7 +650,7 @@ fun RwUnitEngineeringDialog(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("朝向 ${rotationDeg.roundToInt()}°", color = Palette.TextMid, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             Spacer(Modifier.width(8.dp))
-                            Slider(
+                            FlatSlider(
                                 value = rotationDeg,
                                 onValueChange = {
                                     rotationDeg = it
@@ -662,12 +660,9 @@ fun RwUnitEngineeringDialog(
                                     version++
                                 },
                                 valueRange = 0f..360f,
-                                modifier = Modifier.weight(1f).height(28.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Palette.Accent,
-                                    activeTrackColor = Palette.Accent,
-                                    inactiveTrackColor = Palette.LineStrong,
-                                ),
+                                modifier = Modifier.weight(1f),
+                                accent = Palette.Accent,
+                                tickCount = 12,
                             )
                             Spacer(Modifier.width(5.dp))
                             FlatChip("0°", mono = true) {
@@ -770,7 +765,7 @@ fun RwUnitEngineeringDialog(
                                 }
                                 if (dur > 0f) {
                                     Spacer(Modifier.height(2.dp))
-                                    Slider(
+                                    FlatSlider(
                                         value = animTime.coerceIn(0f, dur),
                                         onValueChange = {
                                             animTime = it
@@ -778,12 +773,8 @@ fun RwUnitEngineeringDialog(
                                             version++
                                         },
                                         valueRange = 0f..dur,
-                                        modifier = Modifier.fillMaxWidth().height(26.dp),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = Palette.Cyan,
-                                            activeTrackColor = Palette.Cyan,
-                                            inactiveTrackColor = Palette.LineStrong,
-                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        accent = Palette.Cyan,
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
@@ -996,16 +987,13 @@ private fun TurretParamRow(
         Spacer(Modifier.width(3.dp))
         FlatChip("+", mono = true) { onStep(step) }
         Spacer(Modifier.width(4.dp))
-        Slider(
+        FlatSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValue,
             valueRange = range,
-            modifier = Modifier.weight(1f).height(28.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = Palette.TextHi,
-                activeTrackColor = accent.copy(alpha = 0.78f),
-                inactiveTrackColor = Palette.PanelActive,
-            ),
+            modifier = Modifier.weight(1f),
+            accent = accent,
+            tickCount = 8,
         )
     }
 }
@@ -1320,7 +1308,7 @@ private fun TurretAdjustOverlay(
                     fontFamily = FontFamily.Monospace,
                 )
                 Spacer(Modifier.width(8.dp))
-                Slider(
+                FlatSlider(
                     value = angleNorm,
                     enabled = !angleLocked,
                     onValueChange = {
@@ -1328,12 +1316,9 @@ private fun TurretAdjustOverlay(
                         onChanged()
                     },
                     valueRange = 0f..360f,
-                    modifier = Modifier.weight(1f).height(28.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Palette.Warning,
-                        activeTrackColor = Palette.Warning,
-                        inactiveTrackColor = Palette.LineStrong,
-                    ),
+                    modifier = Modifier.weight(1f),
+                    accent = Palette.Warning,
+                    tickCount = 12,
                 )
                 Spacer(Modifier.width(5.dp))
                 FlatChip("0°", mono = true) {
