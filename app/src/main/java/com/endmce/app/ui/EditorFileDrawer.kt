@@ -46,9 +46,11 @@ import com.endmce.app.TreeNode
 import com.endmce.app.TreeNodeKind
 
 /**
- * Simplified folder tree shown in the editor's left side drawer (opened by
- * swiping right from the left edge of the code area). Folders expand/collapse
- * in place; tapping a file switches the editor to that file.
+ * Simplified folder browser shown in the editor's left side drawer (opened by
+ * swiping right from the left edge of the code area). Expanding a folder pins
+ * it at the top with only its contents below; tapping a child folder enters it
+ * and tapping the pinned folder / another subfolder replaces the pinned one.
+ * Tapping a file switches the editor to that file.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -157,6 +159,7 @@ private fun DrawerTreeRow(
 ) {
     val isDir = node.kind == TreeNodeKind.Root || node.kind == TreeNodeKind.Dir
     val isFile = node.kind == TreeNodeKind.File
+    val pinned = node.depth == 0 && isDir
     val selected = isFile && node.path == currentPath
     val opened = isFile && node.path in openPaths
     val indent = (8 + node.depth.coerceAtMost(14) * 14).dp
@@ -165,7 +168,13 @@ private fun DrawerTreeRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(34.dp)
-            .background(if (selected) Palette.AccentSoft else Color.Transparent)
+            .background(
+                when {
+                    selected -> Palette.AccentSoft
+                    pinned -> Palette.PanelHi.copy(alpha = 0.45f)
+                    else -> Color.Transparent
+                }
+            )
             .clickable(enabled = node.kind != TreeNodeKind.Hint) {
                 when (node.kind) {
                     TreeNodeKind.File -> {
@@ -191,7 +200,7 @@ private fun DrawerTreeRow(
                 Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                     FlatIcon(
                         kind = IconKind.ChevronRight,
-                        tint = if (node.kind == TreeNodeKind.Root) Palette.Accent else Palette.TextMid,
+                        tint = if (node.kind == TreeNodeKind.Root || pinned) Palette.Accent else Palette.TextMid,
                         modifier = Modifier
                             .size(11.dp)
                             .graphicsLayer { rotationZ = chevronRotation },
@@ -200,15 +209,15 @@ private fun DrawerTreeRow(
                 Spacer(Modifier.width(4.dp))
                 FlatIcon(
                     kind = IconKind.Folder,
-                    tint = if (node.kind == TreeNodeKind.Root) Palette.Accent else Palette.TextMid,
+                    tint = if (node.kind == TreeNodeKind.Root || pinned) Palette.Accent else Palette.TextMid,
                     modifier = Modifier.size(15.dp),
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
                     text = node.name,
-                    color = if (node.kind == TreeNodeKind.Root) Palette.TextHi else Palette.TextMid,
+                    color = if (node.kind == TreeNodeKind.Root || pinned) Palette.TextHi else Palette.TextMid,
                     fontSize = 12.5.sp,
-                    fontWeight = if (node.kind == TreeNodeKind.Root) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (node.kind == TreeNodeKind.Root || pinned) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),

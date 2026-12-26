@@ -190,7 +190,8 @@ fun FileBrowserScreen(state: AppState) {
             LazyColumn(state = state.browserListState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                 items(nodes, key = { it.key }) { node ->
                     val f = node.file
-                    val active = f != null && node.kind != TreeNodeKind.Hint &&
+                    val active = state.isFolderFocus && f != null &&
+                        node.kind != TreeNodeKind.Hint &&
                         f.absolutePath == state.activeDir.absolutePath
                     TreeRow(
                         node = node,
@@ -232,6 +233,7 @@ fun FileBrowserScreen(state: AppState) {
     }
 
     // ---- 左侧抽屉：存储位置 / 快捷目录 / 书签（覆盖整个浏览器，含顶栏与底部栏） ----
+    BackHandler(enabled = state.isFolderFocus && !drawerOpen) { state.goUpDir() }
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
     AnimatedVisibility(
         visible = drawerOpen,
@@ -585,6 +587,7 @@ private fun PathHeader(
 ) {
     val context = LocalContext.current
     val path = state.activeDirLabel()
+    val shownPath = if (state.isFolderFocus) path else "根目录 · 存储位置"
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     var editing by remember { mutableStateOf(false) }
@@ -751,7 +754,7 @@ private fun PathHeader(
                     FlatIcon(IconKind.Folder, Palette.Accent, Modifier.size(15.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        text = path,
+                        text = shownPath,
                         color = Palette.TextHi,
                         fontSize = 12.5.sp,
                         fontFamily = FontFamily.Monospace,
@@ -893,6 +896,7 @@ private fun TreeRow(
     onLongClick: () -> Unit,
 ) {
     val isHint = node.kind == TreeNodeKind.Hint
+    val pinned = node.depth == 0 && (node.kind == TreeNodeKind.Root || node.kind == TreeNodeKind.Dir)
     val rowHeight = if (isHint) 26.dp else 34.dp
     val leadStart: Dp = 6.dp
     val indent: Dp = 8.dp
@@ -908,7 +912,7 @@ private fun TreeRow(
         modifier = modifier
             .fillMaxWidth()
             .height(rowHeight)
-            .background(if (node.kind == TreeNodeKind.Root) Palette.Panel else Color.Transparent)
+            .background(if (node.kind == TreeNodeKind.Root || pinned) Palette.Panel else Color.Transparent)
             .drawBehind {
                 val indentPx = indent.toPx()
                 val startPx = railStart.toPx()
@@ -977,7 +981,7 @@ private fun TreeRow(
                                 .size(22.dp)
                                 .softBottomShadow(ShapeSmall, elevation = 4.dp)
                                 .clip(ShapeSmall)
-                                .background(if (node.kind == TreeNodeKind.Root) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
+                                .background(if (node.kind == TreeNodeKind.Root || pinned) Palette.Accent.copy(alpha = 0.22f) else Palette.Accent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             FlatIcon(
@@ -1010,7 +1014,7 @@ private fun TreeRow(
                 text = node.name,
                 color = Palette.TextHi,
                 fontSize = 12.5.sp,
-                fontWeight = if (node.kind == TreeNodeKind.Root) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (node.kind == TreeNodeKind.Root || pinned) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

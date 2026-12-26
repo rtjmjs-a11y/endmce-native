@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,8 +62,10 @@ import androidx.compose.ui.viewinterop.AndroidView
  * The built-in code table (assets/rw_codes.tsv) is shown as collapsible category
  * sections: 21 `[section]` groups in code-table order followed by the three
  * 「通用」 groups (logic expressions / special values / unscoped keys). Everything
- * starts collapsed so one screen can scan every category; tapping a header expands
- * its keys inline. Typing in the search box switches to a flat filtered view where
+ * starts collapsed so one screen can scan every category; tapping a header focuses
+ * that category: its header is pinned at the top and only its keys are listed
+ * below, hiding the other categories until the header is tapped again / 返回全部分类
+ * / system back. Typing in the search box switches to a flat filtered view where
  * every matching group is expanded automatically.
  */
 
@@ -110,14 +113,20 @@ fun CodeTablePanel(onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val groups = remember { RwCompletion.catalogGroups() }
     val totalCount = remember { groups.sumOf { it.items.size } }
-    // Manual expand state per group id; empty = everything collapsed.
+    // Manual search-mode collapse state per group id; empty = all expanded.
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    // Non-search focus: the expanded category pinned at the top, other categories hidden.
+    var focusedGroup by remember { mutableStateOf<String?>(null) }
 
     val q = query.trim().lowercase()
     val searching = q.isNotEmpty()
 
-    // 查询变化（输入 / 清空）都回到自动状态：搜索态全部展开，清空后全部收起。
-    LaunchedEffect(q) { expanded.clear() }
+    // 查询变化（输入 / 清空）都回到自动状态：搜索态全部展开，清空后回到分类总览。
+    LaunchedEffect(q) {
+        expanded.clear()
+        focusedGroup = null
+    }
+    BackHandler(enabled = !searching && focusedGroup != null) { focusedGroup = null }
 
     // 搜索：分类标题命中 → 保留整组；否则只保留命中的代码行。
     val matched = remember(groups, q) {
@@ -140,14 +149,17 @@ fun CodeTablePanel(onClose: () -> Unit) {
     val matchedCount = matched.sumOf { it.second.size }
 
     // 扁平化可见行（不嵌套 LazyColumn）；搜索态默认全部展开，仍可手动收起。
+    // 非搜索态展开某个分类时只显示该分类（分类头置顶）+ 其代码行。
+    val focusId = if (searching) null else focusedGroup
     val rows = ArrayList<CodeTableRow>(matched.size + matchedCount)
     var globalLabelAdded = false
     for ((group, items) in matched) {
-        if (group.isGlobal && !globalLabelAdded) {
+        if (focusId != null && group.id != focusId) continue
+        if (group.isGlobal && !globalLabelAdded && focusId == null) {
             globalLabelAdded = true
             rows.add(CodeTableRow.Label("通用 · 所有节均可使用", "global"))
         }
-        val isOpen = expanded[group.id] ?: searching
+        val isOpen = if (searching) (expanded[group.id] ?: true) else focusId == group.id
         rows.add(CodeTableRow.Header(group, isOpen, items.size))
         if (isOpen) {
             if (items.isEmpty()) {
@@ -185,15 +197,32 @@ fun CodeTablePanel(onClose: () -> Unit) {
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (searching) "$matchedCount 条" else "${groups.size} 分类 · $totalCount 条",
-                color = Palette.TextLow,
-                fontSize = 10.5.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (!searching && focusedGroup != null) {
+                Text(
+                    text = "← 返回全部分类",
+                    color = Palette.Accent,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = Palette.TextHi.copy(alpha = 0.20f)),
+                        ) { focusedGroup = null }
+                        .padding(vertical = 6.dp),
+                )
+            } else {
+                Text(
+                    text = if (searching) "$matchedCount 条" else "${groups.size} 分类 · $totalCount 条",
+                    color = Palette.TextLow,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             FlatIconButton(
                 icon = IconKind.Close,
                 description = "关闭代码表侧栏",
@@ -266,7 +295,13 @@ fun CodeTablePanel(onClose: () -> Unit) {
                                 group = row.group,
                                 expanded = row.expanded,
                                 shownCount = row.shownCount,
-                                onToggle = { expanded[row.group.id] = !row.expanded },
+                                onToggle = {
+                                    if (searching) {
+                                        expanded[row.group.id] = !row.expanded
+                                    } else {
+                                        focusedGroup = if (focusedGroup == row.group.id) null else row.group.id
+                                    }
+                                },
                             )
                             is CodeTableRow.Code -> CodeTableItemRow(row.item)
                             is CodeTableRow.Empty -> CodeTableEmptyNote()

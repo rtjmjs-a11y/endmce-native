@@ -360,7 +360,19 @@ class AppState(private val context: Context) {
     val canGoForward: Boolean
         get() = dirHistoryIndex >= 0 && dirHistoryIndex < dirHistory.size - 1
     val canGoUp: Boolean
-        get() = dirUpTarget() != null
+        get() = focusedDirPath != null
+
+    /**
+     * Folder currently expanded (focused) in the browser/editor drawer, pinned at
+     * the top of the list with only its own contents below; null = storage root
+     * overview (all roots listed, collapsed). Entering a child folder replaces
+     * the pinned folder; 「上一级」 returns to the parent or, at a root, to the
+     * overview.
+     */
+    var focusedDirPath by mutableStateOf<String?>(null)
+        private set
+    val isFolderFocus: Boolean
+        get() = focusedDirPath != null
 
     /** Directory that toolbar actions (new file / new folder / import) operate on. */
     var activeDir by mutableStateOf(workspaceDir)
@@ -817,12 +829,13 @@ class AppState(private val context: Context) {
             if (now) {
                 val primary = Environment.getExternalStorageDirectory()
                 if (primary != null) {
-                    ensureExpandedChain(primary)
                     activeDir = primary
+                    focusedDirPath = primary.absolutePath
                     recordDirVisit(primary.absolutePath)
                 }
             } else if (!activeDir.isInside(workspaceDir)) {
                 activeDir = workspaceDir
+                focusedDirPath = workspaceDir.absolutePath
                 recordDirVisit(workspaceDir.absolutePath)
             }
             rebuildTreeAsync()
@@ -1400,47 +1413,176 @@ class AppState(private val context: Context) {
         return parts.joinToString(" · ")
     }
 
+    private fun rootMetaOf(root: RootNode, granted: Boolean): String {
+        val rootGranted = !root.storage || granted
+        return when {
+            !rootGranted -> "未授权 · 点击开启全部文件访问"
+            root.name == "游戏安装包样品" -> "APK · 点击展开查看（含 DEX）"
+            root.storage -> root.dir.absolutePath
+            else -> "应用私有目录"
+        }
+    }
+
+    private fun focusDisplayName(path: String): String {
+        if (ArchiveFs.isVirtual(path)) {
+            val entry = ArchiveFs.entryOf(path).trimEnd('/')
+            if (entry.isEmpty()) return File(ArchiveFs.archiveOf(path)).name
+            return entry.substringAfterLast('/').ifEmpty { path }
+        }
+        return try {
+            File(path).name.ifEmpty { path }
+        } catch (_: Throwable) {
+            path
+        }
+    }
+
+    /** Single row for a direct child in focused-folder mode (never inline-expanded). */
+    private fun entryToChildNode(e: FsEntry, depth: Int): TreeNode {
+        val p = e.path
+        val archiveContainer = !e.isDir && ArchiveFs.isArchiveFile(p)
+        val container = e.isDir || archiveContainer
+        return TreeNode(
+            kind = if (container) TreeNodeKind.Dir else TreeNodeKind.File,
+            name = e.name,
+            file = File(p),
+            path = p,
+            depth = depth,
+            expanded = false,
+            meta = buildRowMeta(e, archiveContainer),
+            key = "n:$p:$depth",
+        )
+    }
+
     private fun computeVisibleNodes(exp: Map<String, Boolean>, granted: Boolean): List<TreeNode> {
         val out = ArrayList<TreeNode>()
-        for (root in buildRoots(granted)) {
-            val rootPath = root.dir.absolutePath
-            val rootGranted = !root.storage || granted
-            val rootExpanded = exp[rootPath] == true
-            val meta = when {
-                !rootGranted -> "未授权 · 点击开启全部文件访问"
-                root.name == "游戏安装包样品" -> "APK · 点击展开查看（含 DEX）"
-                root.storage -> rootPath
-                else -> "应用私有目录"
+        val roots = buildRoots(granted)
+        val focus = focusedDirPath
+        if (focus == null) {
+            // 根目录总览：只列出各存储入口（全部收起），点按进入后该文件夹置顶单层浏览。
+            for (root in roots) {
+                val rootPath = root.dir.absolutePath
+                out.add(
+                    TreeNode(
+                        kind = TreeNodeKind.Root,
+                        name = root.name,
+                        file = root.dir,
+                        path = rootPath,
+                        depth = 0,
+                        expanded = false,
+                        meta = rootMetaOf(root, granted),
+                        key = "root:$rootPath",
+                    )
+                )
             }
+            return out
+        }
+
+        val focusFile = File(focus)
+        val rootMatch = roots.firstOrNull { it.dir.absolutePath == focus }
+        if (rootMatch != null) {
+            val rootGranted = !rootMatch.storage || granted
             out.add(
                 TreeNode(
                     kind = TreeNodeKind.Root,
-                    name = root.name,
-                    file = root.dir,
-                    path = rootPath,
+                    name = rootMatch.name,
+                    file = focusFile,
+                    path = focus,
                     depth = 0,
-                    expanded = rootExpanded,
-                    meta = meta,
-                    key = "root:$rootPath",
+                    expanded = true,
+                    meta = rootMetaOf(rootMatch, granted),
+                    key = "focus:$focus",
                 )
             )
-            if (!rootExpanded) continue
             if (!rootGranted) {
                 out.add(
                     TreeNode(
                         kind = TreeNodeKind.Hint,
                         name = "需要「所有文件访问」权限",
                         file = null,
-                        path = rootPath,
+                        path = focus,
                         depth = 1,
                         expanded = false,
                         meta = "",
-                        key = "hint-grant:$rootPath",
+                        key = "hint-grant:$focus",
                     )
                 )
-                continue
+                return out
             }
-            appendChildren(out, root.dir, 1, exp, granted)
+        } else {
+            val isArchive = ArchiveFs.isArchiveFile(focus)
+            val name = focusDisplayName(focus)
+            val kids = childrenOf(focusFile)
+            val size = if (isArchive) {
+                try { focusFile.length() } catch (_: Throwable) { 0L }
+            } else 0L
+            val modified = try { focusFile.lastModified() } catch (_: Throwable) { 0L }
+            val meta = buildRowMeta(
+                FsEntry(focusFile, focus, name, isDir = !isArchive, size = size, modified = modified),
+                isArchive,
+            )
+            out.add(
+                TreeNode(
+                    kind = TreeNodeKind.Dir,
+                    name = name,
+                    file = focusFile,
+                    path = focus,
+                    depth = 0,
+                    expanded = true,
+                    meta = meta,
+                    key = "focus:$focus",
+                )
+            )
+            if (kids == null) {
+                val restricted = PrivilegedFs.isRestricted(focus)
+                if (restricted) {
+                    out.add(
+                        TreeNode(
+                            TreeNodeKind.Hint,
+                            "受系统限制 · 点击授权 Root / Shizuku 访问",
+                            null,
+                            focus,
+                            1,
+                            false,
+                            "",
+                            "hint-priv:$focus:1",
+                        )
+                    )
+                } else {
+                    out.add(TreeNode(TreeNodeKind.Hint, "无法访问此目录", null, focus, 1, false, "", "deny:$focus:1"))
+                }
+                return out
+            }
+            if (kids.isEmpty()) {
+                out.add(TreeNode(TreeNodeKind.Hint, "（空文件夹）", null, focus, 1, false, "", "empty:$focus:1"))
+                return out
+            }
+            for (e in kids) out.add(entryToChildNode(e, 1))
+            return out
+        }
+
+        val kids = childrenOf(focusFile)
+        if (kids == null) {
+            val restricted = PrivilegedFs.isRestricted(focus)
+            if (restricted) {
+                out.add(
+                    TreeNode(
+                        TreeNodeKind.Hint,
+                        "受系统限制 · 点击授权 Root / Shizuku 访问",
+                        null,
+                        focus,
+                        1,
+                        false,
+                        "",
+                        "hint-priv:$focus:1",
+                    )
+                )
+            } else {
+                out.add(TreeNode(TreeNodeKind.Hint, "无法访问此目录", null, focus, 1, false, "", "deny:$focus:1"))
+            }
+        } else if (kids.isEmpty()) {
+            out.add(TreeNode(TreeNodeKind.Hint, "（空文件夹）", null, focus, 1, false, "", "empty:$focus:1"))
+        } else {
+            for (e in kids) out.add(entryToChildNode(e, 1))
         }
         return out
     }
@@ -1554,12 +1696,19 @@ class AppState(private val context: Context) {
             TreeNodeKind.Root, TreeNodeKind.Dir -> {
                 val f = node.file ?: return false
                 if (node.kind == TreeNodeKind.Root && isStorageRoot(f) && !allFilesGranted) return true
-                val now = !(expanded[f.absolutePath] ?: false)
-                expanded[f.absolutePath] = now
+                val focus = focusedDirPath
+                if (focus != null && f.absolutePath == focus) {
+                    // Tapping the pinned top folder folds it: back to parent or overview.
+                    goUpDir()
+                    return false
+                }
+                // Expand = enter this folder: only it (pinned at top) + its own
+                // contents are shown; tapping a child folder replaces the pinned one.
+                focusedDirPath = f.absolutePath
                 activeDir = f
                 recordDirVisit(f.absolutePath)
-                if (now && ArchiveFs.isArchiveFile(f.absolutePath)) maybeBackupGameApk(f)
-                rebuildTreeAsync()
+                if (ArchiveFs.isArchiveFile(f.absolutePath)) maybeBackupGameApk(f)
+                rebuildTreeAsync(scrollToPath = f.absolutePath)
                 false
             }
         }
@@ -1820,16 +1969,17 @@ class AppState(private val context: Context) {
     }
 
     private fun navigateToDir(dir: File, recordHistory: Boolean = true) {
+        val p = dir.absolutePath
         activeDir = dir
-        if (recordHistory) recordDirVisit(dir.absolutePath)
-        ensureExpandedChain(dir)
-        rebuildTreeAsync(scrollToPath = dir.absolutePath)
+        focusedDirPath = p
+        if (recordHistory) recordDirVisit(p)
+        rebuildTreeAsync(scrollToPath = p)
     }
 
     private fun applyHistoryDir(path: String) {
         val dir = File(path)
         activeDir = dir
-        ensureExpandedChain(dir)
+        focusedDirPath = path
         rebuildTreeAsync(scrollToPath = path)
     }
 
@@ -1936,9 +2086,24 @@ class AppState(private val context: Context) {
         return false
     }
 
-    /** Go to the parent folder (bottom bar 「上一级」). */
+    /**
+     * Go to the parent folder (bottom bar 「上一级」 / system back). At a storage
+     * root this folds the pinned folder and returns to the storage root overview.
+     */
     fun goUpDir(): Boolean {
-        val target = dirUpTarget() ?: return false
+        if (focusedDirPath == null) return false
+        val target = dirUpTarget()
+        if (target == null) {
+            focusedDirPath = null
+            rebuildTreeAsync()
+            scope.launch {
+                try {
+                    browserListState.scrollToItem(0)
+                } catch (_: Throwable) {
+                }
+            }
+            return true
+        }
         val path = target.absolutePath
         if (!dirAccessibleFast(path)) {
             toast("上一级目录无法访问")
@@ -2773,7 +2938,14 @@ class AppState(private val context: Context) {
 
     fun collapseAll() {
         expanded.clear()
+        focusedDirPath = null
         rebuildTreeAsync()
+        scope.launch {
+            try {
+                browserListState.scrollToItem(0)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // ---------------------------------------------------------------- files
@@ -2911,8 +3083,8 @@ class AppState(private val context: Context) {
                     return null
                 }
             }
-            ensureExpandedChain(dir)
             activeDir = dir
+            focusedDirPath = dir.absolutePath
             recordDirVisit(dir.absolutePath)
             refreshTree()
             file
@@ -2960,6 +3132,7 @@ class AppState(private val context: Context) {
                 return null
             }
             activeDir = dir
+            focusedDirPath = dir.absolutePath
             recordDirVisit(dir.absolutePath)
             refreshTree()
             return folder
@@ -2979,8 +3152,8 @@ class AppState(private val context: Context) {
                 toast("创建文件夹失败（可能没有写入权限）")
                 null
             } else {
-                ensureExpandedChain(dir)
                 activeDir = dir
+                focusedDirPath = dir.absolutePath
                 recordDirVisit(dir.absolutePath)
                 refreshTree()
                 folder
@@ -3003,6 +3176,10 @@ class AppState(private val context: Context) {
             if (v == true) expanded[newPath + k.substring(oldPath.length)] = true
         }
         rewriteDirHistory(oldPath, newPath)
+        val focusNow = focusedDirPath
+        if (focusNow != null && pathUnderPrefix(focusNow, oldPath)) {
+            focusedDirPath = newPath + focusNow.substring(oldPath.length)
+        }
         if (pathUnderPrefix(activeDir.absolutePath, oldPath)) {
             activeDir = File(newPath + activeDir.absolutePath.substring(oldPath.length))
         }
@@ -3147,6 +3324,10 @@ class AppState(private val context: Context) {
         if (pathUnderPrefix(activeDir.absolutePath, oldPath)) {
             activeDir = file.parentFile?.takeIf { isDirectoryPath(it.absolutePath) && !ArchiveFs.isVirtual(it.absolutePath) } ?: fallbackDir()
             recordDirVisit(activeDir.absolutePath)
+        }
+        val focusNow = focusedDirPath
+        if (focusNow != null && pathUnderPrefix(focusNow, oldPath)) {
+            focusedDirPath = activeDir.absolutePath
         }
         refreshTree()
         toast("已删除 ${file.name}")
@@ -3778,8 +3959,8 @@ class AppState(private val context: Context) {
             } else {
                 input.use { ins -> target.outputStream().use { out -> ins.copyTo(out) } }
             }
-            ensureExpandedChain(dir)
             activeDir = dir
+            focusedDirPath = dir.absolutePath
             recordDirVisit(dir.absolutePath)
             refreshTree()
             toast("已导入 ${target.name} → ${dir.name}")
@@ -3980,10 +4161,9 @@ class AppState(private val context: Context) {
         val path = file.absolutePath
         if (!ArchiveFs.isArchiveFile(path) || !existsPath(path)) return false
         maybeBackupGameApk(file)
-        expanded[path] = true
         activeDir = file
+        focusedDirPath = path
         recordDirVisit(path)
-        ensureExpandedChain(file)
         rebuildTreeAsync(scrollToPath = path)
         screen = "browser"
         return true
