@@ -756,21 +756,49 @@ internal fun LightSelectSubmenu(
     }
 }
 
-/** More-tools submenu: 2-column grid (endpix layout). */
+/** Small tappable colour swatch used by the backdrop / grid style rows. */
+@Composable
+private fun LightStyleSwatch(
+    color: Int,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .pressable(onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        LightCheckerSwatch(color = color, selected = false, size = 22.dp)
+    }
+}
+
+/** More-tools submenu: 2-column grid (endpix layout) + backdrop/grid style controls. */
 @Composable
 internal fun LightMoreToolsMenu(
     gridOn: Boolean,
     checkerOn: Boolean,
+    grayOn: Boolean,
+    checkerColorA: Int,
+    checkerColorB: Int,
+    checkerCellDp: Float,
+    gridColor: Int,
+    gridLinePx: Float,
     onFit: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     onResize: () -> Unit,
     onGrid: (Boolean) -> Unit,
     onChecker: (Boolean) -> Unit,
-    onGray: () -> Unit,
+    onGray: (Boolean) -> Unit,
+    onPickCheckerColor: (Int) -> Unit,
+    onCheckerSize: (Float) -> Unit,
+    onPickGridColor: () -> Unit,
+    onGridLinePx: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LightSubmenuPanel("更多工具", width = 180.dp, modifier = modifier) {
+    LightSubmenuPanel("更多工具", width = 196.dp, modifier = modifier) {
         LightSquareGrid(
             listOf(
                 LightMenuBtn(0, LG_FIT, "重回中心"),
@@ -779,7 +807,7 @@ internal fun LightMoreToolsMenu(
                 LightMenuBtn(3, LG_FLIP_V, "翻转纵向"),
                 LightMenuBtn(4, LG_GRID, "网格", selected = gridOn),
                 LightMenuBtn(5, LG_CHECKER, "棋盘格", selected = checkerOn),
-                LightMenuBtn(6, LG_GRAY, "灰度"),
+                LightMenuBtn(6, LG_GRAY, "灰度", selected = grayOn),
             ),
         ) { id ->
             when (id) {
@@ -789,8 +817,46 @@ internal fun LightMoreToolsMenu(
                 3 -> onFlipV()
                 4 -> onGrid(!gridOn)
                 5 -> onChecker(!checkerOn)
-                else -> onGray()
+                else -> onGray(!grayOn)
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+        Spacer(Modifier.height(7.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("棋盘格颜色", color = Palette.TextLow, fontSize = 10.sp, modifier = Modifier.weight(1f))
+            LightStyleSwatch(checkerColorA, "棋盘格颜色 A") { onPickCheckerColor(0) }
+            Spacer(Modifier.width(5.dp))
+            LightStyleSwatch(checkerColorB, "棋盘格颜色 B") { onPickCheckerColor(1) }
+        }
+        LightSubSlider(
+            label = "大小",
+            value = ((checkerCellDp - 2f) / 18f).coerceIn(0f, 1f),
+            valueText = "${checkerCellDp.roundToInt()}dp",
+            onChange = { f -> onCheckerSize((2f + f * 18f).roundToInt().toFloat()) },
+        ) {
+            drawRect(Color(0xFF30363D))
+            drawRect(Brush.horizontalGradient(listOf(Palette.PanelHi, Palette.Accent)))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("网格线颜色", color = Palette.TextLow, fontSize = 10.sp, modifier = Modifier.weight(1f))
+            LightStyleSwatch(gridColor, "网格线颜色") { onPickGridColor() }
+        }
+        LightSubSlider(
+            label = "线宽",
+            value = ((gridLinePx - 1f) / 5f).coerceIn(0f, 1f),
+            valueText = "${gridLinePx.roundToInt()}px",
+            onChange = { f -> onGridLinePx((1f + f * 5f).roundToInt().toFloat()) },
+        ) {
+            drawRect(Color(0xFF30363D))
+            drawRect(Brush.horizontalGradient(listOf(Palette.PanelHi, Palette.Accent)))
         }
     }
 }
@@ -904,11 +970,12 @@ internal fun LightPaletteDialog(
     current: Int,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
+    title: String = "调色板",
 ) {
     var hex by remember { mutableStateOf(lightHexOf(current)) }
     val focus = remember { FocusRequester() }
     FlatDialog(onDismiss) {
-        DialogTitle("调色板")
+        DialogTitle(title)
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             LightCheckerSwatch(current, selected = false, size = 30.dp)

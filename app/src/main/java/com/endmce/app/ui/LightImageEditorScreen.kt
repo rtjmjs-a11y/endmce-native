@@ -120,6 +120,13 @@ fun LightImageEditorScreen(state: AppState) {
     var shapeLinePx by remember { mutableIntStateOf(1) }
     var gridOn by remember { mutableStateOf(true) }
     var checkerOn by remember { mutableStateOf(true) }
+    var grayOn by remember { mutableStateOf(false) }
+    var checkerColorA by remember { mutableIntStateOf(0xFF3A3A3A.toInt()) }
+    var checkerColorB by remember { mutableIntStateOf(0xFF2B2B2B.toInt()) }
+    var checkerCellDp by remember { mutableStateOf(5f) }
+    var gridColor by remember { mutableIntStateOf(0x30FFFFFF) }
+    var gridLinePx by remember { mutableStateOf(1f) }
+    var stylePicker by remember { mutableIntStateOf(-1) }
     var panMode by remember { mutableStateOf(false) }
 
     var loading by remember { mutableStateOf(true) }
@@ -328,6 +335,12 @@ fun LightImageEditorScreen(state: AppState) {
                     v.shapeLinePx = shapeLinePx
                     v.gridOn = gridOn
                     v.checkerOn = checkerOn
+                    v.grayOn = grayOn
+                    v.checkerColorA = checkerColorA
+                    v.checkerColorB = checkerColorB
+                    v.checkerCellDp = checkerCellDp
+                    v.gridColor = gridColor
+                    v.gridLinePx = gridLinePx
                     v.panMode = panMode
                     v.menuOpen = openMenu >= 0 || colorMenu
                     v.interactionEnabled = !saving && !loading
@@ -509,6 +522,12 @@ fun LightImageEditorScreen(state: AppState) {
                     LightMoreToolsMenu(
                         gridOn = gridOn,
                         checkerOn = checkerOn,
+                        grayOn = grayOn,
+                        checkerColorA = checkerColorA,
+                        checkerColorB = checkerColorB,
+                        checkerCellDp = checkerCellDp,
+                        gridColor = gridColor,
+                        gridLinePx = gridLinePx,
                         onFit = { view.recenter() },
                         onFlipH = { view.flipHorizontal() },
                         onFlipV = { view.flipVertical() },
@@ -518,7 +537,11 @@ fun LightImageEditorScreen(state: AppState) {
                         },
                         onGrid = { gridOn = it },
                         onChecker = { checkerOn = it },
-                        onGray = { view.grayscale() },
+                        onGray = { grayOn = it },
+                        onPickCheckerColor = { stylePicker = it },
+                        onCheckerSize = { checkerCellDp = it },
+                        onPickGridColor = { stylePicker = 2 },
+                        onGridLinePx = { gridLinePx = it },
                     )
                 }
 
@@ -631,6 +654,34 @@ fun LightImageEditorScreen(state: AppState) {
             },
             onDismiss = { showPalette = false },
         )
+    }
+
+    if (stylePicker >= 0) {
+        val target = stylePicker
+        val title = when (target) {
+            0 -> "棋盘格颜色 A"
+            1 -> "棋盘格颜色 B"
+            else -> "网格线颜色"
+        }
+        val current = when (target) {
+            0 -> checkerColorA
+            1 -> checkerColorB
+            else -> gridColor
+        }
+        key(target) {
+            LightPaletteDialog(
+                current = current,
+                onPick = { c ->
+                    when (target) {
+                        0 -> checkerColorA = c
+                        1 -> checkerColorB = c
+                        else -> gridColor = c
+                    }
+                },
+                onDismiss = { stylePicker = -1 },
+                title = title,
+            )
+        }
     }
 
     androidx.compose.animation.AnimatedVisibility(

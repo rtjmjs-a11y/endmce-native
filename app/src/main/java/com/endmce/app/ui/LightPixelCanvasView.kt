@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -158,6 +160,14 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
     var shapeLinePx: Int = 1
     var gridOn: Boolean = true
     var checkerOn: Boolean = true
+
+    /** Display-only grayscale view (never touches pixels / undo / dirty state). */
+    var grayOn: Boolean = false
+    var checkerColorA: Int = 0xFF3A3A3A.toInt()
+    var checkerColorB: Int = 0xFF2B2B2B.toInt()
+    var checkerCellDp: Float = 5f
+    var gridColor: Int = 0x30FFFFFF
+    var gridLinePx: Float = 1f
 
     /** Single-finger pan switch (bottom bar "移动"). */
     var panMode: Boolean = false
@@ -337,18 +347,40 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
         isDither = false
     }
     private val checkerMatrix = Matrix()
-    private val checkerShader: BitmapShader = run {
-        val cell = (resources.displayMetrics.density * 5f).roundToInt().coerceAtLeast(4)
+    private var checkerShader: BitmapShader? = null
+    private var checkerTile: Bitmap? = null
+    private var checkerCfgA = 0
+    private var checkerCfgB = 0
+    private var checkerCfgCell = -1
+
+    private val grayFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+
+    /** Rebuild the checkerboard tile only when its colours / cell size actually change. */
+    private fun ensureCheckerShader(): BitmapShader {
+        val cell = (resources.displayMetrics.density * checkerCellDp).roundToInt().coerceIn(2, 96)
+        val a = checkerColorA
+        val b = checkerColorB
+        val cached = checkerShader
+        if (cached != null && checkerCfgA == a && checkerCfgB == b && checkerCfgCell == cell) {
+            return cached
+        }
         val size = cell * 2
         val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(tile)
         val p = Paint()
-        p.color = 0xFF2B2B2B.toInt()
+        p.color = b
         c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), p)
-        p.color = 0xFF3A3A3A.toInt()
+        p.color = a
         c.drawRect(0f, 0f, cell.toFloat(), cell.toFloat(), p)
         c.drawRect(cell.toFloat(), cell.toFloat(), size.toFloat(), size.toFloat(), p)
-        BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        val sh = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        checkerTile = tile
+        checkerShader = sh
+        checkerPaint.shader = sh
+        checkerCfgA = a
+        checkerCfgB = b
+        checkerCfgCell = cell
+        return sh
     }
 
     private val gestureDetector = GestureDetector(
@@ -369,7 +401,6 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
     )
 
     init {
-        checkerPaint.shader = checkerShader
         isClickable = true
     }
 
@@ -526,27 +557,6 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
             System.arraycopy(row, 0, all, bottom * w, w)
             top++
             bottom--
-        }
-        bmp.setPixels(all, 0, w, 0, 0, w, h)
-        commitRecorder(rec)
-    }
-
-    fun grayscale() {
-        val bmp = bitmap ?: return
-        val w = bmp.width
-        val h = bmp.height
-        if (w <= 0 || h <= 0) return
-        val rec = Recorder(bmp, tilesX, tilesY, pool)
-        rec.begin()
-        rec.captureAll()
-        val all = IntArray(w * h)
-        bmp.getPixels(all, 0, w, 0, 0, w, h)
-        for (i in all.indices) {
-            val c = all[i]
-            val a = (c ushr 24) and 255
-            if (a == 0) continue
-            val g = (((c shr 16) and 255) * 299 + ((c shr 8) and 255) * 587 + (c and 255) * 114 + 500) / 1000
-            all[i] = (a shl 24) or (g shl 16) or (g shl 8) or g
         }
         bmp.setPixels(all, 0, w, 0, 0, w, h)
         commitRecorder(rec)
@@ -840,9 +850,10 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(transX, transY, transX + dw, transY + dh)
         if (checkerOn) {
+            val sh = ensureCheckerShader()
             checkerMatrix.reset()
             checkerMatrix.postTranslate(transX, transY)
-            checkerShader.setLocalMatrix(checkerMatrix)
+            sh.setLocalMatrix(checkerMatrix)
             canvas.drawPaint(checkerPaint)
         } else {
             solidPaint.color = CHECKER_OFF_COLOR
@@ -862,6 +873,7 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
             transX + sx1 * scale,
             transY + sy1 * scale,
         )
+        drawPaint.colorFilter = if (grayOn) grayFilter else null
         canvas.drawBitmap(bmp, srcRect, dstRect, drawPaint)
 
         // 3) grid, only when a pixel edge is at least 4dp on screen
@@ -936,6 +948,8 @@ internal class LightPixelCanvasView(context: Context) : View(context) {
         val y0 = floor((0f - transY) / scale).toInt().coerceIn(0, bmp.height)
         val y1 = ceil((height - transY) / scale).toInt().coerceIn(0, bmp.height)
         if (x1 <= x0 || y1 <= y0) return
+        gridPaint.color = gridColor
+        gridPaint.strokeWidth = gridLinePx.coerceAtLeast(0.5f)
         val lines = (x1 - x0 + 1) + (y1 - y0 + 1)
         val need = lines * 4
         if (gridBuf.size < need) gridBuf = FloatArray(need)
