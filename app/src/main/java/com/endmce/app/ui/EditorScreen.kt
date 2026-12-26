@@ -145,6 +145,8 @@ fun EditorScreen(state: AppState) {
     var drawerOpen by remember { mutableStateOf(false) }
     var codeTableOpen by remember { mutableStateOf(false) }
     var rootLinkMenu by remember { mutableStateOf<Pair<String, String>?>(null) }
+    /** Recovery-speed calculator target (opened from the 「换算」 chip of the 「待填入」 panel). */
+    var regenCalcInfo by remember { mutableStateOf<RwFieldInfo?>(null) }
     var translateSource by remember { mutableStateOf<String?>(null) }
     /** 「快捷功能栏」设置（右上角菜单入口，不再放在文件管理器的设置里）。 */
     var showShortcuts by remember { mutableStateOf(false) }
@@ -185,6 +187,7 @@ fun EditorScreen(state: AppState) {
     var lastIssueExplain by remember { mutableStateOf<RwIssueExplain?>(null) }
     LaunchedEffect(tab.docId) {
         issueExplain = null
+        regenCalcInfo = null
         engineeringMode = false
         engineeringDialog = false
         engineeringAnimation = null
@@ -345,6 +348,16 @@ fun EditorScreen(state: AppState) {
                 } catch (e: Exception) {
                     state.toast(e.message ?: "跳转失败")
                 }
+            }
+
+            override fun onAssistRegenCalc(info: RwFieldInfo) {
+                try {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    val token = editorRef.value?.windowToken ?: hostView.windowToken
+                    if (token != null) imm?.hideSoftInputFromWindow(token, 0)
+                } catch (_: Exception) {
+                }
+                regenCalcInfo = info
             }
 
             override fun onAssistOverlayChanged(visible: Boolean) {
@@ -1343,6 +1356,19 @@ fun EditorScreen(state: AppState) {
                 } else {
                     state.openFile(target)
                 }
+            },
+        )
+    }
+
+    val regenCalc = regenCalcInfo
+    if (regenCalc != null) {
+        RwRegenCalcDialog(
+            info = regenCalc,
+            onDismiss = { regenCalcInfo = null },
+            onApply = { value ->
+                regenCalcInfo = null
+                val filled = editorRef.value?.fillAssistValue(value) == true
+                if (!filled) state.toast("没有可填入的字段")
             },
         )
     }

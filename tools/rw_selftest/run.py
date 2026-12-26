@@ -115,6 +115,7 @@ def main():
             str(MAIN / "RwColorCode.kt"),
             str(MAIN / "RwAnnotations.kt"),
             str(MAIN / "RwUnitTemplate.kt"),
+            str(MAIN / "RwRegenCalc.kt"),
             str(MAIN / "RwFieldFill.kt"),
             str(MAIN / "RwValidator.kt"),
             str(HARNESS),

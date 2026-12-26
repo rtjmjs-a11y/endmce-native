@@ -83,6 +83,8 @@ class CodeEditorView(context: Context) : View(context) {
         fun onAnimationSectionLongPress(sectionName: String) {}
         /** Tap on the 「跳转」 chip of the 「待填入」 panel: resolved, reachable target path. */
         fun onPathJump(target: String) {}
+        /** Tap on the 「换算」 chip of the 「待填入」 panel for a recovery-rate (`[core]`) field. */
+        fun onAssistRegenCalc(info: RwFieldInfo) {}
         /** True while the 「待填入」 panel is on screen (collapsed or expanded) — the UI hides
          *  the bottom-right diagnostics overlay so the two never stack on top of each other. */
         fun onAssistOverlayChanged(visible: Boolean) {}
@@ -361,7 +363,8 @@ class CodeEditorView(context: Context) : View(context) {
     private var assistAnimKey = ""
     private var assistAnimVisible = false
     /** 0 = none, 1 = toggle row, 2 = option chip, 3 = panel body, 4 = scrolling the option chips,
-     *  5 = group header row (原版单位 / 模组单位 / 特殊 …), 6 = 「跳转」 action chip. */
+     *  5 = group header row (原版单位 / 模组单位 / 特殊 …), 6 = 「跳转」 action chip,
+     *  7 = 「换算」 action chip (recovery-rate calculator). */
     private var assistTouchMode = 0
     /** Resolves a raw path token of the current line to a reachable target (null = not jumpable). */
     private var pathJumpResolver: ((String) -> String?)? = null
@@ -379,6 +382,13 @@ class CodeEditorView(context: Context) : View(context) {
     private val assistJumpLabel = "跳转"
     private val assistJumpArrowW = 6f * density
     private var assistJumpLabelW = -1f
+    /** 「换算」 chip shown for `[core]` recovery-rate fields (same slot as the jump chip). */
+    private val assistCalcRect = RectF()
+    private val assistCalcChipRect = RectF()
+    private var assistHitCalc: RwFieldInfo? = null
+    private var assistCalcPressed = false
+    private val assistCalcLabel = "换算"
+    private var assistCalcLabelW = -1f
     private var assistPillLabelW = -1f
     private var assistHitChip: RwFillOption? = null
     private var assistHitGroup: String? = null
@@ -774,6 +784,8 @@ class CodeEditorView(context: Context) : View(context) {
         resetAssistJumpCache()
         assistHitJump = null
         assistJumpPressed = false
+        assistHitCalc = null
+        assistCalcPressed = false
         invalidate()
     }
 
@@ -2433,6 +2445,12 @@ class CodeEditorView(context: Context) : View(context) {
         return 5.5f * d * 2f + assistJumpLabelW + 2.5f * d + assistJumpArrowW
     }
 
+    /** Width of the 「换算」 chip for recovery-rate fields (label + padding, measured once). */
+    private fun assistCalcChipWidth(d: Float): Float {
+        if (assistCalcLabelW <= 0f) assistCalcLabelW = assistPillTextPaint.measureText(assistCalcLabel)
+        return 5.5f * d * 2f + assistCalcLabelW
+    }
+
     /** Compute the assist panel geometry; returns null when it should be hidden. */
     private fun layoutAssistPanel(): AssistData? {
         recycleAssistRects()
@@ -2443,6 +2461,8 @@ class CodeEditorView(context: Context) : View(context) {
         assistChipsRect.setEmpty()
         assistJumpRect.setEmpty()
         assistJumpChipRect.setEmpty()
+        assistCalcRect.setEmpty()
+        assistCalcChipRect.setEmpty()
         assistChipsContentH = 0f
         assistMaxScroll = 0f
         val data = buildAssistData()
@@ -2561,6 +2581,30 @@ class CodeEditorView(context: Context) : View(context) {
                 hitRight = chevronLeft
             }
             assistJumpRect.set(hitLeft, tr.top, hitRight, tr.bottom)
+        }
+        // 「换算」 action chip（[core] 恢复速度字段）：与「跳转」同槽位；字段类型互斥。
+        if (data.jumpTarget == null && info != null && info.kind == "regen") {
+            val tr = assistToggleRect
+            val chipH = 17f * d
+            val cy = tr.centerY()
+            val chipW = assistCalcChipWidth(d)
+            val chevronLeft = tr.right - 13.5f * d
+            val chipRight = chevronLeft - 5f * d
+            val minLeft = tr.left + assistPillWidth(d) + 4f * d
+            val chipLeft = (chipRight - chipW).coerceAtLeast(minLeft)
+            assistCalcChipRect.set(chipLeft, cy - chipH / 2f, chipLeft + chipW, cy + chipH / 2f)
+            val hitW = max(chipW, 44f * d)
+            var hitLeft = assistCalcChipRect.centerX() - hitW / 2f
+            var hitRight = hitLeft + hitW
+            if (hitLeft < tr.left) {
+                hitRight += tr.left - hitLeft
+                hitLeft = tr.left
+            }
+            if (hitRight > chevronLeft) {
+                hitLeft = max(tr.left, hitLeft - (hitRight - chevronLeft))
+                hitRight = chevronLeft
+            }
+            assistCalcRect.set(hitLeft, tr.top, hitRight, tr.bottom)
         }
         var y = top + pad + previewH + gap + toggleH
         if (assistExpanded) {
@@ -2721,15 +2765,16 @@ class CodeEditorView(context: Context) : View(context) {
         }
         val titleLeft = pillRect.right + 6f * d
         val chevronX = tr.right - 9f * d
-        // 有「跳转」chip 时标题让出它的宽度（chip 优先）；没有时与从前逐像素一致。
-        val titleRight = if (assistJumpChipRect.width() > 0f) {
-            assistJumpChipRect.left - 5f * d
-        } else {
-            chevronX - 8f * d
+        // 有「跳转」/「换算」chip 时标题让出它的宽度（chip 优先）；没有时与从前逐像素一致。
+        val actionChipLeft = when {
+            assistJumpChipRect.width() > 0f -> assistJumpChipRect.left
+            assistCalcChipRect.width() > 0f -> assistCalcChipRect.left
+            else -> 0f
         }
+        val titleRight = if (actionChipLeft > 0f) actionChipLeft - 5f * d else chevronX - 8f * d
         val availTitle = (titleRight - titleLeft).coerceAtLeast(1f)
-        // 标题被「跳转」chip 挤到只剩几个像素时直接不画，省略号也不许压到 chip 上。
-        if (assistJumpChipRect.width() <= 0f || titleRight - titleLeft > 8f * d) {
+        // 标题被 action chip 挤到只剩几个像素时直接不画，省略号也不许压到 chip 上。
+        if (actionChipLeft <= 0f || titleRight - titleLeft > 8f * d) {
             val shownTitle = ellipsizeAssist(title, assistLabelPaint, availTitle)
             val fmLabel = assistLabelPaint.fontMetrics
             val labelBase = tr.centerY() - (fmLabel.ascent + fmLabel.descent) / 2f
@@ -2770,6 +2815,23 @@ class CodeEditorView(context: Context) : View(context) {
             canvas.drawLine(ax0, ay, ax1, ay, assistJumpArrowPaint)
             canvas.drawLine(ax1 - ah, ay - ah, ax1, ay, assistJumpArrowPaint)
             canvas.drawLine(ax1 - ah, ay + ah, ax1, ay, assistJumpArrowPaint)
+        }
+
+        // ---- 「换算」 action chip (recovery-rate calculator) ----
+        if (assistCalcChipRect.width() > 0f) {
+            val cr = assistCalcChipRect
+            val cr8 = 4.5f * d
+            canvas.drawRoundRect(
+                cr, cr8, cr8,
+                if (assistCalcPressed) assistJumpPressedBgPaint else assistJumpBgPaint,
+            )
+            canvas.drawRoundRect(
+                cr.left + 0.5f * d, cr.top + 0.5f * d,
+                cr.right - 0.5f * d, cr.bottom - 0.5f * d, cr8, cr8, assistJumpBorderPaint,
+            )
+            val cb = cr.centerY() - (fmPill.ascent + fmPill.descent) / 2f
+            val textW = assistPillTextPaint.measureText(assistCalcLabel)
+            canvas.drawText(assistCalcLabel, cr.centerX() - textW / 2f, cb, assistPillTextPaint)
         }
 
         // ---- expanded hint + option chips (chips scroll inside their own window) ----
@@ -2862,19 +2924,30 @@ class CodeEditorView(context: Context) : View(context) {
     }
 
     private fun applyAssistFill(option: RwFillOption) {
-        val data = buildAssistData() ?: return
-        val info = data.info ?: return
+        fillAssistValue(option.value)
+    }
+
+    /**
+     * Replace the value of the field currently under the cursor with [value] (used by the
+     * 「待填入」 chips and by the recovery-speed calculator dialog). Returns false when the
+     * current line has no fillable field or the native edit fails.
+     */
+    fun fillAssistValue(value: String): Boolean {
+        val data = buildAssistData() ?: return false
+        val info = data.info ?: return false
         hideCompletion()
         composing = ""
-        try {
-            val (newLine, cursorCol) = RwFieldFill.fillLine(data.raw, info, option.value)
+        return try {
+            val (newLine, cursorCol) = RwFieldFill.fillLine(data.raw, info, value)
             NativeBridge.nativeReplace(docId, data.lineStart, data.lineStart + data.raw.length, newLine)
             NativeBridge.nativeSetCursor(docId, data.lineStart + cursorCol.coerceIn(0, newLine.length))
             assistExpanded = false
             refreshFromNative(keepCursorVisible = true)
-            listener?.onMessage("已填入 ${option.value}")
+            listener?.onMessage("已填入 $value")
+            true
         } catch (e: Exception) {
             report(e)
+            false
         }
     }
 
@@ -3013,6 +3086,8 @@ class CodeEditorView(context: Context) : View(context) {
         assistHitGroup = null
         assistHitJump = null
         assistJumpPressed = false
+        assistHitCalc = null
+        assistCalcPressed = false
         resetAssistJumpCache()
         // 换文档：分组折叠状态一律回到「全部展开」。
         if (assistCollapsedGroups.isNotEmpty()) {
@@ -3614,6 +3689,8 @@ class CodeEditorView(context: Context) : View(context) {
                     assistHitGroup = null
                     assistHitJump = null
                     assistJumpPressed = false
+                    assistHitCalc = null
+                    assistCalcPressed = false
                     assistScrollDragging = false
                     assistStartScrollY = assistScrollY
                     assistScroller.forceFinished(true)
@@ -3627,6 +3704,14 @@ class CodeEditorView(context: Context) : View(context) {
                             assistJumpPressed = target != null
                             invalidate()
                             6
+                        }
+                        // 「换算」chip：同样先于折叠行判定，点它只打开计算器。
+                        assistCalcRect.width() > 0f && assistCalcRect.contains(event.x, event.y) -> {
+                            val calcInfo = assistData?.info
+                            assistHitCalc = calcInfo
+                            assistCalcPressed = calcInfo != null
+                            invalidate()
+                            7
                         }
                         assistToggleRect.contains(event.x, event.y) -> {
                             if (assistData?.info != null) 1 else 3
@@ -3719,6 +3804,8 @@ class CodeEditorView(context: Context) : View(context) {
                     assistHitGroup = null
                     assistHitJump = null
                     assistJumpPressed = false
+                    assistHitCalc = null
+                    assistCalcPressed = false
                     assistScrollDragging = false
                     assistScroller.forceFinished(true)
                     completionTouchActive = false
@@ -3848,6 +3935,14 @@ class CodeEditorView(context: Context) : View(context) {
                             assistHitJump = null
                             if (assistJumpPressed) {
                                 assistJumpPressed = false
+                                invalidate()
+                            }
+                        }
+                        // 手指滑走：取消「换算」按下态，这次触摸不再打开计算器。
+                        if (assistTouchMode == 7) {
+                            assistHitCalc = null
+                            if (assistCalcPressed) {
+                                assistCalcPressed = false
                                 invalidate()
                             }
                         }
@@ -3988,12 +4083,15 @@ class CodeEditorView(context: Context) : View(context) {
                     val chip = assistHitChip
                     val group = assistHitGroup
                     val jump = assistHitJump
+                    val calc = assistHitCalc
                     val scrolled = assistScrollDragging
                     assistTouchMode = 0
                     assistHitChip = null
                     assistHitGroup = null
                     assistHitJump = null
                     assistJumpPressed = false
+                    assistHitCalc = null
+                    assistCalcPressed = false
                     assistScrollDragging = false
                     parent?.requestDisallowInterceptTouchEvent(false)
                     if (scrolled) {
@@ -4027,6 +4125,9 @@ class CodeEditorView(context: Context) : View(context) {
                         } else {
                             invalidate()
                         }
+                    } else if (mode == 7) {
+                        invalidate()
+                        if (calc != null) listener?.onAssistRegenCalc(calc)
                     }
                     return true
                 }
@@ -4100,6 +4201,8 @@ class CodeEditorView(context: Context) : View(context) {
                 assistHitGroup = null
                 assistHitJump = null
                 assistJumpPressed = false
+                assistHitCalc = null
+                assistCalcPressed = false
                 assistScrollDragging = false
                 assistScroller.forceFinished(true)
                 pinching = false

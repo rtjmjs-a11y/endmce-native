@@ -244,7 +244,8 @@ object RwFieldFill {
         }
         val typeRaw = item?.type?.trim().orEmpty().ifEmpty { spec?.kind.orEmpty() }
         val type = typeRaw.lowercase(Locale.ROOT)
-        val kind = spec?.kind?.takeIf { it.isNotEmpty() } ?: kindFromType(type, key)
+        val kind = if (RwRegenCalc.fieldFor(section, key) != null) "regen"
+        else spec?.kind?.takeIf { it.isNotEmpty() } ?: kindFromType(type, key)
         val (typeLabel, hint, options) = descriptionsFor(
             key, kind, typeRaw, item, spec, section, doc, documentPath,
         )
@@ -405,6 +406,39 @@ object RwFieldFill {
                 "填写整数列表，多个用逗号分隔（如 1,2,3）" + if (default.isNotEmpty()) "（源默认 $default）" else "",
                 emptyList(),
             )
+            "regen" -> {
+                val rf = RwRegenCalc.fieldByKey(key)
+                val title = rf?.title ?: "恢复速度"
+                val dflt = default.ifEmpty { defaultNumber(desc).orEmpty() }
+                val list = ArrayList<RwFillOption>()
+                if (dflt.isNotEmpty()) {
+                    val dv = RwRegenCalc.parseNumber(dflt)
+                    val dfltLabel = if (dv != null) {
+                        "默认 · 每秒 ${RwRegenCalc.fmt(RwRegenCalc.iniToPerSecond(dv))}"
+                    } else {
+                        "默认值"
+                    }
+                    list.add(RwFillOption(dflt, dfltLabel))
+                }
+                for (v in listOf("0", "0.5", "1")) {
+                    if (list.none { it.value == v }) list.add(RwFillOption(v))
+                }
+                for ((perSec, label) in RwRegenCalc.perSecondPresets()) {
+                    val v = RwRegenCalc.fmt(RwRegenCalc.perSecondToIni(perSec))
+                    if (list.none { it.value == v }) list.add(RwFillOption(v, label, "每秒换算"))
+                }
+                val hint = buildString {
+                    append("$title：源码按游戏帧累加（60 帧/秒）——每秒恢复 = INI × 60，INI = 每秒恢复 ÷ 60")
+                    if (dflt.isNotEmpty()) {
+                        append("；默认 $dflt")
+                        RwRegenCalc.parseNumber(dflt)?.let {
+                            append("（每秒 ${RwRegenCalc.fmt(RwRegenCalc.iniToPerSecond(it))}）")
+                        }
+                    }
+                    append("。点「换算」打开计算器")
+                }
+                Triple("恢复速度", hint, list)
+            }
             "float" -> {
                 val dflt = default.ifEmpty { defaultNumber(desc).orEmpty() }
                 val list = ArrayList<RwFillOption>()
