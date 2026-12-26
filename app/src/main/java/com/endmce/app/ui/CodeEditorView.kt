@@ -174,20 +174,18 @@ class CodeEditorView(context: Context) : View(context) {
                     textSkewX = -0.12f
                     setUnderlineText(true)
                 }
-                12 -> { // wai (section header): bold italic, default colour
+                12 -> { // wai (section header): bold upright, default colour
                     setFakeBoldText(true)
-                    textSkewX = -0.12f
                 }
             }
         }
     }
-    /** Section headers ([core], [graphics]…): noticeably larger + fake-bold italic. */
+    /** Section headers ([core], [graphics]…): noticeably larger + fake-bold upright (no italic). */
     private val rwSectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.MONOSPACE
         textSize = textSizePx
         color = Palette.RwTokenColors.getOrElse(12) { Palette.RwText.toArgb() }
         setFakeBoldText(true)
-        textSkewX = -0.12f
     }
     private val rwColorBgPaint = Paint().apply { style = Paint.Style.FILL }
     private val rwColorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
